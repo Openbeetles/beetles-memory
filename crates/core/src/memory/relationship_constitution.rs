@@ -18,15 +18,25 @@ use super::{
 const RELATIONSHIP_CONSTITUTION_TEXT_MAX_CHARS: usize = 160;
 const RELATIONSHIP_CONSTITUTION_REASON_MAX_CHARS: usize = 120;
 const RELATIONSHIP_CONSTITUTION_MAX_OVERRIDES: usize = 5;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_PRIORITY_MAX_ENTRIES: usize = 3;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_PRIORITY_MAX_CHARS: usize = 80;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_POSTURE_MAX_CHARS: usize = 96;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_FLOOR_MAX_CHARS: usize = 96;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_OVERRIDE_MAX_ENTRIES: usize = 3;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_OVERRIDE_VALUE_MAX_CHARS: usize = 80;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_OVERRIDE_REASON_MAX_CHARS: usize = 64;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_DEVIATION_MAX_CHARS: usize = 80;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_DRIFT_FLAG_MAX_ENTRIES: usize = 4;
+#[cfg(test)]
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_DRIFT_FLAG_MAX_CHARS: usize = 48;
 
 /// Current board-to-relation constitutional contract.
@@ -258,6 +268,7 @@ pub fn compile_relationship_constitutional_runtime_input_v1(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn compact_relationship_constitution_for_profile(
     mut constitution: RelationshipConstitution,
     profile: crate::memory::MemoryProfile,
@@ -269,6 +280,7 @@ pub(crate) fn compact_relationship_constitution_for_profile(
     constitution
 }
 
+#[cfg(test)]
 fn compact_embedded_relationship_constitution(constitution: &mut RelationshipConstitution) {
     compact_text(
         &mut constitution.scope_id,
@@ -339,10 +351,12 @@ fn compact_embedded_relationship_constitution(constitution: &mut RelationshipCon
     );
 }
 
+#[cfg(test)]
 fn compact_text(value: &mut String, max_chars: usize) {
     *value = truncate_content_to_max(value.trim(), max_chars).into_owned();
 }
 
+#[cfg(test)]
 fn compact_text_list(values: &mut Vec<String>, max_entries: usize, max_chars: usize) {
     for value in values.iter_mut() {
         compact_text(value, max_chars);

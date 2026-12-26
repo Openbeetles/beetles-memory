@@ -1,24 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::builder::{memory_graph_backlink_key, memory_graph_recall_index_key};
-use super::digests::memory_graph_scope_digest;
+use super::builder::memory_graph_backlink_key;
 use super::persistence_plan::build_memory_graph_persistence_plan;
 use super::post_image_closure::{
-    append_graph_owner_bindings, collect_graph_post_image_docs, graph_before_images,
-    graph_document_effect_keys, graph_missing_before_owner_ids, memory_graph_before_image,
-    validate_graph_document_keys, validate_graph_effect_closure, validate_graph_typed_images,
-    validate_memory_graph_deleted_post_image,
+    append_graph_owner_bindings, collect_graph_post_image_docs, graph_missing_before_owner_ids,
+    memory_graph_before_image, validate_graph_document_keys, validate_graph_effect_closure,
+    validate_graph_typed_images, validate_memory_graph_deleted_post_image,
 };
-use super::read_chain::validate_memory_graph_read_chain;
 use super::{
-    governed_memory_recall_candidate_id, memory_graph_scope_manifest_key,
-    memory_graph_scope_revision_key, scoped_memory_graph_storage_key, EvidenceBacklink,
+    memory_graph_scope_manifest_key, scoped_memory_graph_storage_key, EvidenceBacklink,
     MemoryGraphBacklinkMembership, MemoryGraphEdge, MemoryGraphEdgeMembership, MemoryGraphNode,
-    MemoryGraphNodeMembership, MemoryGraphOwnerBinding, MemoryGraphRecallIndexDoc,
-    MemoryGraphRevisionDoc, MemoryGraphScopeManifest, MEMORY_GRAPH_BACKLINK_NAMESPACE,
-    MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
+    MemoryGraphNodeMembership, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
+    MemoryGraphScopeManifest,
 };
-use crate::compact_runtime::{CompactBTreeExt, CompactSortExt};
+use crate::compact_runtime::CompactBTreeExt;
 use crate::memory::governed_evidence_document::{
     scoped_governed_evidence_document_key, validate_governed_evidence_document,
     GovernedEvidenceDocument,
@@ -27,7 +22,7 @@ use crate::memory::governed_post_image::{
     revision_is_exact_successor, GovernedDocumentImage, GovernedPostImageValidation,
 };
 use crate::memory::long_term_version::LongTermMemoryVersionMaterialImage;
-use crate::memory::{CoreRevisionConflictClass, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef};
+use crate::memory::{GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGraphUntouchedEvidenceOwner {

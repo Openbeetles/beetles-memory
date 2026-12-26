@@ -5,12 +5,11 @@ use crate::compact_runtime::CompactBTreeExt;
 use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use crate::error::{Error, Result};
 
-use super::long_term::scoped_long_term_control_storage_key;
 use super::long_term_version::{
     LongTermMemoryCorrectionEvidence, LongTermMemoryCorrectionLifecycle,
     LongTermMemoryHeadManifest, LongTermMemoryHumanConfirmationEvidence,
@@ -2071,12 +2070,6 @@ use self::forget_and_planning::apply_delete;
 use self::forget_and_planning::apply_forget_by_query;
 #[allow(unused_imports)]
 use self::forget_and_planning::apply_invalidate;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-#[allow(unused_imports)]
-pub(crate) use self::forget_and_planning::apply_long_term_memory_control_mutation;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-#[allow(unused_imports)]
-pub(crate) use self::forget_and_planning::apply_long_term_memory_governance_policy_mutation;
 #[allow(unused_imports)]
 use self::forget_and_planning::apply_mark_stale;
 #[allow(unused_imports)]

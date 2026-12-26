@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+#[cfg(test)]
+use super::LongTermMemoryStore;
 use super::{
     plan_governed_shared_memory_in_space, select_relationship_portfolio_targets,
     select_relationship_topology_targets, CoreRevisionLedger, CoreRevisionLedgerStore,
     ExecutionState, ExecutionStateStore, LongTermMemoryDraft, LongTermMemoryEntry,
-    LongTermMemoryKind, LongTermMemoryReadStore, LongTermMemoryStore, RelationshipConstitution,
+    LongTermMemoryKind, LongTermMemoryReadStore, RelationshipConstitution,
     RelationshipConstitutionStore, RelationshipPortfolio, RelationshipPortfolioSelectorInput,
     RelationshipPortfolioStore, RelationshipSelectionTarget, RelationshipSelectorInput,
     RelationshipTopology, RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore,
@@ -22,7 +24,9 @@ use super::{
 };
 
 const CONTINUITY_SNAPSHOT_VERSION: u32 = 6;
+#[cfg(test)]
 const BOOTSTRAP_MAX_FACTS: usize = 16;
+#[cfg(test)]
 const FULL_RESTORE_MAX_FACTS: usize = 48;
 const PERSONALITY_GOVERNANCE_ACTIVE_WINDOW_SECS: u64 = 7 * 86_400;
 
@@ -105,6 +109,7 @@ pub struct ContinuitySnapshot {
     pub execution_state: Option<ExecutionState>,
 }
 
+#[cfg(test)]
 pub(crate) struct ContinuitySnapshotExportContext<'a> {
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
@@ -290,6 +295,7 @@ pub fn coalesce_continuity_snapshot_import_plans(plans: &mut [ContinuitySnapshot
     );
 }
 
+#[cfg(test)]
 pub(crate) fn export_continuity_snapshot(
     ctx: ContinuitySnapshotExportContext<'_>,
     memory_space_id: &str,
@@ -1074,6 +1080,7 @@ pub fn select_personality_governance_targets(
     selected
 }
 
+#[cfg(test)]
 fn select_snapshot_relationship_scope_id(
     chat_id: &str,
     self_continuity: Option<&SelfContinuity>,
@@ -1412,6 +1419,7 @@ pub fn render_continuity_snapshot_markdown(snapshot: &ContinuitySnapshot) -> Str
     out.trim_end().to_string()
 }
 
+#[cfg(test)]
 fn select_snapshot_long_term_memory(
     mut entries: Vec<LongTermMemoryEntry>,
     chat_id: &str,
@@ -1501,6 +1509,7 @@ fn long_term_entry_to_draft(entry: &LongTermMemoryEntry) -> LongTermMemoryDraft 
     }
 }
 
+#[cfg(test)]
 fn snapshot_kind_priority(kind: &LongTermMemoryKind) -> u8 {
     match kind {
         LongTermMemoryKind::Relationship => 6,

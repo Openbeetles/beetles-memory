@@ -23,7 +23,7 @@ use crate::task_execution::{
     TaskLearningMaintenanceContext, TaskLearningMaintenanceOutcome, TaskLearningRecord,
     TaskLearningStore, TaskRunStore,
 };
-use crate::util::{current_unix_secs, scrub_credentials, truncate_content_to_max};
+use crate::util::{scrub_credentials, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -65,9 +65,8 @@ use super::{
         LlmJsonPayload,
     },
     load_recent_persona_evidence, load_world_snapshot_reminders, load_world_snapshot_tasks,
-    memory_capability_profile, memory_policy, mental_privacy_safety_baseline,
-    plan_self_authored_core_refresh_with_state, relationship_scope_id,
-    render_autonomy_strategy_block, render_core_revision_governance_block,
+    memory_policy, mental_privacy_safety_baseline, plan_self_authored_core_refresh_with_state,
+    relationship_scope_id, render_autonomy_strategy_block, render_core_revision_governance_block,
     render_execution_state_block, render_internal_memory_topology_block,
     render_mental_privacy_boundary_block, render_persistent_self_authored_core_block,
     render_private_memory_boundary_block, render_recent_persona_evidence_block,
@@ -81,13 +80,12 @@ use super::{
     run_outer_voice_refresh_with_state, run_private_doc_workspace_refresh_with_state,
     run_private_garden_governance_with_state, run_self_continuity_refresh_with_state,
     run_self_model_refresh_with_state, run_temperament_continuity_refresh_with_state,
-    run_world_sense_refresh_with_state, select_relationship_portfolio_targets,
-    sync_relationship_portfolio, touch_relationship_portfolio_selection,
-    touch_self_continuity_runtime, upsert_relationship_topology_entry, whole_record_lease_advanced,
-    AutonomyGovernanceTendency, AutonomyStrategyRefreshContext, AutonomyStrategyRefreshInput,
-    AutonomyStrategyRefreshOutcome, AutonomyStrategyStore, BoundaryPersonaRefreshContext,
-    BoundaryPersonaRefreshInput, BoundaryPersonaRefreshOutcome, ContinuityCapsuleStore,
-    CoreRevisionGovernanceDigest, CoreRevisionLedgerStore, ExecutionStateStore, FeltSignificance,
+    run_world_sense_refresh_with_state, sync_relationship_portfolio, touch_self_continuity_runtime,
+    upsert_relationship_topology_entry, whole_record_lease_advanced, AutonomyGovernanceTendency,
+    AutonomyStrategyRefreshContext, AutonomyStrategyRefreshInput, AutonomyStrategyRefreshOutcome,
+    AutonomyStrategyStore, BoundaryPersonaRefreshContext, BoundaryPersonaRefreshInput,
+    BoundaryPersonaRefreshOutcome, ContinuityCapsuleStore, CoreRevisionGovernanceDigest,
+    CoreRevisionLedgerStore, ExecutionStateStore, FeltSignificance,
     FeltSignificanceRefreshCandidate, FeltSignificanceRefreshOutcome, FeltSignificanceStore,
     InnerConflict, InnerConflictRefreshCandidate, InnerConflictRefreshOutcome, InnerConflictStore,
     InnerLifeRefreshContext, InnerLifeRefreshInput, InnerLifeRefreshOutcome, InnerLifeStore,
@@ -99,8 +97,8 @@ use super::{
     PrivateDocWorkspaceRefreshInput, PrivateDocWorkspaceRefreshOutcome,
     PrivateGardenGovernanceContext, PrivateGardenGovernanceInput, PrivateGardenGovernanceOutcome,
     PrivateGardenStore, RelationshipConstitution, RelationshipConstitutionStore,
-    RelationshipPortfolio, RelationshipPortfolioSelectorInput, RelationshipPortfolioStore,
-    RelationshipTopology, RelationshipTopologyStore, RemindAtStore, SelfAuthoredCoreRefreshInput,
+    RelationshipPortfolio, RelationshipPortfolioStore, RelationshipTopology,
+    RelationshipTopologyStore, RemindAtStore, SelfAuthoredCoreRefreshInput,
     SelfAuthoredCoreRefreshPlanV1, SelfAuthoredCoreStore, SelfContinuityRefreshContext,
     SelfContinuityRefreshInput, SelfContinuityRefreshOutcome, SelfContinuityStore,
     SelfMemorySpaceBottleneck, SelfMemorySpacePressure, SelfModelRefreshContext,

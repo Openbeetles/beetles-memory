@@ -2,13 +2,14 @@
 
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 use super::{
     plan_long_term_memory_upsert, route_long_term_draft, LongTermMemoryDraft, LongTermMemoryEntry,
     LongTermMemoryEntryPlan, LongTermMemoryEntryRejection, LongTermMemoryKind,
-    LongTermMemoryReadStore, LongTermMemoryStore, MemoryPlane, MAX_LONG_TERM_MEMORY_ITEMS,
+    LongTermMemoryReadStore, MemoryPlane,
 };
+#[cfg(test)]
+use super::{LongTermMemoryStore, MAX_LONG_TERM_MEMORY_ITEMS};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -165,20 +166,6 @@ impl SharedFactWriteGovernanceContext {
     }
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-pub(crate) fn write_governed_shared_memory_in_space(
-    store: &dyn LongTermMemoryStore,
-    drafts: &[LongTermMemoryDraft],
-    now_secs: u64,
-    context: SharedFactWriteGovernanceContext,
-) -> Result<SharedMemoryWriteOutcome> {
-    let mut plan = plan_governed_shared_memory_in_space(store, drafts, now_secs, context)?;
-    if !plan.accepted_drafts.is_empty() {
-        plan.outcome.changed = store.upsert_many(&plan.accepted_drafts, now_secs)?;
-    }
-    Ok(plan.outcome)
-}
-
 pub fn plan_governed_shared_memory_in_space<S>(
     store: &S,
     drafts: &[LongTermMemoryDraft],
@@ -213,7 +200,7 @@ fn bind_shared_memory_plan_space(
     plan
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(test)]
 pub(crate) fn write_governed_shared_memory(
     store: &dyn LongTermMemoryStore,
     drafts: &[LongTermMemoryDraft],

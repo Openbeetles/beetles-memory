@@ -365,15 +365,6 @@ pub fn plan_long_term_memory_control_mutation(
     })
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-pub(crate) fn apply_long_term_memory_control_mutation(
-    store: &dyn LongTermMemoryStore,
-    control_store: &dyn LongTermMemoryControlStore,
-    request: LongTermMemoryControlMutationRequest,
-) -> Result<MemoryLongTermMutationReport> {
-    plan_long_term_memory_control_mutation_with_sinks(store, control_store, request)
-}
-
 pub(super) fn plan_long_term_memory_control_mutation_with_sinks(
     store: &dyn LongTermMemoryStore,
     control_store: &dyn LongTermMemoryControlStore,
@@ -448,25 +439,6 @@ pub fn plan_long_term_memory_governance_policy_mutation(
         report,
         control_writes: planning_control_store.into_writes()?,
     })
-}
-
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-pub(crate) fn apply_long_term_memory_governance_policy_mutation(
-    control_store: &dyn LongTermMemoryControlStore,
-    operation: MemoryGovernancePolicyMutation,
-    identity: &super::super::MemoryMutationOperationIdentity,
-    reason: String,
-    dry_run: bool,
-    now_secs: u64,
-) -> Result<MemoryGovernancePolicyMutationReport> {
-    plan_long_term_memory_governance_policy_mutation_with_sink(
-        control_store,
-        operation,
-        identity,
-        reason,
-        dry_run,
-        now_secs,
-    )
 }
 
 pub(super) fn plan_long_term_memory_governance_policy_mutation_with_sink(

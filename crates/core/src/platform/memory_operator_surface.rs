@@ -351,7 +351,6 @@ pub fn build_memory_operator_surface_with_capabilities(
         .map(|target| target.chat_id.as_str())
         .unwrap_or("");
     let subject_shell_grounded = compile_subject_shell(SubjectShellCompileInput {
-        platform: memory_system_kind.as_str(),
         relationship_scope: active_relationship_scope,
         channel: active_relationship_channel,
         chat_id: active_relationship_chat_id,

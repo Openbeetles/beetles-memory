@@ -1,26 +1,8 @@
 use crate::error::{Error, Result};
 use crate::memory::SessionStore;
-use crate::platform::ResponseBody;
 use std::sync::Arc;
 
-pub trait ToolContext {
-    fn get_with_headers(
-        &mut self,
-        url: &str,
-        headers: &[(&str, &str)],
-    ) -> Result<(u16, ResponseBody)>;
-
-    fn post_with_headers(
-        &mut self,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &[u8],
-    ) -> Result<(u16, ResponseBody)>;
-
-    fn user_locale(&self) -> crate::i18n::Locale {
-        crate::i18n::Locale::Zh
-    }
-}
+pub trait ToolContext {}
 
 pub trait Tool {
     fn execute(&self, args: &str, ctx: &mut dyn ToolContext) -> Result<String>;

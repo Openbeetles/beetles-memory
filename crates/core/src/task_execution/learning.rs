@@ -5,8 +5,6 @@
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
-#[cfg(test)]
-use crate::memory::LongTermMemoryStore;
 use crate::memory::{
     plan_governed_shared_memory, LongTermMemoryConfidence, LongTermMemoryDraft,
     LongTermMemoryEntry, LongTermMemoryFreshness, LongTermMemoryKind, LongTermMemoryReadStore,

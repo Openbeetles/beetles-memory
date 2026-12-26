@@ -248,6 +248,7 @@ pub(crate) fn query_exactness_priority(
     score
 }
 
+#[cfg(test)]
 pub fn merge_long_term_memory_entry(
     existing: &mut LongTermMemoryEntry,
     draft: &LongTermMemoryDraft,
@@ -264,35 +265,7 @@ pub fn merge_long_term_memory_entry(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LongTermMemoryMergeGuardDecision {
-    Allow,
-    RejectPrivacyClassTransition,
-    RejectOlderObservation,
-    RejectLowerConfidenceContent,
-}
-
-pub(crate) fn inspect_long_term_memory_merge_guard(
-    existing: &LongTermMemoryEntry,
-    draft: &LongTermMemoryDraft,
-    now_secs: u64,
-) -> LongTermMemoryMergeGuardDecision {
-    match plan_long_term_memory_upsert(Some(existing), draft, now_secs, None) {
-        LongTermMemoryEntryPlan::Rejected(
-            LongTermMemoryEntryRejection::PrivacyTransitionRequiresControl,
-        ) => LongTermMemoryMergeGuardDecision::RejectPrivacyClassTransition,
-        LongTermMemoryEntryPlan::Rejected(LongTermMemoryEntryRejection::LowerConfidenceContent) => {
-            LongTermMemoryMergeGuardDecision::RejectLowerConfidenceContent
-        }
-        LongTermMemoryEntryPlan::Rejected(_) => {
-            LongTermMemoryMergeGuardDecision::RejectOlderObservation
-        }
-        LongTermMemoryEntryPlan::Created(_)
-        | LongTermMemoryEntryPlan::Updated(_)
-        | LongTermMemoryEntryPlan::Noop => LongTermMemoryMergeGuardDecision::Allow,
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn govern_long_term_memory_entries(
     entries: &mut Vec<LongTermMemoryEntry>,
     now_secs: u64,

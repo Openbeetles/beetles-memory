@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdgeMembership,
-    MemoryGraphNodeMembership, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
-    MemoryGraphScopeManifest, MEMORY_GRAPH_SCHEMA_VERSION,
+    MemoryGraphBacklinkMembership, MemoryGraphEdgeMembership, MemoryGraphNodeMembership,
+    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
+    MEMORY_GRAPH_SCHEMA_VERSION,
 };
 
 pub fn memory_graph_scope_digest(memory_space_id: &str, mounted_subject_id: &str) -> String {

@@ -3,7 +3,6 @@
 //! This crate contains the standalone memory kernel extracted from the Beetle
 //! source truth. Host projects integrate through neutral SDK/store traits; no
 //! external communication adapter is implemented here.
-#![allow(dead_code, unused_imports)]
 
 mod bus;
 pub mod memory;

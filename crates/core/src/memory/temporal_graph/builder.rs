@@ -1,20 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::{Deserialize, Serialize};
 
 use super::digests::memory_graph_sha256;
-use super::read_chain::append_duplicate_graph_id_failures;
 use super::rerank::CompactMemoryGraph;
 use super::rerank_scoring::estimate_compact_graph_budget_bytes;
 use super::scoped_memory_graph_storage_key;
 use super::{
     contains_raw_soul_private_marker, EvidenceBacklink, MemoryGraphDependencyRef, MemoryGraphEdge,
     MemoryGraphEdgeKind, MemoryGraphNode, MemoryGraphNodeKind, TemporalValidity,
-    MEMORY_GRAPH_SCHEMA_VERSION,
 };
 use crate::compact_runtime::{CompactBTreeExt, CompactSortExt};
 use crate::memory::GovernedMemoryOwnerRef;
-use crate::skills::RuntimeSkillCreationRef;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TemporalMemoryGraphGateReport {

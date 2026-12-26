@@ -14,18 +14,6 @@ use std::fmt::Write as _;
 
 pub mod subject_state;
 
-pub mod deliberation {
-    use crate::memory::TurnDeliberationClass;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct TurnDeliberationGate {
-        pub(crate) class: TurnDeliberationClass,
-        pub(crate) compact_reply: bool,
-        pub(crate) prefer_explicit_blocker: bool,
-        pub(crate) rationale: Vec<String>,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ActiveWorkKind {

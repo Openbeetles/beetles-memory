@@ -47,16 +47,6 @@ impl RelationshipSourceControlPostImageInputV1 {
         }
     }
 
-    pub fn intent_digest(&self) -> RelationshipSourceControlResultV1<String> {
-        self.validate_contract()?;
-        canonical_digest("relationship_source_control_intent_v1", self).map_err(|error| {
-            RelationshipSourceControlContractErrorV1::new(
-                RelationshipSourceControlErrorKeyV1::RepairRequired,
-                error.reason,
-            )
-        })
-    }
-
     pub(super) fn validate_target(
         &self,
         source: &RelationshipSourceConstitutionV1,

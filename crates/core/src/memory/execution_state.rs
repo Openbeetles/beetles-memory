@@ -123,6 +123,7 @@ pub struct ExecutionStateRefreshContext<'a> {
     pub turn_ledger_store: &'a dyn TurnLedgerStore,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProvisionalExecutionStateInput<'a> {
     pub(crate) chat_id: &'a str,
@@ -247,6 +248,7 @@ pub fn render_execution_state_block(state: &ExecutionState, max_len: usize) -> O
     (!capped.trim().is_empty()).then_some(capped)
 }
 
+#[cfg(test)]
 pub(crate) fn seed_execution_state_from_turn(
     store: &dyn ExecutionStateStore,
     input: ProvisionalExecutionStateInput<'_>,
@@ -808,6 +810,7 @@ fn merge_execution_state(
     normalize_execution_state(next, now_secs)
 }
 
+#[cfg(test)]
 pub(crate) fn execution_state_has_pending_work(state: &ExecutionState) -> bool {
     !state.next_action.is_empty()
         || !state.blocker.is_empty()

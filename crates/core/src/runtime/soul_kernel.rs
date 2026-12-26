@@ -6,13 +6,13 @@ use crate::compact_runtime::CompactSortExt;
 #[cfg(test)]
 use crate::memory::{
     import_continuity_snapshot, ContinuitySnapshotImportContext, ContinuitySnapshotImportMode,
-    ExecutionStateStore, RelationshipConstitutionStore, SessionSummaryStore,
+    ExecutionStateStore, LongTermMemoryStore, RelationshipConstitutionStore, SessionSummaryStore,
 };
 use crate::memory::{
     select_active_continuity_snapshot_chat_ids, CoreRevisionLedger, CoreRevisionLedgerStore,
-    LongTermMemoryEntry, LongTermMemoryKind, LongTermMemoryReadStore, LongTermMemoryStore,
-    RelationshipPortfolioStore, RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore,
-    SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore, SessionStore,
+    LongTermMemoryEntry, LongTermMemoryKind, LongTermMemoryReadStore, RelationshipPortfolioStore,
+    RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore, SelfContinuity,
+    SelfContinuityStore, SelfModel, SelfModelStore, SessionStore,
 };
 use crate::platform::StateFs;
 use crate::runtime::continuity_flush::{

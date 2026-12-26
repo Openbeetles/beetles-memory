@@ -13,16 +13,16 @@ use crate::util::{
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use super::recall_anchor::{
     canonical_recall_evidence_group, recall_source_authority_score,
     CanonicalRecallEvidenceFamilyGroup,
 };
+#[cfg(test)]
+use super::shared_long_term_governance_policy;
 use super::{
-    memory_policy, shared_long_term_governance_policy, GovernedMemoryOwnerPlane,
-    GovernedOwnerRevisionRef, LongTermRecallPolicy, MemoryEvidenceAuthority, MemoryPrivacyClass,
-    MemoryProfile, SessionMessage,
+    memory_policy, GovernedMemoryOwnerPlane, GovernedOwnerRevisionRef, LongTermRecallPolicy,
+    MemoryEvidenceAuthority, MemoryPrivacyClass, MemoryProfile, SessionMessage,
 };
 
 /// 结构化长期记忆存储路径（相对状态根）。
@@ -331,6 +331,7 @@ impl LongTermRecallPolicy {
         selected
     }
 
+    #[cfg(test)]
     fn kind_budget(self, kind: &LongTermMemoryKind) -> usize {
         match kind {
             LongTermMemoryKind::Preference => 18,
@@ -1148,25 +1149,6 @@ fn effective_evidence_count(citation_count: usize, evidence_count: u32) -> u32 {
     evidence_count.max(citation_count as u32)
 }
 
-fn stale_hint_rank(hint: LongTermMemoryStaleHint) -> u8 {
-    match hint {
-        LongTermMemoryStaleHint::None => 0,
-        LongTermMemoryStaleHint::ReviewBeforeUse => 1,
-        LongTermMemoryStaleHint::VerifyAgainstCurrentState => 2,
-    }
-}
-
-fn strictest_stale_hint(
-    left: LongTermMemoryStaleHint,
-    right: LongTermMemoryStaleHint,
-) -> LongTermMemoryStaleHint {
-    if stale_hint_rank(left) >= stale_hint_rank(right) {
-        left
-    } else {
-        right
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LongTermMemoryResolvedMeta {
     source_type: LongTermMemorySourceType,
@@ -1740,6 +1722,7 @@ pub fn plan_long_term_memory_owner_mutation(
     LongTermMemoryEntryPlan::Updated(next)
 }
 
+#[cfg(test)]
 pub(crate) fn long_term_memory_entry_from_draft(
     draft: &LongTermMemoryDraft,
     id: String,
@@ -1882,6 +1865,7 @@ where
     }
 }
 
+#[cfg(test)]
 pub fn canonicalize_long_term_memory_entry(
     mut entry: LongTermMemoryEntry,
 ) -> Option<LongTermMemoryEntry> {
@@ -1975,10 +1959,9 @@ use self::recall_rendering::evidence_state_for_entry;
 pub use self::recall_rendering::filter_and_rank_long_term_entries;
 #[allow(unused_imports)]
 use self::recall_rendering::find_nearby_long_term_memory_slot_candidates;
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::recall_rendering::govern_long_term_memory_entries;
-#[allow(unused_imports)]
-pub(crate) use self::recall_rendering::inspect_long_term_memory_merge_guard;
 #[allow(unused_imports)]
 use self::recall_rendering::long_term_anchor_is_noise;
 #[allow(unused_imports)]
@@ -2009,6 +1992,7 @@ use self::recall_rendering::long_term_stale_recall_penalty;
 use self::recall_rendering::long_term_temporal_anchor_score;
 #[allow(unused_imports)]
 pub use self::recall_rendering::lookup_long_term_memory_slot;
+#[cfg(test)]
 #[allow(unused_imports)]
 pub use self::recall_rendering::merge_long_term_memory_entry;
 #[allow(unused_imports)]
@@ -2064,8 +2048,6 @@ pub(crate) use self::recall_rendering::score_long_term_memory_recall_breakdown;
 pub(crate) use self::recall_rendering::select_long_term_recall_entries;
 #[allow(unused_imports)]
 use self::recall_rendering::truncate_utf8_bytes;
-#[allow(unused_imports)]
-pub(crate) use self::recall_rendering::LongTermMemoryMergeGuardDecision;
 #[allow(unused_imports)]
 pub(crate) use self::recall_rendering::LongTermRenderedBlock;
 #[allow(unused_imports)]

@@ -810,33 +810,7 @@ impl ContinuityCapsuleStore for EmptyContinuityCapsuleStore {
 
 #[derive(Default)]
 struct NullToolContext;
-impl ToolContext for NullToolContext {
-    fn get_with_headers(
-        &mut self,
-        _url: &str,
-        _headers: &[(&str, &str)],
-    ) -> Result<(u16, ResponseBody)> {
-        Err(Error::config(
-            "memory_harness_tool_context",
-            "network disabled",
-        ))
-    }
-    fn post_with_headers(
-        &mut self,
-        _url: &str,
-        _headers: &[(&str, &str)],
-        _body: &[u8],
-    ) -> Result<(u16, ResponseBody)> {
-        Err(Error::config(
-            "memory_harness_tool_context",
-            "network disabled",
-        ))
-    }
-
-    fn user_locale(&self) -> crate::i18n::Locale {
-        crate::i18n::Locale::Zh
-    }
-}
+impl ToolContext for NullToolContext {}
 
 struct NullLlmHttpClient;
 
@@ -1377,7 +1351,6 @@ fn memory_harness_recall_route() {
 #[test]
 fn memory_harness_profile_contract() {
     let normal_mode = snapshot_from_source(RuntimeModeSource {
-        wifi_sta_connected: true,
         pairing_state_known: true,
         channel_plane_alive: true,
         agent_plane_alive: true,

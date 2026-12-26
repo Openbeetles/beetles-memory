@@ -11,13 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{GovernedMemoryOwnerRef, GovernedOwnerRevisionRef, MemoryPrivacyClass};
+use super::{GovernedOwnerRevisionRef, MemoryPrivacyClass};
 use crate::skills::{
-    RuntimeSkillDeliveryDropReason, RuntimeSkillEvidenceKind, RuntimeSkillOwningScope,
-    RuntimeSkillPremise, RuntimeSkillPremiseObservation, RuntimeSkillPremiseRequirement,
-    RuntimeSkillProjectionMaterial, RuntimeSkillProjectionPolicy,
-    RuntimeSkillProjectionRenderOutcome, RuntimeSkillProjectionRenderReceipt,
-    RuntimeSkillRecallAuthority, RuntimeSkillRecallPlan, RuntimeSkillSafeEvidenceRef,
+    RuntimeSkillDeliveryDropReason, RuntimeSkillOwningScope, RuntimeSkillPremise,
+    RuntimeSkillPremiseObservation, RuntimeSkillPremiseRequirement, RuntimeSkillProjectionMaterial,
+    RuntimeSkillProjectionPolicy, RuntimeSkillProjectionRenderOutcome,
+    RuntimeSkillProjectionRenderReceipt, RuntimeSkillRecallAuthority, RuntimeSkillRecallPlan,
+    RuntimeSkillSafeEvidenceRef,
 };
 use crate::{Error, Result};
 

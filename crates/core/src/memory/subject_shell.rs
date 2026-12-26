@@ -23,8 +23,6 @@ pub(crate) struct SubjectShell {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SubjectShellCompileInput<'a> {
-    pub(crate) platform: &'a str,
-    pub(crate) device_identity: &'a str,
     pub(crate) relationship_scope: &'a str,
     pub(crate) channel: &'a str,
     pub(crate) chat_id: &'a str,
@@ -48,8 +46,6 @@ pub(crate) struct SubjectShellCompileInput<'a> {
 impl Default for SubjectShellCompileInput<'_> {
     fn default() -> Self {
         Self {
-            platform: "",
-            device_identity: "",
             relationship_scope: "",
             channel: "",
             chat_id: "",
@@ -348,8 +344,6 @@ mod tests {
     #[test]
     fn grounded_shell_includes_body_memory_and_relationship() {
         let shell = compile_subject_shell(SubjectShellCompileInput {
-            platform: "Linux",
-            device_identity: "beetle-linux-dev",
             relationship_scope: "chat_channel:chat-grounded",
             channel: "chat_channel",
             chat_id: "chat-grounded",
@@ -398,8 +392,6 @@ mod tests {
     #[test]
     fn world_and_scope_inputs_influence_shell_projection() {
         let shell = compile_subject_shell(SubjectShellCompileInput {
-            platform: "Linux",
-            device_identity: "beetle-linux-dev",
             relationship_scope: "chat_channel:chat-world",
             channel: "chat_channel",
             chat_id: "chat-world",
@@ -442,8 +434,6 @@ mod tests {
     #[test]
     fn complete_source_coverage_omits_source_notes() {
         let shell = compile_subject_shell(SubjectShellCompileInput {
-            platform: "Linux",
-            device_identity: "",
             relationship_scope: "chat_channel:chat-complete",
             channel: "chat_channel",
             chat_id: "chat-complete",
@@ -476,8 +466,6 @@ mod tests {
     #[test]
     fn platform_only_runtime_context_does_not_emit_pseudo_device_identity() {
         let shell = compile_subject_shell(SubjectShellCompileInput {
-            platform: "Linux",
-            device_identity: "",
             relationship_scope: "chat_channel:chat-platform",
             channel: "chat_channel",
             chat_id: "chat-platform",

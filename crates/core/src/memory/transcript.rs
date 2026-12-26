@@ -18,8 +18,8 @@ use crate::error::{Error, Result};
 use super::{
     synthesize_session_message_id, AssistantMessageSettlement, CanonicalTurnDelta,
     CommittedSessionMessage, MemoryEvidenceAuthority, MemoryTurnDeliveryStatus, MemoryTurnSource,
-    PostTurnLearningEvidenceV3, SessionMessage, SessionTurnCommitReport, SubjectId,
-    ToolObservationDigest, TranscriptInputMessage, MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES,
+    PostTurnLearningEvidenceV3, SessionTurnCommitReport, SubjectId, ToolObservationDigest,
+    TranscriptInputMessage, MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES,
 };
 use crate::util::{collect_retrieval_terms, is_cjk, normalize_retrieval_text};
 

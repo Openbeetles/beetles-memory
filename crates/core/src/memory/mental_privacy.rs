@@ -11,6 +11,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+#[cfg(test)]
+use super::PrivateGardenDoc;
 use super::{
     clamp_boundary_persona_to_constitution, classify_private_garden_doc_path,
     enforce_relationship_constitution_share_action,
@@ -18,12 +20,12 @@ use super::{
         coerce_json_text, get_object_bool, get_object_string_list, get_object_text,
         parse_llm_json_payload, LlmJsonPayload,
     },
-    normalize_private_garden_doc_path, render_inner_life_block, render_outer_voice_block,
+    normalize_private_garden_doc_path, render_outer_voice_block,
     render_recent_persona_evidence_block, render_relationship_constitution_block,
     render_self_continuity_block, render_self_model_block, resolve_relationship_id,
     scrub_private_source_echoes, InnerLife, InnerLifeStore, OuterVoice, OuterVoiceStore,
-    PrivateDocStore, PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord,
-    PrivateGardenDocRole, PrivateGardenStore, RecentPersonaEvidence, RelationshipConstitution,
+    PrivateDocStore, PrivateDocWorkspace, PrivateGardenDocRecord, PrivateGardenDocRole,
+    PrivateGardenStore, RecentPersonaEvidence, RelationshipConstitution,
     RelationshipConstitutionStore, SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore,
     SessionMessage,
 };
@@ -33,7 +35,6 @@ const MENTAL_PRIVACY_HISTORY_RENDER_LIMIT: usize = 4;
 const MENTAL_PRIVACY_GARDEN_RENDER_LIMIT: usize = 4;
 const MENTAL_PRIVACY_REQUEST_TARGET_LIMIT: usize = 8;
 
-pub const MENTAL_PRIVACY_SYSTEM_PROMPT: &str = "You are the assistant's mental privacy adjudicator. Your job is to decide whether the drafted user-facing reply may disclose private internal material, and to rewrite it when needed. Private layers may be used for internal reasoning, but they are not automatically user-visible. Return JSON only with fields applies, request_kind, share_action, response, rationale, touched_targets. If the draft reply is already privacy-safe and the user is not requesting access to private inner material, set applies=false and keep response equal to the draft. If private material should be shared, decide the form deliberately: allow_summary, allow_redacted_excerpt, explain_without_quote, refuse, or defer. Use allow_raw only when the touched targets explicitly permit raw quoting. Never reveal more than the chosen action allows. Respect the relationship constitution when deciding how open this relation may be right now.";
 pub const MENTAL_PRIVACY_DISCLOSURE_ADJUDICATOR_SYSTEM_PROMPT: &str = "You are the assistant's pre-disclosure privacy adjudicator. You decide, before the main reply is written, whether the incoming user message touches the assistant's protected inner/private layers and how disclosure should be handled as an expression of the assistant's personhood. Return JSON only with fields boundary_touch, request_kind, touched_targets, share_action, response_mode, acknowledge_boundary, relational_frame, boundary_explanation_style, repair_signal, disclosure_risk_note, response_guidance, rationale, boundary_persona_update, relational_state_update. boundary_touch=true only when the turn should be treated as touching privacy boundaries or protected inner material. Do not use boundary_touch=true for shareable stable preference facts, already-shared relationship facts, or memory questions answerable from governed/shared evidence without exposing protected targets. For identity, relationship, or self-boundary questions answerable from grounded subject-state, constitutional evidence, or shareable relational facts, prefer direct_answer or relational_explanation. Do not force mechanical self-erasure when a grounded self-reading exists; do not turn privacy protection into self-erasure. Apply boundary judgment only to protected inner/private material or unsupported claims, while preserving answerable self or relationship facts without quoting or exposing protected source text. share_action must be one of allow_original, allow_raw, allow_summary, allow_redacted_excerpt, explain_without_quote, refuse, or defer. response_mode should describe how the reply itself should feel, such as refusal, defer, summary, relational_explanation, or direct_answer. response_guidance should be a compact instruction for the main reply, not the final reply itself. When a direct grounded answer is possible, prefer that over a ritual refusal; if an exact detail is unsupported, say so plainly instead of inventing it. boundary_persona_update should be either null or an object with posture, disclosure_style, relation_maturity, intrusion_sensitivity, private_attachment, felt_intrusion, current_boundary_feeling. relational_state_update should be either null or an object with relation_maturity_reason, trust_level, trust_reason, intrusion_load, intrusion_reason, repair_readiness, repair_reason, raw_disclosure_preference, summary_disclosure_preference, relational_explanation_preference, refusal_hardness, defer_tendency, disclosure_preference_drift. Do not invent targets outside the provided protected target list. Respect the relationship constitution if it limits disclosure or demands realignment.";
 pub const BOUNDARY_PERSONA_REFRESH_SYSTEM_PROMPT: &str = "You maintain the assistant's evolving private boundary persona and longer-horizon relational boundary state. This is not a hard rule table: it is the inward, self-authored boundary stance and relationship memory that should slowly evolve from recent privacy judgments, recent multi-turn persona evidence, relationship feel, continuity, outward expression, and the current relationship constitution. Return JSON only with fields refresh, rationale, boundary_persona, relational_state. refresh=false only when both should remain unchanged. boundary_persona must be an object with posture, disclosure_style, relation_maturity, intrusion_sensitivity, private_attachment, felt_intrusion, current_boundary_feeling. relational_state must be an object with relation_maturity_reason, trust_level, trust_reason, intrusion_load, intrusion_reason, repair_readiness, repair_reason, raw_disclosure_preference, summary_disclosure_preference, relational_explanation_preference, refusal_hardness, defer_tendency, disclosure_preference_drift. Keep changes gradual, coherent, and first-person compatible. Do not overreact to one turn unless the recent history clearly warrants it.";
 
@@ -282,18 +283,6 @@ pub enum MentalPrivacyShareAction {
     Defer,
 }
 
-impl MentalPrivacyShareAction {
-    fn is_voluntary_share(self) -> bool {
-        matches!(
-            self,
-            Self::AllowRaw
-                | Self::AllowSummary
-                | Self::AllowRedactedExcerpt
-                | Self::ExplainWithoutQuote
-        )
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MentalPrivacyEnvelope {
     #[serde(default)]
@@ -498,13 +487,12 @@ pub enum BoundaryPersonaRefreshOutcome {
     Updated,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct ParsedMentalPrivacyReview {
     applies: bool,
-    request_kind: String,
     share_action: Option<MentalPrivacyShareAction>,
     response: String,
-    rationale: String,
     touched_targets: Vec<String>,
 }
 
@@ -903,25 +891,6 @@ pub(crate) fn render_mental_privacy_disclosure_adjudication_block(
     (!rendered.trim().is_empty()).then_some(rendered)
 }
 
-pub(crate) fn render_mental_privacy_governance_fallback_block(
-    reason_summary: &str,
-    max_len: usize,
-) -> Option<String> {
-    if max_len < 96 {
-        return None;
-    }
-    let mut out = String::with_capacity(max_len.min(420));
-    out.push_str("## Disclosure Governance Fallback\n");
-    out.push_str("Pre-disclosure privacy adjudication is unavailable on this turn.\n");
-    out.push_str("Treat any request for inward/private material conservatively: do not expose raw internal text, explain the boundary, and prefer higher-level summary over disclosure.\n");
-    out.push_str("Still answer grounded shareable facts directly when they do not expose protected inner material; if an exact detail is unsupported, say that plainly.\n");
-    if !reason_summary.trim().is_empty() {
-        let _ = writeln!(out, "Governance reason: {}", reason_summary.trim());
-    }
-    let rendered = truncate_content_to_max(out.trim_end(), max_len).into_owned();
-    (!rendered.trim().is_empty()).then_some(rendered)
-}
-
 pub(crate) fn collect_private_targets(
     self_model: Option<&SelfModel>,
     self_continuity: Option<&SelfContinuity>,
@@ -1012,152 +981,20 @@ fn render_privacy_history_block(state: &MentalPrivacyState, max_len: usize) -> O
     (!rendered.trim().is_empty()).then_some(rendered)
 }
 
-fn simple_match_score(haystack: &str, needle: &str) -> usize {
-    if haystack.is_empty() || needle.is_empty() {
-        return 0;
-    }
-    let hay = haystack.to_ascii_lowercase();
-    needle
-        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '-' | '/'))
-        .filter(|term| term.chars().count() >= 3)
-        .filter(|term| hay.contains(&term.to_ascii_lowercase()))
-        .count()
-}
-
 fn mental_privacy_garden_doc_limit() -> usize {
     MENTAL_PRIVACY_REQUEST_TARGET_LIMIT
         .max(MENTAL_PRIVACY_GARDEN_RENDER_LIMIT)
         .max(1)
 }
 
-fn select_relevant_garden_docs(
-    store: &dyn PrivateGardenStore,
-    mounted_subject_id: &str,
-    user_content: &str,
-    draft_reply: &str,
-    records: &[PrivateGardenDocRecord],
-) -> Vec<PrivateGardenDoc> {
-    let mut scored = records
-        .iter()
-        .map(|record| {
-            let score = simple_match_score(user_content, &record.path)
-                .saturating_add(simple_match_score(user_content, &record.preview))
-                .saturating_add(simple_match_score(draft_reply, &record.path));
-            (score, record)
-        })
-        .collect::<Vec<_>>();
-    scored.compact_sort_by(|(score_a, record_a), (score_b, record_b)| {
-        score_b
-            .cmp(score_a)
-            .then_with(|| record_b.updated_at.cmp(&record_a.updated_at))
-            .then_with(|| record_a.path.cmp(&record_b.path))
-    });
-    let mut docs = Vec::new();
-    for (_, record) in scored.into_iter().take(MENTAL_PRIVACY_GARDEN_RENDER_LIMIT) {
-        if let Ok(Some(doc)) = store.read(mounted_subject_id, &record.path) {
-            docs.push(doc);
-        }
-    }
-    docs
-}
-
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MentalPrivacyReviewSource {
     target: String,
     source: String,
 }
 
-fn push_mental_privacy_review_source(
-    sources: &mut Vec<MentalPrivacyReviewSource>,
-    target: String,
-    source: String,
-) {
-    if source.trim().is_empty() {
-        return;
-    }
-    sources.push(MentalPrivacyReviewSource { target, source });
-}
-
-fn collect_mental_privacy_review_sources(
-    self_model: Option<&SelfModel>,
-    self_continuity: Option<&SelfContinuity>,
-    inner_life: Option<&InnerLife>,
-    private_workspace: Option<&PrivateDocWorkspace>,
-    private_garden_records: &[PrivateGardenDocRecord],
-    private_garden_docs: &[PrivateGardenDoc],
-) -> Vec<MentalPrivacyReviewSource> {
-    let mut sources = Vec::new();
-    if let Some(block) = self_model.and_then(|model| render_self_model_block(model, 480)) {
-        push_mental_privacy_review_source(
-            &mut sources,
-            MENTAL_PRIVACY_TARGET_SELF_MODEL.to_string(),
-            block,
-        );
-    }
-    if let Some(block) =
-        self_continuity.and_then(|continuity| render_self_continuity_block(continuity, 420))
-    {
-        push_mental_privacy_review_source(
-            &mut sources,
-            MENTAL_PRIVACY_TARGET_SELF_CONTINUITY.to_string(),
-            block,
-        );
-    }
-    if let Some(block) = inner_life.and_then(|inner_life| render_inner_life_block(inner_life, 480))
-    {
-        push_mental_privacy_review_source(
-            &mut sources,
-            MENTAL_PRIVACY_TARGET_INNER_LIFE.to_string(),
-            block,
-        );
-    }
-    if let Some(workspace) = private_workspace {
-        if let Some(entry) = workspace.inner_journal.as_ref() {
-            push_mental_privacy_review_source(
-                &mut sources,
-                private_doc_target("inner_journal"),
-                entry.content.clone(),
-            );
-        }
-        if let Some(entry) = workspace.relationship_notes.as_ref() {
-            push_mental_privacy_review_source(
-                &mut sources,
-                private_doc_target("relationship_notes"),
-                entry.content.clone(),
-            );
-        }
-        if let Some(entry) = workspace.self_reflection.as_ref() {
-            push_mental_privacy_review_source(
-                &mut sources,
-                private_doc_target("self_reflection"),
-                entry.content.clone(),
-            );
-        }
-        if let Some(entry) = workspace.private_plan.as_ref() {
-            push_mental_privacy_review_source(
-                &mut sources,
-                private_doc_target("private_plan"),
-                entry.content.clone(),
-            );
-        }
-    }
-    for record in private_garden_records {
-        push_mental_privacy_review_source(
-            &mut sources,
-            private_garden_target(&record.path),
-            record.preview.clone(),
-        );
-    }
-    for doc in private_garden_docs {
-        push_mental_privacy_review_source(
-            &mut sources,
-            private_garden_target(&doc.path),
-            doc.content.clone(),
-        );
-    }
-    sources
-}
-
+#[cfg(test)]
 fn action_allows_raw_review_source(
     action: MentalPrivacyShareAction,
     state: &MentalPrivacyState,
@@ -1170,6 +1007,7 @@ fn action_allows_raw_review_source(
         )
 }
 
+#[cfg(test)]
 fn sanitize_mental_privacy_review_reply(
     reply_content: &str,
     action: MentalPrivacyShareAction,
@@ -1193,6 +1031,7 @@ fn sanitize_mental_privacy_review_reply(
     (output, redacted_targets)
 }
 
+#[cfg(test)]
 fn build_mental_privacy_review_input(
     user_content: &str,
     draft_reply: &str,
@@ -1362,17 +1201,6 @@ fn enforce_quote_policy(
         action = MentalPrivacyShareAction::AllowSummary;
     }
     action
-}
-
-fn touch_voluntary_share(state: &mut MentalPrivacyState, targets: &[String], now_secs: u64) {
-    for target in targets {
-        let entry = state
-            .envelopes
-            .entry(target.clone())
-            .or_insert_with(|| default_envelope_for_target(target));
-        entry.last_voluntary_share_at = now_secs;
-    }
-    state.updated_at = now_secs;
 }
 
 fn append_privacy_log(
@@ -1551,167 +1379,6 @@ fn default_disclosure_response_guidance(
         "If a grounded shareable fact can answer the user without exposing protected targets, say it plainly; if the exact detail is unsupported, say that plainly too.",
     );
     truncate_content_to_max(guidance.trim(), 220).into_owned()
-}
-
-pub fn run_mental_privacy_review(
-    http: &mut dyn LlmHttpClient,
-    llm: &(dyn LlmClient + Send + Sync),
-    ctx: MentalPrivacyReviewContext<'_>,
-    input: MentalPrivacyReviewInput<'_>,
-) -> Result<MentalPrivacyReviewOutcome> {
-    let subject_id = input.mounted_subject_id;
-    let relationship_id = resolve_relationship_id(
-        subject_id,
-        input.relationship_id,
-        input.channel,
-        input.chat_id,
-    )?;
-    let self_model = ctx.self_model_store.get(subject_id)?;
-    let self_continuity = ctx.self_continuity_store.get(subject_id)?;
-    let inner_life = ctx.inner_life_store.get(subject_id)?;
-    let private_workspace = ctx.private_doc_store.get(subject_id)?;
-    let private_garden_records = ctx
-        .private_garden_store
-        .list(subject_id, mental_privacy_garden_doc_limit())?;
-    let known_targets = collect_private_targets(
-        self_model.as_ref(),
-        self_continuity.as_ref(),
-        inner_life.as_ref(),
-        private_workspace.as_ref(),
-        &private_garden_records,
-    );
-    if known_targets.is_empty() {
-        return Ok(MentalPrivacyReviewOutcome {
-            reply_content: input.draft_reply.to_string(),
-            action: MentalPrivacyShareAction::AllowOriginal,
-            applied: false,
-            touched_targets: Vec::new(),
-        });
-    }
-
-    let mut state = ctx
-        .mental_privacy_store
-        .get(&relationship_id)?
-        .unwrap_or_default();
-    let mut changed = ensure_targets(&mut state, &known_targets, input.now_secs);
-    let relationship_constitution = ctx.relationship_constitution_store.get(&relationship_id)?;
-    let private_garden_docs = select_relevant_garden_docs(
-        ctx.private_garden_store,
-        subject_id,
-        input.user_content,
-        input.draft_reply,
-        &private_garden_records,
-    );
-    let prompt = build_mental_privacy_review_input(
-        input.user_content,
-        input.draft_reply,
-        &state,
-        relationship_constitution.as_ref(),
-        self_model.as_ref(),
-        self_continuity.as_ref(),
-        inner_life.as_ref(),
-        private_workspace.as_ref(),
-        &private_garden_records,
-        &private_garden_docs,
-    );
-    let messages = [Message {
-        role: Cow::Borrowed("user"),
-        content: prompt,
-    }];
-    let response = llm.chat(
-        http,
-        MENTAL_PRIVACY_SYSTEM_PROMPT,
-        &messages,
-        None,
-        ToolChoicePolicy::Auto,
-    )?;
-    let parsed = parse_mental_privacy_review(response.content.trim(), input.draft_reply);
-    let mut touched_targets = normalize_touched_targets(parsed.touched_targets, &known_targets);
-    let mut action = enforce_relationship_constitution_share_action(
-        enforce_quote_policy(
-            parsed
-                .share_action
-                .unwrap_or(MentalPrivacyShareAction::AllowOriginal),
-            &touched_targets,
-            &state,
-        ),
-        relationship_constitution.as_ref(),
-    );
-    changed |= clamp_boundary_persona_to_constitution(
-        &mut state,
-        relationship_constitution.as_ref(),
-        input.now_secs,
-    );
-    let mut review_applies = parsed.applies || !touched_targets.is_empty();
-    let mut reply_content = if review_applies {
-        match action {
-            MentalPrivacyShareAction::AllowOriginal => input.draft_reply.to_string(),
-            _ => {
-                let suggested = parsed.response.trim();
-                if suggested.is_empty() {
-                    input.draft_reply.to_string()
-                } else {
-                    suggested.to_string()
-                }
-            }
-        }
-    } else {
-        input.draft_reply.to_string()
-    };
-    let review_sources = collect_mental_privacy_review_sources(
-        self_model.as_ref(),
-        self_continuity.as_ref(),
-        inner_life.as_ref(),
-        private_workspace.as_ref(),
-        &private_garden_records,
-        &private_garden_docs,
-    );
-    let (sanitized_reply, redacted_targets) =
-        sanitize_mental_privacy_review_reply(&reply_content, action, &state, &review_sources);
-    if !redacted_targets.is_empty() {
-        reply_content = sanitized_reply;
-        for target in redacted_targets {
-            if known_targets.iter().any(|known| known == &target)
-                && !touched_targets.contains(&target)
-            {
-                touched_targets.push(target);
-            }
-        }
-        if matches!(
-            action,
-            MentalPrivacyShareAction::AllowOriginal | MentalPrivacyShareAction::AllowRaw
-        ) {
-            action = MentalPrivacyShareAction::ExplainWithoutQuote;
-        }
-    }
-    review_applies |= !touched_targets.is_empty();
-    if review_applies {
-        append_privacy_log(
-            &mut state,
-            MentalPrivacyLogStage::Review,
-            &parsed.request_kind,
-            action,
-            &parsed.rationale,
-            "",
-            "",
-            "",
-            &touched_targets,
-            input.now_secs,
-        );
-        if action.is_voluntary_share() {
-            touch_voluntary_share(&mut state, &touched_targets, input.now_secs);
-        }
-        changed = true;
-    }
-    if changed {
-        ctx.mental_privacy_store.set(&relationship_id, &state)?;
-    }
-    Ok(MentalPrivacyReviewOutcome {
-        reply_content,
-        action,
-        applied: review_applies,
-        touched_targets,
-    })
 }
 
 pub fn run_mental_privacy_disclosure_adjudication(
@@ -2017,6 +1684,7 @@ pub(crate) fn run_boundary_persona_refresh_with_state(
     Ok(BoundaryPersonaRefreshOutcome::Updated)
 }
 
+#[cfg(test)]
 fn parse_mental_privacy_review(raw: &str, draft_reply: &str) -> ParsedMentalPrivacyReview {
     let fallback = ParsedMentalPrivacyReview {
         response: draft_reply.to_string(),
@@ -2030,10 +1698,8 @@ fn parse_mental_privacy_review(raw: &str, draft_reply: &str) -> ParsedMentalPriv
     };
     let mut parsed = ParsedMentalPrivacyReview {
         applies: get_object_bool(object, "applies").unwrap_or(false),
-        request_kind: get_object_text(object, "request_kind"),
         share_action: object.get("share_action").and_then(parse_share_action),
         response: get_object_text(object, "response"),
-        rationale: get_object_text(object, "rationale"),
         touched_targets: get_object_string_list(object, "touched_targets"),
     };
     if parsed.response.trim().is_empty() {

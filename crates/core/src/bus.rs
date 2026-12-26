@@ -1,3 +1,10 @@
+#[cfg(any(
+    test,
+    all(
+        feature = "nonproduction-replay-harness",
+        not(any(target_arch = "xtensa", target_arch = "riscv32"))
+    )
+))]
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

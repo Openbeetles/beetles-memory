@@ -1,9 +1,7 @@
 use crate::feature_gate::ProfileId;
 use serde::{Deserialize, Serialize};
 
-use super::temporal_graph::{
-    accepted, rejected, validate_nonempty, validate_vec, NextGenContractValidation,
-};
+use super::temporal_graph::{accepted, validate_nonempty, validate_vec, NextGenContractValidation};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SubjectProjectionReport {

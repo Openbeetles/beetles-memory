@@ -1979,15 +1979,6 @@ fn evidence_document_lexical_terms_for_document(
     terms
 }
 
-fn push_unique_evidence_ref(refs: &mut Vec<CanonicalEvidenceRef>, value: CanonicalEvidenceRef) {
-    if !refs
-        .iter()
-        .any(|existing| existing.canonical_evidence_group == value.canonical_evidence_group)
-    {
-        refs.push(value);
-    }
-}
-
 fn dedup_facets(facets: &mut Vec<MemoryFacet>) {
     facets.compact_sort_by(|left, right| left.facet_id.cmp(&right.facet_id));
     facets.dedup_by(|left, right| left.facet_id == right.facet_id);

@@ -12,7 +12,7 @@ use crate::util::{
     collect_retrieval_terms, looks_like_raw_payload_text, normalize_retrieval_text,
     procedural_text_signal_count, trigram_overlap_score, truncate_content_to_max,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const RUNTIME_SKILL_MARKER: &str = "<!-- beetle:runtime-skill -->";
 const MAX_RUNTIME_SKILL_HITS: usize = 4;

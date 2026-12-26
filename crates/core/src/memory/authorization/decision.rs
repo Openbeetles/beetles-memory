@@ -1,6 +1,6 @@
 use super::{
     canonical, identity::is_digest, require, AccessEnvelope, Branch, Compartment, ControllerRef,
-    Decision, DenyReason, Dependency, Effect, Expiry, Operation, Participation, Purpose, Recipient,
+    Decision, DenyReason, Dependency, Effect, Operation, Participation, Purpose, Recipient,
     RuleSet, SubjectRef,
 };
 use crate::{feature_gate::ProfileId, memory::SubjectLifecycleState};

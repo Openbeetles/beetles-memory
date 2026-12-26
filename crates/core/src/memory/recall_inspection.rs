@@ -9,6 +9,8 @@ use crate::task_execution::{
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use super::LongTermMemoryStore;
 use super::{
     build_archive_evidence_block, build_continuity_recall_query, build_cross_plane_rerank_result,
     build_shared_factual_plane_snapshot, build_work_continuity_record, decide_prompt_recall_route,
@@ -20,10 +22,10 @@ use super::{
     select_archive_hits_for_prompt_with_report, ArchivePromptSelectionReport, ArchiveSearchHit,
     ArchiveSearchQuery, ArchiveSearchQueryReport, ContinuityCapsule,
     ContinuityCapsuleRecallInspectionInput, ContinuityCapsuleScopeKind, ContinuityCapsuleStore,
-    CrossPlaneRerankInput, CrossPlaneRerankResult, LongTermMemoryReadStore, LongTermMemoryStore,
-    MemoryProfile, MemoryStore, PromptRecallIntent, RecallPlane, RecallQuery,
-    RecallSelectionReport, SessionMessage, SessionStore, SharedFactualPlaneSnapshot,
-    TurnLedgerStore, MAX_WORK_CONTINUITY_BLOCK_LEN,
+    CrossPlaneRerankInput, CrossPlaneRerankResult, LongTermMemoryReadStore, MemoryProfile,
+    MemoryStore, PromptRecallIntent, RecallPlane, RecallQuery, RecallSelectionReport,
+    SessionMessage, SessionStore, SharedFactualPlaneSnapshot, TurnLedgerStore,
+    MAX_WORK_CONTINUITY_BLOCK_LEN,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

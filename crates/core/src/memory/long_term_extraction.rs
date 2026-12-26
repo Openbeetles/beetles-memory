@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 use crate::orchestrator::PressureLevel;
 use crate::platform::SkillStorage;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(test)]
 use crate::skills::write_governed_runtime_skills;
 use crate::skills::{
     plan_governed_runtime_skills, RuntimeSkillStorageMutation, RuntimeSkillWrite,
@@ -33,10 +33,10 @@ use super::{
     LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryEvidenceAuthority,
     MemoryGovernanceContext, MemoryGovernanceInput, MemoryProfile, MemorySemanticJudgmentSource,
     MemoryStore, MemorySubjectVisibilityPolicy, SessionMessage, SessionStore, SessionSummaryStore,
-    SharedMemoryWriteAction, SharedMemoryWriteSource, TurnLedgerStore, MAX_LONG_TERM_MEMORY_ITEMS,
+    SharedMemoryWriteSource, TurnLedgerStore, MAX_LONG_TERM_MEMORY_ITEMS,
 };
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-use super::{write_governed_shared_memory, LongTermMemoryStore};
+#[cfg(test)]
+use super::{write_governed_shared_memory, LongTermMemoryStore, SharedMemoryWriteAction};
 
 /// 长期记忆提取状态存储路径（相对状态根）。
 pub const LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT: &str = "You extract durable memory updates for a personal AI assistant. Return JSON only: an array of objects. Each object must contain plane plus topic. plane must be factual, skill, or ignore. Use factual for canonical shared facts: durable user profile facts, stable preferences, durable constraints, ongoing project/task state, and durable external facts. Use skill for procedural experience, operating routines, tool-use know-how, setup playbooks, or reusable workflows that should not pollute canonical factual memory. Use ignore when nothing durable should be written. For plane=factual, also provide op, kind, source_authority, and optionally content and keywords. For plane=factual upserts, emit 4 to 8 short retrieval anchor keywords (2 to 4 Chinese characters or short English terms, each <= 24 UTF-8 bytes) that bridge future queries without verbatim wording: prioritize hypernyms/scenarios (e.g., 过敏 -> 忌口, 饮食限制, 聚餐点菜), colloquial synonyms (e.g., 免费开源 -> 省钱, 低成本, 免费替代), and bilingual or technical equivalents (e.g., OOM -> 爆内存, 内存溢出; rustls -> 证书); avoid copying verbatim phrases already in content and avoid generic filler words (e.g., 生活, 问题, 喜欢). source_authority must be one of user_asserted, model_inferred, runtime_observation, world_observation, program_memory_canonical, archive_evidence, assistant_utterance, assistant_self_claim, external_content, private_garden_internal, or legacy_transcript. op must be upsert or delete. kind must be one of preference, profile, relationship, project, task, constraint, fact. Reuse an existing factual topic whenever the same durable slot is being updated or corrected. For plane=skill, provide content and optional skill_summary; content should be a compact reusable procedure, not a transcript. For plane=ignore, no extra fields are needed. Do not store greetings, one-off troubleshooting steps as factual memory, short acknowledgements, temporary moods, assistant-only claims, secrets, credentials, raw tool payloads, copied log fragments, or long external document excerpts. Factual upserts from assistant_utterance, assistant_self_claim, private_garden_internal, external_content, or legacy_transcript will be rejected by policy; route user-granted relationship or naming preferences as user_asserted, and label derived conclusions as model_inferred. Treat archive evidence sources as supporting records rather than canonical memory: they may justify a durable conclusion, but they are not themselves a fact slot. Prefer newer transcript evidence over older archive fragments when they disagree. When project/task context shifts, update the existing active factual slot instead of creating a parallel near-duplicate slot. Use the provided session summary, existing long-term memory, and archive evidence as grounding when deciding whether to upsert, delete, reroute to skill, or ignore. Keep only the highest-value durable changes, at most 4 items. If there is nothing durable to add, update, or delete, return [].";
@@ -837,7 +837,7 @@ fn lower_draft_confidence(draft: &mut LongTermMemoryDraft, target: LongTermMemor
     draft.confidence = Some(next);
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(test)]
 pub(crate) fn apply_long_term_memory_extraction(
     store: &dyn LongTermMemoryStore,
     skill_storage: &dyn SkillStorage,
@@ -850,7 +850,7 @@ pub(crate) fn apply_long_term_memory_extraction(
     )
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(test)]
 pub(crate) fn apply_long_term_memory_extraction_with_report(
     store: &dyn LongTermMemoryStore,
     skill_storage: &dyn SkillStorage,

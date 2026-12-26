@@ -4,10 +4,9 @@ use super::builder::memory_graph_backlink_key;
 use super::{
     memory_graph_scope_manifest_key, scoped_memory_graph_storage_key, MemoryGraphDependencyRef,
     MemoryGraphNodeMembership, MemoryGraphOwnerBinding, MemoryGraphPostImageClosure,
-    MemoryGraphScopeManifest, MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
-    MEMORY_GRAPH_NODE_NAMESPACE,
+    MemoryGraphScopeManifest,
 };
-use crate::compact_runtime::{CompactBTreeExt, CompactSortExt};
+use crate::compact_runtime::CompactBTreeExt;
 use crate::memory::governed_post_image::GovernedDocumentImage;
 use crate::memory::long_term_version::LongTermMemoryVersionMaterialImage;
 use crate::memory::{GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef};

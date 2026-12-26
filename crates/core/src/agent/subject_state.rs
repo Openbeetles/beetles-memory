@@ -1,16 +1,23 @@
 //! Deterministic subject-state compiler for the current reply turn.
 //! 当前回合的确定性主体状态编译器。
 
+#[cfg(test)]
 use crate::memory::{
-    normalize_turn_subject_state_summary, normalize_turn_subject_state_text, FeltSignificance,
-    InnerConflict, MentalPrivacyDisclosureAdjudication, MentalPrivacyShareAction,
+    normalize_turn_subject_state_summary, normalize_turn_subject_state_text, TurnSubjectStateLedger,
+};
+use crate::memory::{
+    FeltSignificance, InnerConflict, MentalPrivacyDisclosureAdjudication, MentalPrivacyShareAction,
     PersonaPriorityAdjudication, PersonalityRuntimeGovernanceGate, RelationshipConstitution,
-    SelfAuthoredCore, SubjectShell, TemperamentContinuity, TurnSubjectStateLedger,
+    SelfAuthoredCore, SubjectShell, TemperamentContinuity,
 };
 use crate::orchestrator::PressureLevel;
-use crate::util::{truncate_content_to_max, truncate_to_byte_len};
+use crate::util::truncate_content_to_max;
+#[cfg(test)]
+use crate::util::truncate_to_byte_len;
+#[cfg(test)]
 use std::fmt::Write as _;
 
+#[cfg(test)]
 const SUBJECT_STATE_RENDER_MIN_LEN: usize = 96;
 const SUBJECT_STATE_RENDER_FIELD_MAX_CHARS: usize = 72;
 
@@ -196,6 +203,7 @@ pub(crate) fn compile_subject_state(input: SubjectStateCompileInput<'_>) -> Opti
     state.is_meaningful().then_some(state)
 }
 
+#[cfg(test)]
 pub(crate) fn render_subject_state_block(state: &SubjectState, max_len: usize) -> Option<String> {
     if max_len < SUBJECT_STATE_RENDER_MIN_LEN || !state.is_meaningful() {
         return None;
@@ -288,6 +296,7 @@ pub(crate) fn render_subject_state_block(state: &SubjectState, max_len: usize) -
     (!rendered.trim().is_empty()).then_some(rendered)
 }
 
+#[cfg(test)]
 pub(crate) fn build_turn_subject_state_ledger(
     state: &SubjectState,
 ) -> Option<TurnSubjectStateLedger> {
@@ -360,6 +369,7 @@ fn first_non_empty(parts: &[Option<&str>]) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn compact_render_field(input: &str) -> String {
     truncate_to_byte_len(input.trim(), 16).trim().to_string()
 }
@@ -425,6 +435,7 @@ fn push_first_list_item(parts: &mut Vec<String>, label: &str, values: &[String])
     }
 }
 
+#[cfg(test)]
 fn append_subjective_projection_line(out: &mut String, state: &SubjectState, max_len: usize) {
     let mut parts = Vec::new();
     push_compact_pair(&mut parts, "direction", &state.significance_direction);
@@ -461,6 +472,7 @@ fn append_subjective_projection_line(out: &mut String, state: &SubjectState, max
     }
 }
 
+#[cfg(test)]
 fn append_shell_mount_lines(out: &mut String, state: &SubjectState, max_len: usize) {
     let mut mount_parts = Vec::new();
     push_compact_pair(&mut mount_parts, "body", &state.embodied_position);
@@ -523,6 +535,7 @@ fn append_shell_mount_lines(out: &mut String, state: &SubjectState, max_len: usi
     }
 }
 
+#[cfg(test)]
 fn push_compact_pair(parts: &mut Vec<String>, label: &str, value: &str) {
     let value = value.trim();
     if !value.is_empty() {
@@ -533,6 +546,7 @@ fn push_compact_pair(parts: &mut Vec<String>, label: &str, value: &str) {
     }
 }
 
+#[cfg(test)]
 fn append_line_if_fits(out: &mut String, line: &str, max_len: usize) -> bool {
     if out.len().saturating_add(line.len()).saturating_add(1) <= max_len {
         let _ = writeln!(out, "{line}");

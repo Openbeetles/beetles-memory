@@ -103,6 +103,7 @@ impl PromptParticipationPlan {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PromptAssemblyPlan {
     pub memory_system_kind: MemorySystemKind,
@@ -146,6 +147,7 @@ impl SelfRuntimeAuthorityPlan {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PromptParticipationPolicy {
     pub first_user_turn_l2_enabled: bool,
@@ -154,6 +156,7 @@ pub(crate) struct PromptParticipationPolicy {
     pub tool_round_recall_enabled: bool,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PromptContextNormalizationBudget {
     pub summary_max_len: usize,
@@ -370,6 +373,7 @@ pub(crate) struct MemoryPolicy {
     pub self_state: SelfStatePolicy,
 }
 
+#[cfg(test)]
 const EMBEDDED_PROMPT_PARTICIPATION_POLICY: PromptParticipationPolicy = PromptParticipationPolicy {
     first_user_turn_l2_enabled: true,
     first_user_turn_background_enabled: false,
@@ -377,6 +381,7 @@ const EMBEDDED_PROMPT_PARTICIPATION_POLICY: PromptParticipationPolicy = PromptPa
     tool_round_recall_enabled: true,
 };
 
+#[cfg(test)]
 const STANDARD_PROMPT_PARTICIPATION_POLICY: PromptParticipationPolicy = PromptParticipationPolicy {
     first_user_turn_l2_enabled: true,
     first_user_turn_background_enabled: true,
@@ -720,6 +725,7 @@ pub(crate) fn memory_capability_profile(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prompt_participation_policy(
     memory_system_kind: impl Into<MemorySystemKind>,
 ) -> PromptParticipationPolicy {
@@ -729,6 +735,7 @@ pub(crate) fn prompt_participation_policy(
     }
 }
 
+#[cfg(test)]
 fn scaled_prompt_budget(
     system_budget: usize,
     numerator: usize,
@@ -749,6 +756,7 @@ fn scaled_prompt_budget(
         .min(cap)
 }
 
+#[cfg(test)]
 pub(crate) fn prompt_context_normalization_budget(
     memory_system_kind: MemorySystemKind,
     system_budget: usize,
@@ -817,6 +825,7 @@ pub(crate) fn decide_self_runtime_authority(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decide_prompt_assembly(
     memory_system_kind: MemorySystemKind,
     ingress: crate::bus::IngressKind,
@@ -886,6 +895,7 @@ pub(crate) fn decide_prompt_assembly(
 /// 长期记忆持久化治理（TTL / kind budget）当前在两端平台保持统一，
 /// 避免 ESP / Linux 对同一状态文件裁剪出不同结果。
 /// Prompt 注入窗口与提取节奏按 MemoryProfile 分档，但持久化治理口径先共享。
+#[cfg(test)]
 pub(crate) fn shared_long_term_governance_policy() -> LongTermRecallPolicy {
     STANDARD_MEMORY_POLICY.long_term_recall
 }
@@ -1050,7 +1060,6 @@ mod tests {
             false,
             crate::runtime::RuntimeModeSnapshot {
                 current_mode: crate::runtime::RuntimeMode::Normal,
-                wifi_sta_connected: true,
                 boot_phase_active: false,
                 pairing_required: false,
                 pairing_state_known: true,
@@ -1100,7 +1109,6 @@ mod tests {
             false,
             crate::runtime::RuntimeModeSnapshot {
                 current_mode: crate::runtime::RuntimeMode::Normal,
-                wifi_sta_connected: true,
                 boot_phase_active: false,
                 pairing_required: false,
                 pairing_state_known: true,
@@ -1147,7 +1155,6 @@ mod tests {
             false,
             crate::runtime::RuntimeModeSnapshot {
                 current_mode: crate::runtime::RuntimeMode::VoiceExclusive,
-                wifi_sta_connected: true,
                 boot_phase_active: false,
                 pairing_required: false,
                 pairing_state_known: true,

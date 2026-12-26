@@ -196,6 +196,7 @@ pub(super) fn compile_transcript_governance_budget(
     )
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 pub(super) fn min_transcript_governance_budget(
     compiled: TranscriptGovernanceBudget,
     ceiling: TranscriptGovernanceBudget,
@@ -405,6 +406,7 @@ pub(super) fn finalize_runtime_budget_report_id_in_place(report: &mut RuntimeBud
     report.report_id = format!("rtb-v2-{:x}", hasher.finalize());
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub(super) fn finalize_runtime_budget_report_id(
     mut report: RuntimeBudgetReport,
 ) -> RuntimeBudgetReport {

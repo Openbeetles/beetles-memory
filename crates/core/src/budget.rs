@@ -1758,6 +1758,7 @@ fn resource_snapshot_error(message: &'static str) -> Error {
     Error::config("runtime_budget_resource_snapshot", message)
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 fn default_probe_registration(
     profile: ProfileId,
     manifest: &StaticPlatformManifest,
@@ -1811,16 +1812,6 @@ fn apply_store_budget_ceiling_in_place(
         report.limited_by.dedup();
         finalize_runtime_budget_report_id_in_place(report);
     }
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn apply_store_budget_ceiling(
-    mut report: RuntimeBudgetReport,
-    ceiling: StoreRuntimeBudget,
-    limited_by: &'static str,
-) -> RuntimeBudgetReport {
-    apply_store_budget_ceiling_in_place(&mut report, ceiling, limited_by);
-    report
 }
 
 fn recompile_store_derived_budgets(report: &mut RuntimeBudgetReport) {
@@ -2056,6 +2047,7 @@ mod tests;
 mod profile_ceilings;
 #[allow(unused_imports)]
 use self::profile_ceilings::compile_evidence_document_budget;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[allow(unused_imports)]
 use self::profile_ceilings::finalize_runtime_budget_report_id;
 #[allow(unused_imports)]

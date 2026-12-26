@@ -1,14 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::builder::{MemoryGraphEvidence, TemporalMemoryGraphBuildReport};
+use super::builder::TemporalMemoryGraphBuildReport;
 use super::rerank_scoring::{
-    estimate_compact_graph_budget_bytes, graph_node_is_superseded, graph_node_rank,
-    graph_recall_candidate_score_with_facets, graph_reference_observed_at, push_unique,
-    source_authority_score,
+    graph_node_is_superseded, graph_node_rank, graph_recall_candidate_score_with_facets,
+    push_unique, source_authority_score,
 };
-use super::{EvidenceBacklink, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphNode};
+use super::{MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphNode};
 use crate::compact_runtime::CompactSortExt;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

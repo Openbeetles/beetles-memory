@@ -334,8 +334,6 @@ pub(super) fn load_self_runtime_state(
         .map(|issue| format!("{}@{}", issue.layer, issue.stage))
         .collect::<Vec<_>>();
     let subject_shell = compile_subject_shell(SubjectShellCompileInput {
-        platform: "self_runtime",
-        device_identity: "",
         relationship_scope: &active_relationship_scope_id,
         channel: &active_relationship_channel,
         chat_id,

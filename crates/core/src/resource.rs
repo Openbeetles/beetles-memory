@@ -300,6 +300,7 @@ impl RuntimeResourceProbeRegistration {
         }
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
     pub(crate) fn firmware_unavailable() -> Self {
         Self::firmware(Arc::new(UnavailableRuntimeResourceProbe::new(
             RuntimeResourceUnavailableReason::ProbeNotConfigured,
@@ -494,6 +495,7 @@ impl RuntimeResourceSnapshotCache {
             || Instant::now() >= self.refresh_deadline
     }
 
+    #[cfg(test)]
     pub(crate) fn current(&self, now_secs: u64) -> RuntimeResourceSnapshot {
         if !self.snapshot.stale && self.requires_refresh(now_secs) {
             return self.snapshot.clone().mark_stale();
@@ -579,18 +581,22 @@ fn linux_memory_bytes() -> (Option<u64>, Option<u64>) {
     linux_memory_bytes_from_reader(&FilesystemLinuxResourceReader)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 trait LinuxResourceReader {
     fn read_to_string(&self, path: &Path) -> Option<String>;
 }
 
+#[cfg(target_os = "linux")]
 struct FilesystemLinuxResourceReader;
 
+#[cfg(target_os = "linux")]
 impl LinuxResourceReader for FilesystemLinuxResourceReader {
     fn read_to_string(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn linux_memory_bytes_from_reader(reader: &dyn LinuxResourceReader) -> (Option<u64>, Option<u64>) {
     let Some(text) = reader.read_to_string(Path::new("/proc/meminfo")) else {
         return (None, None);
@@ -617,11 +623,13 @@ fn linux_memory_bytes_from_reader(reader: &dyn LinuxResourceReader) -> (Option<u
     )
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn parse_meminfo_kib(line: &str, prefix: &str) -> Option<u64> {
     let rest = line.strip_prefix(prefix)?.trim();
     rest.split_whitespace().next()?.parse::<u64>().ok()
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn linux_cgroup_memory(reader: &dyn LinuxResourceReader) -> Option<(u64, u64)> {
     let cgroup = reader.read_to_string(Path::new("/proc/self/cgroup"))?;
     let mountinfo = reader.read_to_string(Path::new("/proc/self/mountinfo"));
@@ -665,6 +673,7 @@ fn linux_cgroup_memory(reader: &dyn LinuxResourceReader) -> Option<(u64, u64)> {
     Some((limit, current))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn cgroup_mountpoint(text: &str, fs_type: &str, controller: Option<&str>) -> Option<PathBuf> {
     text.lines().find_map(|line| {
         let (before, after) = line.split_once(" - ")?;
@@ -681,10 +690,12 @@ fn cgroup_mountpoint(text: &str, fs_type: &str, controller: Option<&str>) -> Opt
     })
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn join_cgroup_path(mount: &Path, relative: &str) -> PathBuf {
     mount.join(relative.trim_start_matches('/'))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn parse_cgroup_limit(raw: &str) -> Option<u64> {
     let raw = raw.trim();
     if raw == "max" {
@@ -694,6 +705,7 @@ fn parse_cgroup_limit(raw: &str) -> Option<u64> {
     (value < (1_u64 << 60)).then_some(value)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn parse_cgroup_value(raw: &str) -> Option<u64> {
     raw.trim().parse::<u64>().ok()
 }
@@ -883,7 +895,7 @@ fn df_storage_bytes(path: &Path) -> (Option<u64>, Option<u64>) {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let output = std::process::Command::new(program)
         .args(args)

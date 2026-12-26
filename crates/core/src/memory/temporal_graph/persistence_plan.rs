@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::builder::{
     memory_graph_backlink_key, memory_graph_recall_index_key, temporal_memory_graph_write_gate,
@@ -12,13 +12,12 @@ use super::digests::{
 use super::read_chain::{append_duplicate_graph_id_failures, graph_recall_dependency_ids};
 use super::rerank::graph_edge_allows_recall_expansion;
 use super::{
-    governed_memory_recall_candidate_id, memory_graph_scope_manifest_key,
-    memory_graph_scope_revision_key, scoped_memory_graph_storage_key, EvidenceBacklink,
-    MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdge,
-    MemoryGraphEdgeMembership, MemoryGraphNode, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
-    MemoryGraphPersistencePlan, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
-    MemoryGraphScopeManifest, MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
-    MEMORY_GRAPH_NODE_NAMESPACE, MEMORY_GRAPH_SCHEMA_VERSION,
+    governed_memory_recall_candidate_id, memory_graph_scope_revision_key,
+    scoped_memory_graph_storage_key, EvidenceBacklink, MemoryGraphBacklinkMembership,
+    MemoryGraphDependencyRef, MemoryGraphEdge, MemoryGraphEdgeMembership, MemoryGraphNode,
+    MemoryGraphNodeMembership, MemoryGraphOwnerBinding, MemoryGraphPersistencePlan,
+    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
+    MEMORY_GRAPH_SCHEMA_VERSION,
 };
 use crate::compact_runtime::{CompactBTreeExt, CompactSortExt};
 use crate::memory::GovernedMemoryOwnerRef;

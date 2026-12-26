@@ -12,6 +12,8 @@ use crate::util::truncate_content_to_max;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+#[cfg(test)]
+use super::SubjectSoulRelationshipRuntimeInputV1;
 use super::{
     compile_subject_shell,
     prompt_context_stages::{
@@ -20,13 +22,12 @@ use super::{
     },
     relationship_scope_id, AutonomyStrategyStore, ContinuityCapsuleStore, ExecutionStateStore,
     FeltSignificanceStore, InnerConflictStore, InnerLifeStore, LongTermMemoryReadStore,
-    LongTermMemoryStore, MemoryStore, MemorySystemKind, MentalPrivacyStore, OuterVoiceStore,
+    MemoryStore, MemorySystemKind, MentalPrivacyStore, OuterVoiceStore,
     PerceptionCapabilitySnapshot, PrivateDocStore, PrivateGardenStore, PromptRecallIntent,
     PromptRecallRouterDecision, RelationshipPortfolioStore, RelationshipTopologyStore,
     RemindAtStore, SelfAuthoredCoreStore, SelfContinuityStore, SelfModelStore, SessionMessage,
     SessionMessageReplayLineage, SessionStore, SessionSummaryStore, SubjectShell,
-    SubjectShellCompileInput, SubjectSoulRelationshipRuntimeInputV1,
-    SubjectSoulRelationshipRuntimeReadStore, TemperamentContinuityStore,
+    SubjectShellCompileInput, SubjectSoulRelationshipRuntimeReadStore, TemperamentContinuityStore,
     TurnContinuityEvidenceStore, TurnLedgerStore, WorldSenseStore,
 };
 
@@ -176,6 +177,7 @@ pub struct PromptProjectionSource {
     pub reason: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct PromptProjectionGroups {
     pub constitutional_stack_text: Option<String>,
@@ -264,8 +266,6 @@ pub fn compile_inhabited_subject_projection(
     let relationship_scope =
         relationship_scope_id(input.mounted_subject_id, input.channel, input.chat_id);
     let shell = compile_subject_shell(SubjectShellCompileInput {
-        platform: input.platform,
-        device_identity: input.device_identity,
         relationship_scope: &relationship_scope,
         channel: input.channel,
         chat_id: input.chat_id,
@@ -552,6 +552,7 @@ impl PromptMemoryContext {
         report
     }
 
+    #[cfg(test)]
     fn build_reply_projection_groups(&self) -> PromptProjectionGroups {
         let constitutional_stack_text = self.soul_kernel_projection().constitutional_stack_text();
         let continuity_capsule_in_active =
@@ -596,6 +597,7 @@ impl PromptMemoryContext {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn normalize_projection_groups_for_prompt(
         &mut self,
         memory_system_kind: MemorySystemKind,
@@ -832,6 +834,7 @@ const TEXT_PROJECTION_SOURCE_SPECS: &[TextProjectionSourceSpec] = &[
     text_spec("mental_privacy_adjudication", "mental_privacy_adjudication_text", PromptTextField::MentalPrivacyAdjudication, &[AuthPriv, AuthRel], &[RoleSoul, RoleGov], [true, false, false, false, false, false], EvNone, "mental privacy adjudication is in-runtime disclosure guidance, not a final LLM judge"),
 ];
 
+#[cfg(test)]
 fn cap_prompt_text(value: &mut Option<String>, max_len: usize) {
     let Some(text) = value.as_mut() else {
         return;
@@ -1327,6 +1330,7 @@ fn projection_source_text<'a>(
     }
 }
 
+#[cfg(test)]
 fn compose_prompt_projection_body(parts: &[Option<&str>]) -> Option<String> {
     let mut total_len = 0usize;
     let mut non_empty = 0usize;

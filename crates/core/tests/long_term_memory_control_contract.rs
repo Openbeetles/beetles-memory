@@ -38,9 +38,9 @@ fn production_memory_api_does_not_export_writable_control_capabilities() {
     assert!(!control_exports.contains("LongTermMemoryControlStore"));
     assert!(!control_module.contains("pub fn apply_long_term_memory_control_mutation"));
     assert!(!control_module.contains("pub fn apply_long_term_memory_governance_policy_mutation"));
-    assert!(control_module.contains("pub(crate) fn apply_long_term_memory_control_mutation"));
+    assert!(!control_module.contains("pub(crate) fn apply_long_term_memory_control_mutation"));
     assert!(
-        control_module.contains("pub(crate) fn apply_long_term_memory_governance_policy_mutation")
+        !control_module.contains("pub(crate) fn apply_long_term_memory_governance_policy_mutation")
     );
 }
 

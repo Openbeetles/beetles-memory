@@ -333,7 +333,7 @@ impl SubjectLearningScope {
         })
     }
 
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    #[cfg(test)]
     pub(crate) fn fixture(agent: &str) -> Self {
         Self::resolve(
             &SubjectRegistry::single_agent_default("test-owner", agent).unwrap(),

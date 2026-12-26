@@ -4,7 +4,9 @@
 use crate::compact_runtime::CompactSortExt;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 const CORE_REVISION_LEDGER_MAX_ENTRIES: usize = 24;
@@ -13,12 +15,18 @@ const CORE_REVISION_LEDGER_REASON_MAX_CHARS: usize = 180;
 const CORE_REVISION_LEDGER_RENDER_LIMIT: usize = 3;
 const CORE_REVISION_TIMELINE_RENDER_LIMIT: usize = 4;
 const CORE_REVISION_GOVERNANCE_WINDOW: usize = 6;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_RECENT_ENTRIES: usize = CORE_REVISION_GOVERNANCE_WINDOW;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_MAX_ENTRIES: usize =
     CORE_REVISION_LEDGER_EMBEDDED_RECENT_ENTRIES + 1;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_CHANGE_MAX_CHARS: usize = 64;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_REASON_MAX_CHARS: usize = 80;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_CHANGE_LIMIT: usize = 4;
+#[cfg(test)]
 const CORE_REVISION_LEDGER_EMBEDDED_SCOPE_MAX_CHARS: usize = 80;
 const CORE_REVISION_LOW_STABILITY_THRESHOLD: u8 = 55;
 const CORE_REVISION_CONSERVATIVE_STABILITY_THRESHOLD: u8 = 65;
@@ -289,6 +297,7 @@ pub fn append_core_revision_record(
     ledger
 }
 
+#[cfg(test)]
 pub(crate) fn compact_core_revision_ledger_for_profile(
     mut ledger: CoreRevisionLedger,
     profile: crate::memory::MemoryProfile,
@@ -304,6 +313,7 @@ pub(crate) fn compact_core_revision_ledger_for_profile(
     ledger
 }
 
+#[cfg(test)]
 fn normalize_core_revision_ledger(ledger: &mut CoreRevisionLedger) {
     for record in &mut ledger.entries {
         normalize_record(record);
@@ -317,6 +327,7 @@ fn normalize_core_revision_ledger(ledger: &mut CoreRevisionLedger) {
     }
 }
 
+#[cfg(test)]
 fn retain_embedded_core_revision_entries(ledger: &mut CoreRevisionLedger) {
     if ledger.entries.len() <= CORE_REVISION_LEDGER_EMBEDDED_MAX_ENTRIES {
         return;
@@ -351,6 +362,7 @@ fn retain_embedded_core_revision_entries(ledger: &mut CoreRevisionLedger) {
     }
 }
 
+#[cfg(test)]
 fn compact_embedded_core_revision_record(record: &mut CoreRevisionRecord) {
     record.relationship_scope_id = truncate_content_to_max(
         record.relationship_scope_id.trim(),
@@ -370,6 +382,7 @@ fn compact_embedded_core_revision_record(record: &mut CoreRevisionRecord) {
     compact_embedded_change_list(&mut record.rejected_changes);
 }
 
+#[cfg(test)]
 fn compact_embedded_change_list(values: &mut Vec<CoreRevisionRecordChange>) {
     for value in values.iter_mut() {
         value.summary = truncate_content_to_max(

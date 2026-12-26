@@ -245,7 +245,6 @@ impl RuntimeLifecycleModeInput {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeModeSnapshot {
     pub current_mode: RuntimeMode,
-    pub wifi_sta_connected: bool,
     pub boot_phase_active: bool,
     pub pairing_required: bool,
     pub pairing_state_known: bool,
@@ -269,7 +268,6 @@ impl Default for RuntimeModeSnapshot {
     fn default() -> Self {
         Self {
             current_mode: RuntimeMode::Normal,
-            wifi_sta_connected: true,
             boot_phase_active: false,
             pairing_required: false,
             pairing_state_known: true,
@@ -335,7 +333,6 @@ pub mod mode {
 
     #[derive(Clone, Copy, Debug, Default)]
     pub struct RuntimeModeSource {
-        pub wifi_sta_connected: bool,
         pub boot_phase_active: bool,
         pub pairing_required: bool,
         pub pairing_state_known: bool,
@@ -359,7 +356,6 @@ pub mod mode {
         let action_budget = action_budget_for_source(current_mode, source.config_activity_phase);
         RuntimeModeSnapshot {
             current_mode,
-            wifi_sta_connected: source.wifi_sta_connected,
             boot_phase_active: source.boot_phase_active,
             pairing_required: source.pairing_required,
             pairing_state_known: source.pairing_state_known,

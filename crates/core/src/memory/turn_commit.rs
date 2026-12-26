@@ -410,13 +410,6 @@ pub(crate) fn assistant_attribution_valid(
         && !speaker_id.chars().any(char::is_control)
 }
 
-pub(crate) fn assistant_settlements_valid(
-    status: MemoryTurnDeliveryStatus,
-    settlements: &[AssistantMessageSettlement],
-) -> bool {
-    assistant_settlements_valid_with_tools(status, settlements, false)
-}
-
 pub(crate) fn assistant_settlements_valid_with_tools(
     status: MemoryTurnDeliveryStatus,
     settlements: &[AssistantMessageSettlement],

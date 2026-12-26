@@ -49,6 +49,7 @@ pub(crate) struct PromptRecallRouterInput<'a> {
 }
 
 impl PromptRecallRouterDecision {
+    #[cfg(test)]
     pub fn active_task_parts<'a>(
         self,
         work_continuity_text: Option<&'a str>,
@@ -75,6 +76,7 @@ impl PromptRecallRouterDecision {
         }
     }
 
+    #[cfg(test)]
     pub fn governed_memory_parts<'a>(
         self,
         long_term_memory_text: Option<&'a str>,

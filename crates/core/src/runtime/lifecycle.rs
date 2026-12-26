@@ -188,7 +188,6 @@ impl Default for RuntimeLifecycleModeInput {
 impl RuntimeLifecycleModeInput {
     pub fn runtime_mode_snapshot(self) -> RuntimeModeSnapshot {
         mode::snapshot_from_source(mode::RuntimeModeSource {
-            wifi_sta_connected: true,
             boot_phase_active: self.booting,
             pairing_required: self.pairing_required,
             pairing_state_known: self.pairing_state_known,

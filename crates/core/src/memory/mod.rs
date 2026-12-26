@@ -177,8 +177,8 @@ pub use continuity_snapshot::{
     ContinuitySnapshotImportWriteSet, ContinuitySnapshotKindCount, ContinuitySnapshotManifest,
     ContinuitySnapshotMode, ContinuitySnapshotPlannedWrite, ContinuitySnapshotSummaryWrite,
 };
+#[cfg(test)]
 pub(crate) use continuity_snapshot::{export_continuity_snapshot, ContinuitySnapshotExportContext};
-pub(crate) use core_revision_ledger::compact_core_revision_ledger_for_profile;
 pub use core_revision_ledger::{
     append_core_revision_record, build_core_revision_timeline,
     compute_core_revision_governance_digest, core_revision_observation_due_at, correction_pressure,
@@ -195,8 +195,7 @@ pub use execution_state::{
     ExecutionStateStore, ExecutionStatus, EXECUTION_STATE_SYSTEM_PROMPT,
 };
 pub(crate) use execution_state::{
-    run_execution_state_refresh_with_state, seed_execution_state_from_turn,
-    should_refresh_execution_state, ProvisionalExecutionStateInput,
+    run_execution_state_refresh_with_state, should_refresh_execution_state,
 };
 pub use external_knowledge::{
     flatten_external_snippet_whitespace, normalize_external_grounded_snippets,
@@ -302,13 +301,14 @@ pub use long_term::{
     MAX_LONG_TERM_MEMORY_CONTENT_LEN, MAX_LONG_TERM_MEMORY_ITEMS, MAX_LONG_TERM_MEMORY_KEYWORDS,
     MAX_LONG_TERM_MEMORY_KEYWORD_LEN,
 };
+#[cfg(test)]
 pub(crate) use long_term::{
-    canonicalize_long_term_memory_entry, compare_long_term_memory_query_results,
-    govern_long_term_memory_entries, inspect_long_term_memory_merge_guard,
-    long_term_memory_effective_stale_hint, long_term_memory_entry_from_draft,
-    long_term_memory_evidence_state, long_term_memory_matches_query, merge_long_term_memory_entry,
+    canonicalize_long_term_memory_entry, long_term_memory_entry_from_draft,
+};
+pub(crate) use long_term::{
+    long_term_memory_effective_stale_hint, long_term_memory_evidence_state,
     recall_long_term_memory_entries, score_long_term_memory_recall_breakdown,
-    select_long_term_recall_entries, LongTermMemoryMergeGuardDecision,
+    select_long_term_recall_entries,
 };
 pub(crate) use long_term::{
     recall_long_term_memory_block_with_lineage, render_exact_long_term_memory_block_with_lineage,
@@ -341,10 +341,8 @@ pub use long_term_control::{
     LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
 };
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-pub(crate) use long_term_extraction::{
-    apply_long_term_memory_extraction, apply_long_term_memory_extraction_with_report,
-};
+#[cfg(test)]
+pub(crate) use long_term_extraction::apply_long_term_memory_extraction;
 pub use long_term_extraction::{
     build_long_term_memory_extraction_input, evaluate_long_term_memory_extraction_turn,
     mark_long_term_memory_extraction_deferred, mark_long_term_memory_extraction_processed,
@@ -414,9 +412,7 @@ pub use memory_governance::{
 pub use memory_privacy::MemoryPrivacyClass;
 pub(crate) use mental_privacy::{
     collect_private_targets, render_mental_privacy_boundary_block,
-    render_mental_privacy_disclosure_adjudication_block,
-    render_mental_privacy_governance_fallback_block, run_boundary_persona_refresh_with_state,
-    run_mental_privacy_review,
+    render_mental_privacy_disclosure_adjudication_block, run_boundary_persona_refresh_with_state,
 };
 pub use mental_privacy::{
     mental_privacy_adjudication_failure_fallback, mental_privacy_safety_baseline,
@@ -597,13 +593,16 @@ pub use private_garden_governance::{
     PrivateGardenGovernanceManifestAction, PrivateGardenGovernanceManifestEntry,
     PrivateGardenGovernanceOutcome, PRIVATE_GARDEN_GOVERNANCE_SYSTEM_PROMPT,
 };
+#[cfg(test)]
 pub(crate) use profile::{
-    decide_prompt_assembly, decide_self_runtime_authority, memory_capability_profile,
-    memory_policy, prompt_context_normalization_budget, prompt_participation_policy,
-    shared_long_term_governance_policy, AutonomyStrategyPolicy, ExecutionStatePolicy,
-    InnerLifePolicy, LongTermExtractionPolicy, LongTermRecallPolicy, OuterVoicePolicy,
-    PrivateDocsPolicy, PrivateGardenGovernancePolicy, SelfContinuityPolicy, SelfModelPolicy,
-    SelfRuntimeAuthorityPlan, SessionSummaryPolicy, WorldSensePolicy,
+    decide_prompt_assembly, prompt_context_normalization_budget, shared_long_term_governance_policy,
+};
+pub(crate) use profile::{
+    decide_self_runtime_authority, memory_capability_profile, memory_policy,
+    AutonomyStrategyPolicy, ExecutionStatePolicy, InnerLifePolicy, LongTermExtractionPolicy,
+    LongTermRecallPolicy, OuterVoicePolicy, PrivateDocsPolicy, PrivateGardenGovernancePolicy,
+    SelfContinuityPolicy, SelfModelPolicy, SelfRuntimeAuthorityPlan, SessionSummaryPolicy,
+    WorldSensePolicy,
 };
 pub use profile::{
     MemoryCapabilityClass, MemoryHygieneLevel, MemoryProfile, MemorySystemKind,
@@ -659,7 +658,6 @@ pub use recent_persona_evidence::{
     load_recent_persona_evidence, render_recent_persona_evidence_block, RecentPersonaEvidence,
     RECENT_PERSONA_EVIDENCE_HISTORY_LOOKBACK, RECENT_PERSONA_EVIDENCE_MEANINGFUL_TURNS,
 };
-pub(crate) use relationship_constitution::compact_relationship_constitution_for_profile;
 pub use relationship_constitution::{
     audit_relationship_constitution, clamp_boundary_persona_to_constitution,
     compile_relationship_constitutional_runtime_input_v1, derive_relationship_constitution,
@@ -736,15 +734,13 @@ pub(crate) use shared_factual_plane::{
 pub use shared_factual_plane::{
     SharedFactualPlaneObservation, SharedFactualPlaneSnapshot, SharedFactualReconcileAction,
 };
+#[cfg(test)]
+pub(crate) use shared_memory_governance::write_governed_shared_memory;
 pub use shared_memory_governance::{
     plan_governed_shared_memory, plan_governed_shared_memory_in_space,
     SharedFactWriteGovernanceContext, SharedMemoryWriteAction, SharedMemoryWriteItemReport,
     SharedMemoryWriteOutcome, SharedMemoryWritePlan, SharedMemoryWriteReason,
     SharedMemoryWriteSource,
-};
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
-pub(crate) use shared_memory_governance::{
-    write_governed_shared_memory, write_governed_shared_memory_in_space,
 };
 pub(crate) use skill_routing::{route_long_term_draft, MemoryPlane};
 pub use soul_aggregates::{

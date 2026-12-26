@@ -1,14 +1,14 @@
-use std::collections::BTreeSet;
-
 use super::builder::TemporalMemoryGraphBuildReport;
 use super::rerank::{
     graph_facet_authority_score, graph_facet_diversity_score, graph_facet_evidence_groups,
     graph_facet_exact_score, graph_facet_expanded_score, graph_facet_temporal_score,
     GraphFacetPropagationContext, GraphRecallCandidateScore,
 };
+#[cfg(test)]
+use super::MemoryGraphNodeKind;
 use super::{
     canonical_recall_evidence_group, EvidenceBacklink, MemoryGraphEdge, MemoryGraphEdgeKind,
-    MemoryGraphNode, MemoryGraphNodeKind,
+    MemoryGraphNode,
 };
 use crate::util::{collect_retrieval_terms, normalize_retrieval_text};
 
