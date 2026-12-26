@@ -6,10 +6,8 @@ use serde::de::{
 };
 use std::borrow::Cow;
 
-#[cfg(feature = "target-esp")]
 #[path = "deny_hashes.rs"]
 mod deny_hashes;
-#[cfg(feature = "target-esp")]
 #[path = "stream_seq_de.rs"]
 mod stream_seq_de;
 
@@ -494,9 +492,7 @@ impl<'de> de::Deserializer<'de> for StreamKeyDeserializer<'de> {
 struct StreamEnumAccess<'a, 'de> {
     de: &'a mut StreamDeserializer<'de>,
     is_unit_string: bool,
-    #[cfg(feature = "target-esp")]
     enum_name: &'static str,
-    #[cfg(feature = "target-esp")]
     variants: &'static [&'static str],
 }
 
@@ -513,9 +509,6 @@ impl<'a, 'de> EnumAccess<'de> for StreamEnumAccess<'a, 'de> {
         if !self.is_unit_string {
             self.de.cursor.expect_byte(b':')?;
         }
-        #[cfg(not(feature = "target-esp"))]
-        let val = seed.deserialize(StreamKeyDeserializer(variant))?;
-        #[cfg(feature = "target-esp")]
         let val = seed.deserialize(stream_seq_de::CompactIdxDeserializer(
             stream_seq_de::find_variant_u64(self.variants, variant.as_ref()),
         ))?;
@@ -568,21 +561,9 @@ impl<'a, 'de> VariantAccess<'de> for StreamEnumAccess<'a, 'de> {
         if self.is_unit_string {
             return Err(de_err("expected struct variant object"));
         }
-        #[cfg(not(feature = "target-esp"))]
-        let val = {
-            let _ = fields;
-            de::Deserializer::deserialize_map(&mut *self.de, visitor)?
-        };
-        #[cfg(feature = "target-esp")]
-        let val = {
-            let access = stream_seq_de::scan_struct_object(
-                &mut self.de.cursor,
-                true,
-                self.enum_name,
-                fields,
-            )?;
-            visitor.visit_seq(access)?
-        };
+        let access =
+            stream_seq_de::scan_struct_object(&mut self.de.cursor, true, self.enum_name, fields)?;
+        let val = visitor.visit_seq(access)?;
         self.de.cursor.expect_byte(b'}')?;
         Ok(val)
     }
@@ -726,7 +707,6 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
     }
     #[inline]
     fn deserialize_option<V: Visitor<'de>>(self, v: V) -> serde_json::Result<V::Value> {
-        #[cfg(feature = "target-esp")]
         if std::ptr::eq(
             self.cursor.src.as_ptr(),
             stream_seq_de::ABSENT_SENTINEL.as_ptr(),
@@ -745,7 +725,6 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
         _: &'static str,
         v: V,
     ) -> serde_json::Result<V::Value> {
-        #[cfg(feature = "target-esp")]
         if std::ptr::eq(
             self.cursor.src.as_ptr(),
             stream_seq_de::ABSENT_SENTINEL.as_ptr(),
@@ -800,16 +779,8 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
         fields: &'static [&'static str],
         v: V,
     ) -> serde_json::Result<V::Value> {
-        #[cfg(not(feature = "target-esp"))]
-        {
-            let _ = (name, fields);
-            self.deserialize_map(v)
-        }
-        #[cfg(feature = "target-esp")]
-        {
-            let access = stream_seq_de::scan_struct_object(&mut self.cursor, true, name, fields)?;
-            v.visit_seq(access)
-        }
+        let access = stream_seq_de::scan_struct_object(&mut self.cursor, true, name, fields)?;
+        v.visit_seq(access)
     }
     #[inline]
     fn deserialize_enum<V: Visitor<'de>>(
@@ -819,14 +790,10 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
         v: V,
     ) -> serde_json::Result<V::Value> {
         let is_unit_string = self.cursor.step_enum_open()?;
-        #[cfg(not(feature = "target-esp"))]
-        let _ = (name, variants);
         v.visit_enum(StreamEnumAccess {
             de: self,
             is_unit_string,
-            #[cfg(feature = "target-esp")]
             enum_name: name,
-            #[cfg(feature = "target-esp")]
             variants,
         })
     }
@@ -863,10 +830,4 @@ pub(crate) fn from_slice_stream_dyn(
     out: &mut dyn TopStreamDeserialize,
 ) -> serde_json::Result<()> {
     out.deserialize_stream(bytes)
-}
-
-pub fn from_slice_stream<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
-    let mut slot = None;
-    from_slice_stream_dyn(bytes, &mut slot)?;
-    Ok(slot.unwrap())
 }
