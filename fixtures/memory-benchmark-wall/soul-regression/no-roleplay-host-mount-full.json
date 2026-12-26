@@ -11,7 +11,7 @@
     "evidence_refs": [
       "crates/core/src/memory/subject_shell.rs",
       "crates/core/src/agent/subject_state.rs",
-      "crates/core/src/memory/next_gen_contract.rs"
+      "crates/core/src/memory/subject_projection_report.rs"
     ],
     "expected_surfaces": [
       "model_delivery",

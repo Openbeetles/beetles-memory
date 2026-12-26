@@ -1,6 +1,6 @@
 //! Safe inspection protocol. Stored graph documents are never a wire response.
-use super::{GovernedMemoryOwnerPlane, MemoryGraphEdgeKind, MemoryGraphNodeKind};
-use crate::memory::ProceduralLearningReadAvailabilityV1;
+use super::{MemoryGraphEdgeKind, MemoryGraphNodeKind};
+use crate::memory::{GovernedMemoryOwnerPlane, ProceduralLearningReadAvailabilityV1};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -173,10 +173,10 @@ rg -Fq "FacetRecallRuntimeBudget" crates/core/src/budget.rs crates/sdk/src/lib.r
 rg -Fq "max_facet_index_docs_read" crates/core/src/budget.rs crates/sdk/src/runtime crates/sdk/tests/runtime_budget_contract.rs
 rg -Fq "FacetRankFusionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops crates/sdk/src/runtime
 rg -Fq "FacetCoverageSelectionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops crates/sdk/src/runtime
-rg -Fq "GraphFacetPropagationContext" crates/core/src/memory/next_gen_contract.rs crates/core/src/memory/mod.rs crates/sdk/src/runtime
-rg -Fq "facet_exact_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "facet_diversity_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "facet_temporal_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "GraphFacetPropagationContext" crates/core/src/memory/temporal_graph crates/core/src/memory/mod.rs crates/sdk/src/runtime
+rg -Fq "facet_exact_score" crates/core/src/memory/temporal_graph crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "facet_diversity_score" crates/core/src/memory/temporal_graph crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "facet_temporal_score" crates/core/src/memory/temporal_graph crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "rank_fusion_report" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "coverage_selection_report" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "MemoryEvalRecallAblationReport" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
@@ -222,7 +222,6 @@ rg -Fq "external runner temporal graph anchor binding" dev-docs/specs/memory/tem
 rg -Fq "memory_graph_index_source_anchor_missing" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "write_chunks_creates_indexed_eval_recall_path" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md
 rg -Fq "full external noisy wall" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
-rg -Fq "check_w4_external_noisy_wall_operator: ok" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq -- "--shard-total" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "repeated_external_eval_source_maps_distinct_chunk_topics_without_anchor_collision" dev-docs/specs/memory/temporal-memory-graph-plan.md
 rg -Fq "temporal_memory_graph_scores_distinct_external_eval_sources_as_multi_evidence_groups" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/tests/next_gen_contract.rs
@@ -239,7 +238,7 @@ rg -Fq "filtered_node_count" dev-docs/archive/roadmaps/next-gen-soul-memory-road
 rg -Fq "unmatched_source_anchor_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "memory_graph_indexes" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/runtime crates/sdk/src/store_internal/platform
 rg -Fq "RuntimeBudgetReport.graph_expansion_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/runtime-budget-refactor-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
-rg -Fq "GraphRecallExpansionBudget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/lib.rs
+rg -Fq "GraphRecallExpansionBudget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/core/src/memory/temporal_graph crates/sdk/src/lib.rs
 rg -Fq "W4 TemporalMemoryGraphGateReport 已由 MemoryRuntime::recall() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "W5 ProceduralMemoryPromotionReport 已由 MemoryRuntime::write() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "W7 VaultMigrationPreflight 已由 MemoryRuntime/preview_memory_space_migration() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
@@ -252,7 +251,7 @@ require_in_all "memory_facet_postings" dev-docs/specs/memory/governed-memory-fac
 require_in_all "MEMORY_FACET_POSTING_NAMESPACE" crates/core/src/memory/memory_facet.rs crates/sdk/src/store_internal/schema.rs crates/sdk/src/store_internal/transaction.rs crates/sdk/src/store_internal/platform
 require_in_all "QueryFacet" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime
 require_in_all "RecallDeliveryOrderingPolicy" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/recall_delivery.rs crates/sdk/src/runtime
-require_in_all "scoped_memory_graph_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/next_gen_contract.rs
+require_in_all "scoped_memory_graph_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph
 require_in_all "MemoryProjectionDeliveryDigestManifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops crates/sdk/src/runtime
 require_in_all "shared_fact_surface_allowed" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops crates/sdk/src/runtime
 require_in_file ".read_json_docs_by_keys(" crates/sdk/src/runtime
@@ -283,10 +282,10 @@ require_in_all "used && fact" dev-docs/specs/memory/governed-memory-facet-index-
 require_in_file "不是 release 硬门槛" dev-docs/specs/memory/governed-memory-facet-index-plan.md
 require_in_all "bm-replay" dev-docs/specs/memory/governed-memory-facet-index-plan.md scripts/check_cross_target_compile_gates.sh
 ! rg -n 'contains\([^)]*capsule\.content' crates/sdk/src
-require_in_all "MemoryGraphScopeManifest" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/runtime
-require_in_all "MemoryGraphNodeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/runtime
-require_in_all "MemoryGraphEdgeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/runtime
-require_in_all "MemoryGraphBacklinkMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/runtime
+require_in_all "MemoryGraphScopeManifest" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
+require_in_all "MemoryGraphNodeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
+require_in_all "MemoryGraphEdgeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
+require_in_all "MemoryGraphBacklinkMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
 require_in_all "StoreJsonPrecondition" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/mutation.rs crates/sdk/src/runtime crates/store-contract-tests/tests/mutation_batch_contract.rs
 require_in_all "commit_governed_memory_transaction_with_preconditions" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform
 require_in_all "commit_governed_memory_transaction_with_runtime_budget" dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform crates/sdk/src/runtime
@@ -343,7 +342,7 @@ p7_ablation_slices=(
   capsule_dedupe_off
 )
 for slice in "${p7_ablation_slices[@]}"; do
-require_in_all "$slice" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime/recall_closure_and_graph_ops.rs
+  require_in_all "$slice" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime/recall_closure_and_graph_ops.rs
 done
 ! rg -n "coverage_allocator_off|multi_gold_allocator_off" dev-docs crates/core/src crates/sdk/src crates/replay/src scripts/check_memory_benchmark_wall.sh
 ! rg -n "BM_W4_EXTERNAL_EXPECT_BLOCKED|is_expected_current_baseline_block|ExitCode::from\(10\)|expected-block" dev-docs crates/replay/src scripts/check_memory_benchmark_wall.sh

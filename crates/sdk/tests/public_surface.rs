@@ -3,9 +3,7 @@
 mod support;
 
 use bm_sdk::{
-    build_temporal_memory_graph_from_evidence, build_vault_migration_preflight,
-    compile_edge_memory_budget_report, default_agent_subject_id, default_memory_space_id,
-    plan_memory_autopilot_for_profile, promote_task_experience_to_procedure,
+    build_temporal_memory_graph_from_evidence, default_agent_subject_id, default_memory_space_id,
     rerank_recall_with_temporal_graph, ActorAttribution, AgentSkillDirConfig,
     AgentSkillDirectoryReport, AgentSkillProjectionAudit, AgentToolDescriptor,
     AgentToolExperienceOwnerLocatorV3, AgentToolExperienceOwningScopeV1, AgentToolHint,
@@ -13,15 +11,14 @@ use bm_sdk::{
     AgentToolRegistrySnapshot, AgentToolUsageFeedbackV3, ConversationKey, DerivedMemoryPlane,
     DerivedMemoryRef, GovernedStateMemoryCapability, GraphRecallExpansionBudget,
     GraphRecallExpansionBudgetReport, HostOpaqueRef, HostRefRelation, HostRefVisibility,
-    MemoryAutopilotInput, MemoryCapabilityCatalog, MemoryCapabilityPolicy,
-    MemoryConversationListRequest, MemoryGovernancePolicyMutation,
-    MemoryGovernancePolicyMutationReport, MemoryGovernanceSelector,
+    MemoryCapabilityCatalog, MemoryCapabilityPolicy, MemoryConversationListRequest,
+    MemoryGovernancePolicyMutation, MemoryGovernancePolicyMutationReport, MemoryGovernanceSelector,
     MemoryGovernanceSuppressionDuration, MemoryGraphEvidence, MemoryGraphNodeKind, MemoryIdentity,
     MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
     MemoryLongTermControlView, MemoryLongTermDetailReport, MemoryLongTermDetailRequest,
     MemoryLongTermGovernancePolicy, MemoryLongTermListReport, MemoryLongTermListRequest,
     MemoryLongTermMutation, MemoryLongTermMutationReport, MemoryLongTermMutationRequest,
-    MemoryLongTermPolicyRequest, MemoryLongTermSelector, MemoryLongTermTarget, MemoryPrivacyClass,
+    MemoryLongTermPolicyRequest, MemoryLongTermSelector, MemoryLongTermTarget,
     MemoryProceduralLearningIntentReport, MemoryProceduralLearningRunReport,
     MemoryProceduralLearningStateReport, MemoryProceduralSubmissionCapability, MemoryProfile,
     MemoryProjectionOutput, MemoryProjectionReport, MemoryProjectionSafeAuditReport, MemoryRuntime,
@@ -30,21 +27,19 @@ use bm_sdk::{
     MemoryTranscriptLifecycleRequest, MemoryTranscriptRepairRequest, MemoryTranscriptReplayRequest,
     MemoryTranscriptSearchRequest, MemoryTranscriptSearchScope, MemoryTranscriptTimelineRequest,
     MemoryTurnProjectionReceiptV2, MemoryWriteRequest, PostReplyMemoryMaintenanceContext,
-    PostTurnLearningEvidenceV3, PostTurnLearningInputV3, PrivateMaterialRedactionReport,
-    ProceduralApplicabilityContextV1, ProceduralFeedbackAuthorityV2, ProceduralLearningErrorKeyV1,
-    ProceduralLearningSdkError, ProceduralLearningSdkErrorDisposition,
-    ProceduralLearningSdkOperation, ProceduralLearningSdkResult, ProceduralMemoryPromotionInput,
-    ProceduralMemoryPromotionPolicy, ProceduralProjectionBindingV1, ProfileId,
-    ProjectedAgentSkillHint, PromptMemoryContextParams, PromptParticipationPlan,
-    ProviderProjectionPayload, RedactedTranscriptSlice, RuntimeSkillRecallTransport,
-    StoreBackendConfig, SubjectKind, SubjectRegistry, SubjectRelationshipGraph,
-    SubjectScopedRuntime, ToolExecutionFactV1, TranscriptCatalogLifecycle, TranscriptEvidenceRef,
-    TranscriptLifecycleTransition, TranscriptRedactionReason, TranscriptRedactionReportItem,
-    TranscriptRepairIssue, TranscriptRepairIssueKind, TranscriptRepairReport,
-    TranscriptReplayAudit, TranscriptReplayView, TranscriptSearchLifecycle, TranscriptSearchSort,
-    TranscriptTimelineAnchor, TranscriptTurnPage, TranscriptTurnRecord, TranscriptUtcRange,
-    VaultManifest, AGENT_TOOL_NO_EXPERIENCE_REASON, AGENT_TOOL_REGISTRY_FINGERPRINT_MISMATCH,
-    AGENT_TOOL_REGISTRY_FORBIDDEN_BY_PROFILE,
+    PostTurnLearningEvidenceV3, PostTurnLearningInputV3, ProceduralApplicabilityContextV1,
+    ProceduralFeedbackAuthorityV2, ProceduralLearningErrorKeyV1, ProceduralLearningSdkError,
+    ProceduralLearningSdkErrorDisposition, ProceduralLearningSdkOperation,
+    ProceduralLearningSdkResult, ProceduralProjectionBindingV1, ProjectedAgentSkillHint,
+    PromptMemoryContextParams, PromptParticipationPlan, ProviderProjectionPayload,
+    RedactedTranscriptSlice, RuntimeSkillRecallTransport, StoreBackendConfig, SubjectKind,
+    SubjectRegistry, SubjectRelationshipGraph, SubjectScopedRuntime, ToolExecutionFactV1,
+    TranscriptCatalogLifecycle, TranscriptEvidenceRef, TranscriptLifecycleTransition,
+    TranscriptRedactionReason, TranscriptRedactionReportItem, TranscriptRepairIssue,
+    TranscriptRepairIssueKind, TranscriptRepairReport, TranscriptReplayAudit, TranscriptReplayView,
+    TranscriptSearchLifecycle, TranscriptSearchSort, TranscriptTimelineAnchor, TranscriptTurnPage,
+    TranscriptTurnRecord, TranscriptUtcRange, AGENT_TOOL_NO_EXPERIENCE_REASON,
+    AGENT_TOOL_REGISTRY_FINGERPRINT_MISMATCH, AGENT_TOOL_REGISTRY_FORBIDDEN_BY_PROFILE,
 };
 
 fn p8_contract_types_are_sdk_importable(
@@ -548,62 +543,6 @@ fn next_gen_builders_are_sdk_public_without_adapter_ownership() {
     let _budget_report: GraphRecallExpansionBudgetReport = rerank.expansion_budget.clone();
     assert!(graph.gate.high_confidence_projection_allowed);
     assert_eq!(graph.compact_graph.nodes.len(), 1);
-
-    let promotion = promote_task_experience_to_procedure(
-        ProceduralMemoryPromotionInput {
-            task_id: "task-1".to_string(),
-            learning_id: "learning:task-1".to_string(),
-            learning_digest:
-                "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-                    .to_string(),
-            trigger: "repeatable task".to_string(),
-            procedure: "Use the proven path.".to_string(),
-            constraints: vec!["stay in SDK".to_string()],
-            failure_modes: vec!["adapter shortcut".to_string()],
-            counterfactual_fix: "route through runtime".to_string(),
-            evidence_refs: vec!["task:1".to_string(), "task:2".to_string()],
-            quality_score: 80,
-            repeated_evidence_count: 2,
-            capability_affinity: vec!["sdk".to_string()],
-            privacy_class: MemoryPrivacyClass::SharedWithSubject,
-        },
-        ProceduralMemoryPromotionPolicy::default(),
-    );
-    assert!(promotion.promoted);
-
-    let autopilot = plan_memory_autopilot_for_profile(MemoryAutopilotInput {
-        profile: ProfileId::EspEmbeddedSdk,
-        pressure: "critical".to_string(),
-        recovery_safe_mode: true,
-        pending_stale_items: 1,
-        pending_conflicts: 1,
-        privacy_risk_count: 0,
-    });
-    assert_eq!(autopilot.mutation_policy, "proposal_only");
-
-    let budget = compile_edge_memory_budget_report(ProfileId::EspStandaloneMemory, 1, 2, 3, 4, 5);
-    assert_eq!(budget.profile, ProfileId::EspStandaloneMemory);
-
-    let preflight = build_vault_migration_preflight(
-        VaultManifest {
-            identity_id: "owner-default".to_string(),
-            profile: ProfileId::ServerLinuxDevFull,
-            store_backend: "file".to_string(),
-            snapshot_fingerprint: "state".to_string(),
-            event_fingerprint: "event".to_string(),
-            privacy_policy_fingerprint: "privacy".to_string(),
-        },
-        ProfileId::DesktopMacosEmbeddedSdk,
-        PrivateMaterialRedactionReport {
-            surface: "export_preview".to_string(),
-            checked_refs: Vec::new(),
-            redacted_refs: Vec::new(),
-            raw_private_leak_count: 0,
-        },
-        "schema",
-        "schema",
-    );
-    assert!(preflight.passed);
 }
 
 #[test]

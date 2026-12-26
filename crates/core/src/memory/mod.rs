@@ -53,7 +53,6 @@ mod memory_governance;
 mod memory_privacy;
 mod mental_privacy;
 mod mutation_operation;
-mod next_gen_contract;
 mod outer_voice;
 mod perception;
 #[cfg(all(
@@ -104,11 +103,13 @@ mod shared_memory_governance;
 mod skill_routing;
 mod soul_aggregates;
 mod soul_pulse;
+mod subject_projection_report;
 mod subject_shell;
 mod subject_soul_provisioning;
 mod subject_space;
 mod subject_working_continuity;
 mod temperament_continuity;
+mod temporal_graph;
 mod transcript;
 mod turn_commit;
 mod turn_continuity_evidence;
@@ -116,6 +117,7 @@ mod turn_ledger;
 mod turn_persona_learning;
 mod visual_long_term;
 mod work_continuity;
+mod workbench_contract;
 mod world_sense;
 mod write_candidate;
 mod write_coordination;
@@ -440,60 +442,6 @@ pub use mutation_operation::{
     MemoryMutationReplayDecision, ResidueCounts, ResidueSelection, MEMORY_MUTATION_AUDIT_NAMESPACE,
     MEMORY_MUTATION_RECEIPT_NAMESPACE, MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
 };
-pub use next_gen_contract::{
-    build_core_revision_diff_from_record, build_edge_memory_appliance_gate_report,
-    build_memory_autopilot_gate_report, build_memory_graph_persistence_plan,
-    build_next_gen_contract_matrix, build_privacy_vault_gate_report,
-    build_procedural_evolution_gate_report,
-    build_relationship_boundary_audit_from_constitution_audit, build_soul_compact_digest,
-    build_soul_feedback_report_from_turn_ledger,
-    build_soul_growth_proposal_from_core_revision_record,
-    build_soul_growth_proposals_from_core_revision_ledger, build_soul_kernel2_gate_report,
-    build_soul_regression_suite_report, build_temporal_memory_graph_from_evidence,
-    build_temporal_memory_graph_from_parts, build_temporal_memory_graph_gate_report,
-    build_vault_migration_preflight, build_workbench_gate_report,
-    compile_edge_memory_budget_report, memory_graph_backlink_key,
-    memory_graph_integrity_incident_token, memory_graph_recall_index_digest,
-    memory_graph_recall_index_key, memory_graph_scope_digest, memory_graph_scope_manifest_key,
-    memory_graph_scope_prefix, memory_graph_scope_revision_key, plan_memory_autopilot_for_profile,
-    plan_temporal_memory_graph_write, promote_task_experience_to_procedure,
-    redact_private_soul_graph_material, rerank_recall_with_temporal_graph,
-    rerank_recall_with_temporal_graph_and_facets, scoped_memory_graph_storage_key,
-    validate_memory_graph_physical_chain, validate_memory_graph_post_image,
-    validate_memory_graph_read_chain, validate_memory_graph_revision_doc,
-    validate_memory_graph_scope_manifest, validate_memory_graph_snapshot_with_owners,
-    AutopilotAuditReport, CompactGraphIndex, CompactMemoryGraph, CompactSoulProfile,
-    ConsolidationProposal, CoreRevisionDiff, DeviceSyncProposal, DeviceTrustRecord,
-    DroppedProjectionCandidate, EdgeMemoryApplianceGateReport, EdgeMemoryBudgetReport,
-    EdgeRecoveryFixture, EncryptedSnapshotEnvelope, EvidenceBacklink, GraphFacetPropagationContext,
-    GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport,
-    GraphRecallRerankReport, ImportanceDecayModel, MemoryAutopilotGateReport, MemoryAutopilotInput,
-    MemoryAutopilotPlan, MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdge,
-    MemoryGraphEdgeKind, MemoryGraphEdgeMembership, MemoryGraphEvidence, MemoryGraphInspectView,
-    MemoryGraphListFilter, MemoryGraphListReport, MemoryGraphListRequest, MemoryGraphNode,
-    MemoryGraphNodeKind, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
-    MemoryGraphOwnerObservations, MemoryGraphPageBacklink, MemoryGraphPageEdge,
-    MemoryGraphPageNode, MemoryGraphPersistencePlan, MemoryGraphPostImageClosure,
-    MemoryGraphPublicSourceKind, MemoryGraphReadChainValidation, MemoryGraphReadState,
-    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
-    MemoryGraphUntouchedEvidenceOwner, MemoryGraphWritePlan, MemoryHygieneDiff,
-    MemoryOperationSkill, NextGenCapabilityContract, NextGenContractValidation, NextGenPhase,
-    PrivacyVaultGateReport, PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
-    ProceduralEvolutionGateReport, ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
-    ProceduralMemoryPromotionReport, ProceduralMemoryRecordV2, ProcedureGenome,
-    ProjectionBudgetDecision, ProjectionFaithfulnessCheck, ProjectionPrivacyDecision,
-    RelationshipBoundaryAudit, SkillEvolutionReport, SoulCompactDigest, SoulFeedbackReport,
-    SoulGrowthDecision, SoulGrowthProposal, SoulKernel2GateReport, SoulRegressionSuite,
-    SubjectProjectionBoundaryProtocolReport, SubjectProjectionMountReport, SubjectProjectionReport,
-    SubjectProjectionWorkIntegrityReport, TaskExperienceToProcedure,
-    TemporalMemoryGraphBuildReport, TemporalMemoryGraphGateReport, TemporalValidity, VaultManifest,
-    VaultMigrationPreflight, WorkbenchApiMap, WorkbenchGateReport, WorkbenchSurface,
-    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_BACKLINK_NAMESPACE,
-    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
-    MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
-    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
-    MEMORY_GRAPH_REVISION_NAMESPACE, MEMORY_GRAPH_SCHEMA_VERSION,
-};
 pub(crate) use outer_voice::run_outer_voice_refresh_with_state;
 pub use outer_voice::{
     render_outer_voice_block, OuterVoice, OuterVoiceRefreshContext, OuterVoiceRefreshInput,
@@ -817,6 +765,11 @@ pub use soul_pulse::{
     should_fire_soul_pulse_l2_constitutional, SoulPulseL1InlinePatchV1,
     SoulPulseSignalAssessmentV1, ESP_L1_PULSE_TURN_INTERVAL,
 };
+pub use subject_projection_report::{
+    DroppedProjectionCandidate, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
+    ProjectionPrivacyDecision, SubjectProjectionBoundaryProtocolReport,
+    SubjectProjectionMountReport, SubjectProjectionReport, SubjectProjectionWorkIntegrityReport,
+};
 pub(crate) use subject_shell::{compile_subject_shell, SubjectShell, SubjectShellCompileInput};
 pub use subject_soul_provisioning::{
     canonical_relationship_source_revision_ref_v1, compile_subject_soul_founding_core,
@@ -894,6 +847,35 @@ pub use temperament_continuity::{
     render_temperament_continuity_block, TemperamentContinuity,
     TemperamentContinuityRefreshOutcome, TEMPERAMENT_CONTINUITY_SYSTEM_CONTRACT,
     TEMPERAMENT_CONTINUITY_TOTAL_CHAR_LIMIT,
+};
+pub use temporal_graph::{
+    build_memory_graph_persistence_plan, build_temporal_memory_graph_from_evidence,
+    build_temporal_memory_graph_from_parts, build_temporal_memory_graph_gate_report,
+    memory_graph_backlink_key, memory_graph_integrity_incident_token,
+    memory_graph_recall_index_digest, memory_graph_recall_index_key, memory_graph_scope_digest,
+    memory_graph_scope_manifest_key, memory_graph_scope_prefix, memory_graph_scope_revision_key,
+    plan_temporal_memory_graph_write, redact_private_soul_graph_material,
+    rerank_recall_with_temporal_graph, rerank_recall_with_temporal_graph_and_facets,
+    scoped_memory_graph_storage_key, validate_memory_graph_physical_chain,
+    validate_memory_graph_post_image, validate_memory_graph_read_chain,
+    validate_memory_graph_revision_doc, validate_memory_graph_scope_manifest,
+    validate_memory_graph_snapshot_with_owners, CompactMemoryGraph, EvidenceBacklink,
+    GraphFacetPropagationContext, GraphRecallCandidateScore, GraphRecallExpansionBudget,
+    GraphRecallExpansionBudgetReport, GraphRecallRerankReport, MemoryGraphBacklinkMembership,
+    MemoryGraphDependencyRef, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphEdgeMembership,
+    MemoryGraphEvidence, MemoryGraphInspectView, MemoryGraphListFilter, MemoryGraphListReport,
+    MemoryGraphListRequest, MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphNodeMembership,
+    MemoryGraphOwnerBinding, MemoryGraphOwnerObservations, MemoryGraphPageBacklink,
+    MemoryGraphPageEdge, MemoryGraphPageNode, MemoryGraphPersistencePlan,
+    MemoryGraphPostImageClosure, MemoryGraphPublicSourceKind, MemoryGraphReadChainValidation,
+    MemoryGraphReadState, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
+    MemoryGraphScopeManifest, MemoryGraphUntouchedEvidenceOwner, MemoryGraphWritePlan,
+    NextGenContractValidation, PrivateMaterialRedactionReport, TemporalMemoryGraphBuildReport,
+    TemporalMemoryGraphGateReport, TemporalValidity, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
+    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
+    MEMORY_GRAPH_REVISION_NAMESPACE, MEMORY_GRAPH_SCHEMA_VERSION,
 };
 pub use transcript::compaction::{
     ConversationCompactionFold, ConversationCompactionModel, MemoryConversationCompactionReport,
@@ -1000,6 +982,7 @@ pub use work_continuity::{
     build_work_continuity_record, render_work_continuity_block, WorkContinuityRecord,
     MAX_WORK_CONTINUITY_BLOCK_LEN,
 };
+pub use workbench_contract::{WorkbenchApiMap, WorkbenchSurface};
 pub(crate) use world_sense::run_world_sense_refresh_with_state;
 pub use world_sense::{
     build_world_snapshot, render_world_sense_block, render_world_snapshot_block,
