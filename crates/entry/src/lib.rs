@@ -1,5 +1,17 @@
 //! Process-level entry runtime for Beetle Memory.
 
+#[cfg(all(
+    feature = "governance-model-client-reqwest",
+    any(
+        feature = "profile-esp-standalone-memory",
+        feature = "profile-esp-embedded-sdk",
+        target_os = "espidf"
+    )
+))]
+compile_error!(
+    "bm-entry governance-model-client-reqwest is forbidden for ESP profiles; disable reqwest/std governance client features or use bm-sdk directly."
+);
+
 mod accepted_tcp;
 mod auth;
 mod config;

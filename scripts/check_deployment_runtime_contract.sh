@@ -30,6 +30,24 @@ assert_feature_set_rejected() {
   fi
 }
 
+assert_default_feature_set_rejected() {
+  local package="$1"
+  local feature_set="$2"
+  local expected="$3"
+  local output
+
+  if output="$(cargo check --locked -p "$package" --features "$feature_set" 2>&1)"; then
+    echo "FAIL: $package default + feature set should have been rejected: $feature_set" >&2
+    exit 1
+  fi
+
+  if ! grep -q "$expected" <<<"$output"; then
+    echo "FAIL: $package default + feature set rejected for unexpected reason: $feature_set" >&2
+    echo "$output" >&2
+    exit 1
+  fi
+}
+
 cargo test --locked -p bm-http --no-default-features \
   --features "server-std,$http_console_production_feature" \
   --test http_runtime_contract
@@ -148,14 +166,22 @@ if cargo tree --locked -p bm-http --no-default-features --features profile-esp-e
   exit 1
 fi
 
-assert_feature_set_rejected bm-http "server-std,profile-esp-standalone-memory" "server-std is forbidden for ESP profiles"
-assert_feature_set_rejected bm-http "server-std,profile-esp-embedded-sdk" "server-std is forbidden for ESP profiles"
-assert_feature_set_rejected bm-wss "server-std,profile-esp-standalone-memory" "server-std is forbidden for ESP profiles"
-assert_feature_set_rejected bm-wss "server-std,profile-esp-embedded-sdk" "server-std is forbidden for ESP profiles"
-assert_feature_set_rejected bm-mcp "server-stdio,profile-esp-standalone-memory" "server-stdio is forbidden for ESP profiles"
-assert_feature_set_rejected bm-mcp "server-stdio,profile-esp-embedded-sdk" "server-stdio is forbidden for ESP profiles"
-assert_feature_set_rejected bm-a2a "bridge-http,profile-esp-standalone-memory" "bridge-http is forbidden for ESP profiles"
-assert_feature_set_rejected bm-a2a "bridge-http,profile-esp-embedded-sdk" "bridge-http is forbidden for ESP profiles"
+assert_feature_set_rejected bm-entry "governance-model-client-reqwest,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-entry "governance-model-client-reqwest,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-entry "governance-model-client-std,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-cli "governance-model-client-std,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-cli "governance-model-client-std,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_default_feature_set_rejected bm-cli "profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_default_feature_set_rejected bm-cli "profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+
+assert_feature_set_rejected bm-http "server-std,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-http "server-std,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-wss "server-std,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-wss "server-std,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-mcp "server-stdio,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-mcp "server-stdio,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-a2a "bridge-http,profile-esp-standalone-memory" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
+assert_feature_set_rejected bm-a2a "bridge-http,profile-esp-embedded-sdk" "bm-entry governance-model-client-reqwest is forbidden for ESP profiles"
 
 rm -f /tmp/bm-deployment-contract-hit
 echo "check_deployment_runtime_contract: ok"

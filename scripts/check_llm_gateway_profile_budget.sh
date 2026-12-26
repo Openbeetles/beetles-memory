@@ -45,12 +45,12 @@ for row in "${linux_desktop_profile_forwarding[@]}"; do
   fi
 done
 
-assert_no_heavy_deps "bm-llm-gateway default" "$(cargo tree --locked -p bm-llm-gateway --no-default-features)"
-assert_no_heavy_deps "bm-llm-gateway server memory gateway profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-memory-gateway)"
-assert_no_heavy_deps "bm-llm-gateway macOS standalone profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-standalone-memory)"
-assert_no_heavy_deps "bm-llm-gateway server dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-dev-full)"
-assert_no_heavy_deps "bm-llm-gateway macOS dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-dev-full)"
-assert_no_heavy_deps "bm-llm-gateway Windows dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-windows-dev-full)"
+assert_no_heavy_deps "bm-llm-gateway default" "$(cargo tree --locked -p bm-llm-gateway --no-default-features -e normal,build)"
+assert_no_heavy_deps "bm-llm-gateway server memory gateway profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-memory-gateway -e normal,build)"
+assert_no_heavy_deps "bm-llm-gateway macOS standalone profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-standalone-memory -e normal,build)"
+assert_no_heavy_deps "bm-llm-gateway server dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-dev-full -e normal,build)"
+assert_no_heavy_deps "bm-llm-gateway macOS dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-dev-full -e normal,build)"
+assert_no_heavy_deps "bm-llm-gateway Windows dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-windows-dev-full -e normal,build)"
 
 if rg -n 'profile-esp-|profile-desktop-(macos|linux|windows)-embedded-sdk|profile-linux-device-' crates/llm-gateway/Cargo.toml >/tmp/bm-llm-gateway-profile-hit.$$; then
   cat /tmp/bm-llm-gateway-profile-hit.$$ >&2
@@ -77,7 +77,7 @@ compact_checks=(
 for row in "${compact_checks[@]}"; do
   package="${row%% *}"
   features="${row#* }"
-  tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features")"
+  tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features" -e normal,build)"
   if grep -Eq 'bm-llm-gateway|bm-ollama-transparent|reqwest|axum|hyper|tower' <<<"$tree"; then
     echo "$tree" >&2
     fail "$package $features must not compile gateway/desktop/server-client dependencies"

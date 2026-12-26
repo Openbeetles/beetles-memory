@@ -238,5 +238,169 @@
       "sqlite_allowed": true,
       "server_listener_allowed": true
     }
+  },
+  "delivery_shells": {
+    "bm-entry:profile-esp-standalone-memory": {
+      "package": "bm-entry",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["rusqlite", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "reqwest", "rustls", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-entry", "bm-adapter", "bm-sdk"]
+    },
+    "bm-entry:profile-esp-embedded-sdk": {
+      "package": "bm-entry",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["rusqlite", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "reqwest", "rustls", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-entry", "bm-adapter", "bm-sdk"]
+    },
+    "bm-entry:profile-linux-device-embedded-sdk": {
+      "package": "bm-entry",
+      "features": ["profile-linux-device-embedded-sdk"],
+      "forbidden_tree_needles": ["esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff", "tokio", "hyper", "axum", "warp", "tungstenite", "reqwest", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay"],
+      "required_tree_needles": ["bm-entry", "bm-sdk", "rusqlite"]
+    },
+    "bm-entry:profile-desktop-macos-embedded-sdk": {
+      "package": "bm-entry",
+      "features": ["profile-desktop-macos-embedded-sdk"],
+      "forbidden_tree_needles": ["esp-idf-svc", "embedded-svc", "tokio", "hyper", "axum", "warp", "tungstenite", "reqwest", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay"],
+      "required_tree_needles": ["bm-entry", "bm-sdk", "rusqlite"]
+    },
+    "bm-entry:profile-desktop-linux-embedded-sdk": {
+      "package": "bm-entry",
+      "features": ["profile-desktop-linux-embedded-sdk"],
+      "forbidden_tree_needles": ["esp-idf-svc", "embedded-svc", "tokio", "hyper", "axum", "warp", "tungstenite", "reqwest", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay"],
+      "required_tree_needles": ["bm-entry", "bm-sdk", "rusqlite"]
+    },
+    "bm-entry:profile-desktop-windows-embedded-sdk": {
+      "package": "bm-entry",
+      "features": ["profile-desktop-windows-embedded-sdk"],
+      "forbidden_tree_needles": ["esp-idf-svc", "embedded-svc", "tokio", "hyper", "axum", "warp", "tungstenite", "reqwest", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay"],
+      "required_tree_needles": ["bm-entry", "bm-sdk", "rusqlite"]
+    },
+    "bm-cli:profile-esp-standalone-memory": {
+      "package": "bm-cli",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["rusqlite", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "reqwest", "rustls", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-cli", "bm-entry", "bm-sdk"]
+    },
+    "bm-cli:profile-esp-embedded-sdk": {
+      "package": "bm-cli",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["rusqlite", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "reqwest", "rustls", "bm-llm-gateway", "bm-ollama-transparent", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-cli", "bm-entry", "bm-sdk"]
+    },
+    "bm-http:profile-esp-standalone-memory": {
+      "package": "bm-http",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-http", "bm-adapter", "bm-sdk"]
+    },
+    "bm-http:profile-esp-embedded-sdk": {
+      "package": "bm-http",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-http", "bm-adapter", "bm-sdk"]
+    },
+    "bm-http:server-std+macos-standalone": {
+      "package": "bm-http",
+      "features": ["server-std", "profile-desktop-macos-standalone-memory"],
+      "forbidden_tree_needles": ["axum", "warp", "tungstenite", "bm-replay", "esp-idf-svc", "embedded-svc"],
+      "required_tree_needles": ["bm-http", "bm-entry", "bm-ollama-transparent"]
+    },
+    "bm-wss:profile-esp-standalone-memory": {
+      "package": "bm-wss",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-wss", "bm-adapter", "bm-sdk"]
+    },
+    "bm-wss:profile-esp-embedded-sdk": {
+      "package": "bm-wss",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-wss", "bm-adapter", "bm-sdk"]
+    },
+    "bm-wss:client-compact+esp-standalone": {
+      "package": "bm-wss",
+      "features": ["client-compact", "profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-ollama-transparent", "bm-llm-gateway", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-wss", "bm-entry", "bm-sdk"]
+    },
+    "bm-wss:server-std+server-gateway": {
+      "package": "bm-wss",
+      "features": ["server-std", "profile-server-linux-memory-gateway"],
+      "forbidden_tree_needles": ["axum", "warp", "tungstenite", "bm-ollama-transparent", "bm-replay", "esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-wss", "bm-entry"]
+    },
+    "bm-mcp:profile-esp-standalone-memory": {
+      "package": "bm-mcp",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-mcp", "bm-adapter", "bm-sdk"]
+    },
+    "bm-mcp:profile-esp-embedded-sdk": {
+      "package": "bm-mcp",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-mcp", "bm-adapter", "bm-sdk"]
+    },
+    "bm-mcp:server-stdio+server-gateway": {
+      "package": "bm-mcp",
+      "features": ["server-stdio", "profile-server-linux-memory-gateway"],
+      "forbidden_tree_needles": ["axum", "warp", "tungstenite", "bm-ollama-transparent", "bm-replay", "esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-mcp", "bm-entry"]
+    },
+    "bm-a2a:profile-esp-standalone-memory": {
+      "package": "bm-a2a",
+      "features": ["profile-esp-standalone-memory"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-a2a", "bm-adapter", "bm-sdk"]
+    },
+    "bm-a2a:profile-esp-embedded-sdk": {
+      "package": "bm-a2a",
+      "features": ["profile-esp-embedded-sdk"],
+      "forbidden_tree_needles": ["bm-entry", "bm-ollama-transparent", "bm-llm-gateway", "rusqlite", "reqwest", "rustls", "tokio", "hyper", "axum", "warp", "tungstenite", "url", "idna", "icu_", "bm-replay", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-a2a", "bm-adapter", "bm-sdk"]
+    },
+    "bm-a2a:bridge-http+server-gateway": {
+      "package": "bm-a2a",
+      "features": ["bridge-http", "profile-server-linux-memory-gateway"],
+      "forbidden_tree_needles": ["axum", "warp", "tungstenite", "bm-ollama-transparent", "bm-replay", "esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-a2a", "bm-entry"]
+    },
+    "bm-llm-gateway:default-empty": {
+      "package": "bm-llm-gateway",
+      "features": [],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "bm-replay", "esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk"]
+    },
+    "bm-llm-gateway:profile-server-linux-memory-gateway": {
+      "package": "bm-llm-gateway",
+      "features": ["profile-server-linux-memory-gateway"],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "bm-replay", "esp-idf-svc", "embedded-svc", "iana-time-zone", "jiff"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk", "rusqlite"]
+    },
+    "bm-llm-gateway:profile-desktop-macos-standalone-memory": {
+      "package": "bm-llm-gateway",
+      "features": ["profile-desktop-macos-standalone-memory"],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "bm-replay", "esp-idf-svc", "embedded-svc"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk", "rusqlite"]
+    },
+    "bm-llm-gateway:profile-server-linux-dev-full": {
+      "package": "bm-llm-gateway",
+      "features": ["profile-server-linux-dev-full"],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "esp-idf-svc", "embedded-svc"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk", "rusqlite"]
+    },
+    "bm-llm-gateway:profile-desktop-macos-dev-full": {
+      "package": "bm-llm-gateway",
+      "features": ["profile-desktop-macos-dev-full"],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "esp-idf-svc", "embedded-svc"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk", "rusqlite"]
+    },
+    "bm-llm-gateway:profile-desktop-windows-dev-full": {
+      "package": "bm-llm-gateway",
+      "features": ["profile-desktop-windows-dev-full"],
+      "forbidden_tree_needles": ["tokio", "axum", "hyper", "reqwest", "tower", "tungstenite", "esp-idf-svc", "embedded-svc"],
+      "required_tree_needles": ["bm-llm-gateway", "bm-sdk", "rusqlite"]
+    }
   }
 }

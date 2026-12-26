@@ -86,7 +86,7 @@ Soul 的主体范围成长需要两个不同原始回合的无关系视觉来源
 | `bm-sdk` | `MemoryRuntime` facade、不透明 `MemoryStoreHandle`、request/report 类型、capability catalog、profile snapshot 和私有 persistence kernel。 |
 | `bm-store-contract-tests` | 不发布的开发合同测试，覆盖 `bm-sdk` persistence kernel。 |
 | `bm-replay` | 开发用 fixture runner、cross-store replay、harness gate 和 benchmark gate；`nonproduction-replay-harness` 不是部署能力。 |
-| `bm-evolve` | proposal-only evolution sandbox 和 SDK 写入 helper。 |
+| `bm-evolve` | proposal-only evolution sandbox 合同。 |
 | `bm-adapter` | 协议无关 envelope、command、policy、dispatch 和 response 合同。 |
 | `bm-entry` | 进程级 runtime opening、profile/auth/source/idempotency 归一化和 adapter response envelope。 |
 | `bm-cli` | CLI 命令、capability rendering、platform snapshot 和 memory command execution。 |

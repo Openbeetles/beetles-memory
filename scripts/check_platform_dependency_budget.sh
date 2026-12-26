@@ -49,7 +49,7 @@ NODE
 while IFS=$'\t' read -r profile package features forbidden_needles required_needles store_backend sqlite_allowed server_listener_allowed; do
   [[ -n "$profile" ]] || continue
 
-  tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features")"
+  tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features" -e normal,build)"
 
   IFS='|' read -r -a forbidden <<< "$forbidden_needles"
   for needle in "${forbidden[@]}"; do
@@ -87,6 +87,7 @@ done <<< "$budget_rows"
 
 adapter_manifests=(
   crates/adapter/Cargo.toml
+  crates/entry/Cargo.toml
   crates/cli/Cargo.toml
   crates/http/Cargo.toml
   crates/wss/Cargo.toml
@@ -114,14 +115,54 @@ for manifest in "${protocol_manifests[@]}"; do
   fi
 done
 
-for entry_esp_profile in profile-esp-standalone-memory profile-esp-embedded-sdk; do
-  entry_tree="$(cargo tree --locked -p bm-entry --no-default-features --features "$entry_esp_profile")"
-  for needle in url idna icu_ reqwest; do
-    if grep -q "$needle" <<<"$entry_tree"; then
-      echo "$entry_tree" >&2
-      fail "bm-entry ($entry_esp_profile) unexpectedly includes $needle"
+shell_rows="$(
+  node - "$budget_file" <<'NODE'
+const fs = require("fs");
+const path = process.argv[2];
+const budget = JSON.parse(fs.readFileSync(path, "utf8"));
+if (!budget.delivery_shells || Object.keys(budget.delivery_shells).length === 0) {
+  throw new Error("dependency budget fixture is missing delivery_shells entries");
+}
+for (const [label, entry] of Object.entries(budget.delivery_shells)) {
+  console.log([
+    label,
+    entry.package,
+    entry.features.length > 0 ? entry.features.join(",") : "-",
+    entry.forbidden_tree_needles.join("|"),
+    entry.required_tree_needles.join("|"),
+  ].join("\t"));
+}
+NODE
+)"
+
+while IFS=$'\t' read -r label package features forbidden_needles required_needles; do
+  [[ -n "$label" ]] || continue
+
+  if [[ "$features" != "-" ]]; then
+    shell_tree="$(cargo tree --locked -p "$package" --no-default-features --features "$features" -e normal,build)"
+  else
+    shell_tree="$(cargo tree --locked -p "$package" --no-default-features -e normal,build)"
+  fi
+
+  IFS='|' read -r -a forbidden <<< "$forbidden_needles"
+  for needle in "${forbidden[@]}"; do
+    [[ -n "$needle" ]] || continue
+    if grep -q "$needle" <<<"$shell_tree"; then
+      echo "$shell_tree" >&2
+      fail "$label dependency tree unexpectedly includes $needle"
     fi
   done
-done
+
+  IFS='|' read -r -a required <<< "$required_needles"
+  for needle in "${required[@]}"; do
+    [[ -n "$needle" ]] || continue
+    if ! grep -q "$needle" <<<"$shell_tree"; then
+      echo "$shell_tree" >&2
+      fail "$label dependency tree is missing required dependency $needle"
+    fi
+  done
+done <<< "$shell_rows"
+
+bash "$ROOT/scripts/check_llm_gateway_profile_budget.sh"
 
 echo "OK: platform dependency budget checks passed"

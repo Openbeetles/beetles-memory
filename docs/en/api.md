@@ -87,7 +87,7 @@ See [0.9.0 API changes and Store boundaries](release-notes-0.9.0.md).
 | `bm-sdk` | `MemoryRuntime` facade, opaque `MemoryStoreHandle`, request/report types, capability catalog, profile snapshots, and its private persistence kernel. |
 | `bm-store-contract-tests` | Non-published development contract tests for the `bm-sdk` persistence kernel. |
 | `bm-replay` | Development fixture runner, cross-store replay, harness gate, and benchmark gate; `nonproduction-replay-harness` is not a deployment capability. |
-| `bm-evolve` | Proposal-only evolution sandbox and SDK write helper. |
+| `bm-evolve` | Proposal-only evolution sandbox contracts. |
 | `bm-adapter` | Protocol-independent envelope, command, policy, dispatch, and response contracts. |
 | `bm-entry` | Process-level runtime opening, profile/auth/source/idempotency normalization, and adapter response envelope. |
 | `bm-cli` | CLI commands, capability rendering, platform snapshots, and memory command execution. |

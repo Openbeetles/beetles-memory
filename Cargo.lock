@@ -246,7 +246,6 @@ dependencies = [
  "bm-core",
  "bm-sdk",
  "serde",
- "serde_json",
 ]
 
 [[package]]

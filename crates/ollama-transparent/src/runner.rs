@@ -227,7 +227,7 @@ fn publish_open_file(
         )
     })?;
     let parent = secure_open_directory(parent_path, true)?;
-    set_directory_owner_only_mode(&parent, 0o700)?;
+    set_directory_owner_only_mode(&parent, DigestDirectoryMode::StagingWritable)?;
     let name = normal_file_name(&path)?;
     let temp_name = format!(
         ".program.{}.{}.tmp",
@@ -255,7 +255,7 @@ fn publish_open_file(
     })?;
     match linkat_no_clobber(&parent, &temp_name, &name) {
         Ok(()) => {}
-        Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => {
             return Err(OllamaTransparentError::runner_install_failed(format!(
                 "failed to publish content-addressed executable: {error}"
@@ -273,7 +273,7 @@ fn publish_open_file(
             "failed to fsync executable digest directory: {error}"
         ))
     })?;
-    set_directory_owner_only_mode(&parent, 0o500)?;
+    set_directory_owner_only_mode(&parent, DigestDirectoryMode::SealedReadOnly)?;
     let published = validate_published_content(config, kind, &path, expected)?;
     if let Some(current_hex) = published.identity.sha256.strip_prefix("sha256:") {
         gc_stale_object_directories(config, kind, current_hex);
@@ -920,10 +920,20 @@ fn set_executable_mode(file: &File) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum DigestDirectoryMode {
+    StagingWritable,
+    SealedReadOnly,
+}
+
 #[cfg(unix)]
-fn set_directory_owner_only_mode(directory: &File, mode: libc::mode_t) -> Result<()> {
+fn set_directory_owner_only_mode(directory: &File, mode: DigestDirectoryMode) -> Result<()> {
     use std::os::fd::AsRawFd;
-    if unsafe { libc::fchmod(directory.as_raw_fd(), mode) } != 0 {
+    let raw_mode = match mode {
+        DigestDirectoryMode::StagingWritable => 0o700,
+        DigestDirectoryMode::SealedReadOnly => 0o500,
+    };
+    if unsafe { libc::fchmod(directory.as_raw_fd(), raw_mode) } != 0 {
         return Err(OllamaTransparentError::runner_install_failed(format!(
             "failed to seal executable digest directory: {}",
             std::io::Error::last_os_error()
@@ -933,7 +943,7 @@ fn set_directory_owner_only_mode(directory: &File, mode: libc::mode_t) -> Result
 }
 
 #[cfg(not(unix))]
-fn set_directory_owner_only_mode(_directory: &File, _mode: libc::mode_t) -> Result<()> {
+fn set_directory_owner_only_mode(_directory: &File, _mode: DigestDirectoryMode) -> Result<()> {
     Err(OllamaTransparentError::unsupported(
         "content-addressed executable owners require Unix directory permissions",
     ))
