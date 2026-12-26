@@ -15,8 +15,8 @@ use bm_llm_gateway::{
 use bm_sdk::{
     MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryPrivacyPolicy, MemoryProjectionRequest,
     MemoryRuntime, MemoryScope, MemoryStoreHandle, NoopMemoryAuditSink, PressureLevel,
-    ProceduralProjectionBindingV1, ProfileId, RuntimeLifecycleModeInput, RuntimeSkillWrite,
-    StoreBackendConfig,
+    ProceduralProjectionBindingV1, ProfileId, Result as SdkResult, RuntimeLifecycleModeInput,
+    RuntimeResourceObservation, RuntimeResourceProbe, RuntimeSkillWrite, StoreBackendConfig,
 };
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -148,7 +148,10 @@ fn raw_projection_audit_records_redacted_final_sdk_projection_to_local_diagnosti
         .as_deref()
         .expect("redacted projection block");
     assert_eq!(block, projection.report().gateway_audit().block);
-    assert!(block.contains("## Subject Mount"), "{block}");
+    assert!(
+        block.contains("I am working on the current request: gateway private audit."),
+        "{block}"
+    );
     assert!(
         !block.contains("## Soul Private Runtime Context"),
         "{block}"
@@ -226,8 +229,9 @@ fn raw_projection_audit_records_redacted_final_sdk_projection_to_local_diagnosti
 #[test]
 #[cfg(feature = "nonproduction-replay-harness")]
 fn procedural_provider_payload_is_exact_zero_in_gateway_audit_and_local_diagnostic() {
-    let platform = MemoryStoreHandle::open_in_memory(
+    let platform = MemoryStoreHandle::open_with_firmware_resource_probe(
         StoreBackendConfig::in_memory(ProfileId::EspStandaloneMemory).expect("store config"),
+        Arc::new(TestEspFirmwareProbe),
     )
     .expect("store platform");
     let runtime = MemoryRuntime::builder()
@@ -330,6 +334,38 @@ struct FixedClock;
 impl MemoryClock for FixedClock {
     fn now_secs(&self) -> u64 {
         1_800_000_000
+    }
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+struct TestEspFirmwareProbe;
+
+#[cfg(feature = "nonproduction-replay-harness")]
+impl RuntimeResourceProbe for TestEspFirmwareProbe {
+    fn probe(&self, now_secs: u64) -> SdkResult<RuntimeResourceObservation> {
+        Ok(RuntimeResourceObservation {
+            observed_at_unix_secs: now_secs,
+            ttl_ms: 30_000,
+            stale: false,
+            pressure: PressureLevel::Normal,
+            available_parallelism: Some(2),
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            internal_heap_free_bytes: Some(2 * 1024 * 1024),
+            internal_heap_minimum_free_bytes: Some(1536 * 1024),
+            internal_heap_largest_block_bytes: Some(1024 * 1024),
+            psram_total_bytes: Some(16 * 1024 * 1024),
+            psram_free_bytes: Some(12 * 1024 * 1024),
+            psram_largest_block_bytes: Some(4 * 1024 * 1024),
+            storage_total_bytes: Some(8 * 1024 * 1024),
+            storage_available_bytes: Some(7 * 1024 * 1024),
+            unavailable_reason: None,
+            unavailable_detail: None,
+        })
+    }
+
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        true
     }
 }
 

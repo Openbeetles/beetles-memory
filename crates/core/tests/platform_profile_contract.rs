@@ -22,27 +22,14 @@ fn compile_fixture(profile: ProfileId, store_medium: RuntimeStoreMedium) -> Runt
 
 #[test]
 fn every_first_class_profile_has_a_catalog_entry() {
-    let profiles = [
-        ProfileId::EspStandaloneMemory,
-        ProfileId::EspEmbeddedSdk,
-        ProfileId::LinuxDeviceStandaloneMemory,
-        ProfileId::LinuxDeviceEmbeddedSdk,
-        ProfileId::DesktopMacosStandaloneMemory,
-        ProfileId::DesktopMacosEmbeddedSdk,
-        ProfileId::DesktopMacosDevFull,
-        ProfileId::DesktopLinuxEmbeddedSdk,
-        ProfileId::DesktopWindowsEmbeddedSdk,
-        ProfileId::DesktopWindowsDevFull,
-        ProfileId::ServerLinuxMemoryGateway,
-        ProfileId::ServerLinuxDevFull,
-    ];
     let catalog = profile_capability_catalog();
+    assert_eq!(catalog.len(), ProfileId::ALL.len());
 
-    for profile in profiles {
-        assert!(
-            catalog.iter().any(|entry| entry.profile == profile),
-            "missing profile catalog entry for {:?}",
-            profile
+    for (entry, expected) in catalog.iter().zip(ProfileId::ALL) {
+        assert_eq!(
+            entry.profile, expected,
+            "profile catalog order or coverage drifted for {:?}",
+            expected
         );
     }
 }

@@ -15,9 +15,18 @@ required-features = ["learning-service"]
 [features]
 default = ["desktop-macos"]
 learning-service = ["dep:bm-entry"]
-desktop-macos = ["bm-sdk/profile-desktop-macos-embedded-sdk"]
-desktop-windows = ["bm-sdk/profile-desktop-windows-embedded-sdk"]
-desktop-linux = ["bm-sdk/profile-desktop-linux-embedded-sdk"]
+desktop-macos = [
+    "bm-sdk/profile-desktop-macos-embedded-sdk",
+    "bm-entry?/profile-desktop-macos-embedded-sdk",
+]
+desktop-windows = [
+    "bm-sdk/profile-desktop-windows-embedded-sdk",
+    "bm-entry?/profile-desktop-windows-embedded-sdk",
+]
+desktop-linux = [
+    "bm-sdk/profile-desktop-linux-embedded-sdk",
+    "bm-entry?/profile-desktop-linux-embedded-sdk",
+]
 
 [dependencies]
 bm-sdk = { path = "../../crates/sdk", default-features = false }

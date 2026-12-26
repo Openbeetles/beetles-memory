@@ -120,6 +120,21 @@ pub enum ProfileId {
 }
 
 impl ProfileId {
+    pub const ALL: [Self; 12] = [
+        Self::EspStandaloneMemory,
+        Self::EspEmbeddedSdk,
+        Self::LinuxDeviceStandaloneMemory,
+        Self::LinuxDeviceEmbeddedSdk,
+        Self::DesktopMacosStandaloneMemory,
+        Self::DesktopMacosEmbeddedSdk,
+        Self::DesktopMacosDevFull,
+        Self::DesktopLinuxEmbeddedSdk,
+        Self::DesktopWindowsEmbeddedSdk,
+        Self::DesktopWindowsDevFull,
+        Self::ServerLinuxMemoryGateway,
+        Self::ServerLinuxDevFull,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::EspStandaloneMemory => "target-esp+role-standalone-memory",

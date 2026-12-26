@@ -67,13 +67,13 @@ profile-desktop-windows-embedded-sdk = [
 ]
 profile-desktop-macos-dev-full = [
     "bm-core/profile-desktop-macos-dev-full",
-    "bm-core/nonproduction-replay-harness",
+    "nonproduction-replay-harness",
     "sqlite-store",
     "desktop-system-time",
 ]
 profile-desktop-windows-dev-full = [
     "bm-core/profile-desktop-windows-dev-full",
-    "bm-core/nonproduction-replay-harness",
+    "nonproduction-replay-harness",
     "sqlite-store",
     "desktop-system-time",
 ]
@@ -83,7 +83,7 @@ profile-server-linux-memory-gateway = [
 ]
 profile-server-linux-dev-full = [
     "bm-core/profile-server-linux-dev-full",
-    "bm-core/nonproduction-replay-harness",
+    "nonproduction-replay-harness",
     "sqlite-store",
 ]
 

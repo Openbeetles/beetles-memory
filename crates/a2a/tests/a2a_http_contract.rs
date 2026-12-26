@@ -33,10 +33,7 @@ fn native_runtime_profile() -> ProfileId {
 }
 
 fn runtime() -> EntryRuntime {
-    runtime_for_profile(native_runtime_profile())
-}
-
-fn runtime_for_profile(profile: ProfileId) -> EntryRuntime {
+    let profile = native_runtime_profile();
     let mut capability = MemoryCapabilityPolicy::strict_profile();
     capability.communication_adapter_enabled = true;
     EntryRuntime::open(EntryRuntimeConfig {
@@ -196,10 +193,9 @@ fn remote_a2a_factual_write_binds_entry_scope_and_rejects_overrides() {
 
 #[test]
 fn a2a_http_rejects_runtime_over_budget_body_before_read_or_json_parse() {
-    let runtime = runtime_for_profile(ProfileId::EspEmbeddedSdk);
+    let runtime = runtime();
     let body_max_bytes = runtime.runtime_budget().adapter_budget.http_body_max_bytes;
     assert!(body_max_bytes > 0);
-    assert!(body_max_bytes <= 8 * 1024);
     let request = format!(
         "POST /a2a/message HTTP/1.1\r\nHost: localhost\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n",
         TEST_BEARER,

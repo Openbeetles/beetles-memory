@@ -27,9 +27,18 @@ tls-aws-lc = ["reqwest?/rustls", "bm-entry/tls-aws-lc"]
 nonproduction-replay-harness = ["bm-sdk/nonproduction-replay-harness"]
 profile-server-linux-memory-gateway = ["bm-entry/profile-server-linux-memory-gateway"]
 profile-desktop-macos-standalone-memory = ["bm-entry/profile-desktop-macos-standalone-memory"]
-profile-server-linux-dev-full = ["bm-entry/profile-server-linux-dev-full"]
-profile-desktop-macos-dev-full = ["bm-entry/profile-desktop-macos-dev-full"]
-profile-desktop-windows-dev-full = ["bm-entry/profile-desktop-windows-dev-full"]
+profile-server-linux-dev-full = [
+    "bm-entry/profile-server-linux-dev-full",
+    "nonproduction-replay-harness",
+]
+profile-desktop-macos-dev-full = [
+    "bm-entry/profile-desktop-macos-dev-full",
+    "nonproduction-replay-harness",
+]
+profile-desktop-windows-dev-full = [
+    "bm-entry/profile-desktop-windows-dev-full",
+    "nonproduction-replay-harness",
+]
 
 [dependencies]
 bm-adapter.workspace = true
