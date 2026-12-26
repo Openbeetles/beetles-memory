@@ -10,8 +10,13 @@ use std::sync::Arc;
 
 mod bounded_turn_map;
 use bounded_turn_map::BoundedTurnMap;
+mod coordinator;
+pub(crate) use coordinator::PerceptionStateCoordinator;
 mod turn_batch;
+mod turn_plans;
 pub(crate) use turn_batch::BatchPerception;
+#[cfg(test)]
+mod coordinator_tests;
 
 use bm_core::memory::{
     GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, LongTermMemorySourceScope,
@@ -176,82 +181,14 @@ pub(crate) struct RuntimePerceptionState {
 }
 
 impl RuntimePerceptionState {
+    #[cfg(test)]
     pub(crate) fn authorize_source(
         &mut self,
         handle: &PerceptionHostHandle,
         authorization: VisualSourceAuthorization,
     ) -> Result<()> {
-        self.validate_handle(handle)?;
-        let key = &authorization.source_key;
-        valid_id(&key.source_id, "source_id")?;
-        if key.host_id != handle.host_id
-            || key.device_id != handle.device_id
-            || key.source_generation == 0
-            || authorization.authorization_generation == 0
-            || !authorization.user_consent_attested
-            || authorization.source_kind == PerceptionSourceKind::HostStructuredObservation
-        {
-            return Err(invalid(
-                "visual source authorization lacks trusted host consent",
-            ));
-        }
-        match authorization.source_kind {
-            PerceptionSourceKind::HumanUserSharedMedia => {
-                let binding = authorization.user_attachment.as_ref().ok_or_else(|| {
-                    invalid("user-shared visual lacks canonical attachment binding")
-                })?;
-                valid_id(&binding.turn_id, "turn_id")?;
-                valid_id(&binding.message_id, "message_id")?;
-                valid_id(&binding.attachment_id, "attachment_id")?;
-                if binding.user_message.role != "user"
-                    || binding.user_message.authority
-                        != bm_core::memory::MemoryEvidenceAuthority::UserAsserted
-                    || binding.media_sha256.is_empty()
-                    || binding
-                        .media_sha256
-                        .iter()
-                        .any(|digest| !valid_sha256(digest))
-                    || authorization
-                        .audio_free_video_sha256
-                        .as_ref()
-                        .is_some_and(|digest| !valid_sha256(digest))
-                {
-                    return Err(invalid(
-                        "user visual attachment is not a canonical user ingress",
-                    ));
-                }
-            }
-            PerceptionSourceKind::HostVisualObservation => {
-                if authorization.user_attachment.is_some()
-                    || authorization
-                        .audio_free_video_sha256
-                        .as_ref()
-                        .is_some_and(|digest| !valid_sha256(digest))
-                {
-                    return Err(invalid(
-                        "camera authorization contains invalid attachment or video proof",
-                    ));
-                }
-            }
-            PerceptionSourceKind::HostStructuredObservation => unreachable!(),
-        }
-        let identity = SourceIdentity::from_key(key);
-        if let Some(epoch) = self.sources.get(&identity) {
-            if key.source_generation < epoch.generation
-                || (epoch.revoked && key.source_generation <= epoch.generation)
-                || authorization.revoke_epoch != epoch.revoke_epoch
-            {
-                return Err(invalid(
-                    "visual source authorization uses a revoked generation",
-                ));
-            }
-        }
-        if self.source_authorizations.contains_key(&identity) {
-            return Err(invalid(
-                "visual source authorization is immutable until revocation",
-            ));
-        }
-        self.source_authorizations.insert(identity, authorization);
+        let identity = self.plan_authorize_source(handle, &authorization)?;
+        self.apply_authorize_source(identity, authorization);
         Ok(())
     }
 
@@ -575,14 +512,13 @@ impl RuntimePerceptionState {
                 return Err(invalid("independent visual media shape is not admissible"));
             }
             let part = &input.media_parts[0];
-            let bytes = part.bytes().to_vec();
             episode.media = Some(PerceptionMediaOwnerRefV1 {
                 key: perception_media_storage_key(&episode.key()?),
-                sha256: format!("sha256:{:x}", Sha256::digest(&bytes)),
+                sha256: part.sha256.clone(),
                 mime: part.mime.clone(),
-                byte_len: bytes.len(),
+                byte_len: part.bytes().len(),
             });
-            Some(bytes)
+            Some(Arc::clone(&part.bytes))
         } else {
             None
         };
@@ -717,6 +653,7 @@ impl RuntimePerceptionState {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_visual(
         &mut self,
         handle: &PerceptionHostHandle,
@@ -726,324 +663,15 @@ impl RuntimePerceptionState {
         capture_context: Option<VisualCaptureContext>,
         now_secs: u64,
     ) -> Result<VisualSubmissionReport> {
-        self.validate_handle(handle)?;
-        input.validate_contract()?;
-        if input.source.key.host_id != handle.host_id
-            || input.source.key.device_id != handle.device_id
-        {
-            return Err(invalid(
-                "visual source is outside the registered host device",
-            ));
-        }
-        let media_sha256 = input
-            .payload
-            .media_parts()
-            .iter()
-            .map(|part| part.sha256.to_string())
-            .collect::<Vec<_>>();
-        let video_sha256 = match &input.payload {
-            VisualInput::Video(video) => Some(video.media.sha256.as_str()),
-            _ => None,
-        };
-        self.check_source_authorization(&input, retention, &media_sha256, video_sha256)?;
-        if let Some(context) = &capture_context {
-            context.validate_contract()?;
-            if input.source.kind != PerceptionSourceKind::HostVisualObservation
-                || context.source_key != input.source.key
-                || input.time.observed_at_unix_ms != Some(context.captured_at_unix_ms)
-                || input.scope.turn_id.as_deref() != context.active_interaction_turn_id.as_deref()
-            {
-                return Err(invalid(
-                    "capture context differs from the admitted visual source",
-                ));
-            }
-        }
-        if input.source.kind == PerceptionSourceKind::HostVisualObservation {
-            let PerceptionSourceRef::Sensor { sensor_id } = &input.source.source_ref else {
-                return Err(invalid("host visual source lacks sensor identity"));
-            };
-            let form = match &input.payload {
-                VisualInput::Image(_) => VisualCaptureForm::Image,
-                VisualInput::Video(_) => VisualCaptureForm::Video,
-                VisualInput::FrameStream(_) => VisualCaptureForm::FrameStream,
-            };
-            if !self.tool_registry.iter().any(|snapshot| {
-                let capability = &snapshot.capability;
-                capability.host_id == handle.host_id
-                    && handle.device_id.as_deref() == Some(capability.device_id.as_str())
-                    && capability.sensor_id == *sensor_id
-                    && capability.state == PerceptionCapabilityState::Available
-                    && snapshot.user_consent_attested
-                    && capability.visual_forms.contains(&form)
-            }) {
-                return Err(invalid(
-                    "host visual source has no current available capability",
-                ));
-            }
-        }
-        if matches!(
-            position,
-            VisualTurnPosition::AfterAssistantMessages { completed_count: 0 }
-        ) || (matches!(position, VisualTurnPosition::AfterAssistantMessages { .. })
-            != input.scope.step_id.is_some())
-            || (input.scope.turn_id.is_none()
-                && position != VisualTurnPosition::BeforeFirstAssistant)
-        {
-            return Err(invalid(
-                "visual turn position does not match its step binding",
-            ));
-        }
-        self.prune_expired(now_secs);
-        if self
-            .active
-            .iter()
-            .any(|entry| entry.input_id == input.input_id)
-        {
-            return Err(invalid("visual input_id has already been admitted"));
-        }
-        let source = SourceIdentity::from_key(&input.source.key);
-        let authorization_generation = self
-            .source_authorizations
-            .get(&source)
-            .map_or(0, |grant| grant.authorization_generation);
-        let sensor_id = match &input.source.source_ref {
-            PerceptionSourceRef::Sensor { sensor_id } => Some(sensor_id.clone()),
-            _ => None,
-        };
-        let audio_free_video_sha256 = self
-            .source_authorizations
-            .get(&source)
-            .and_then(|authorization| authorization.audio_free_video_sha256.clone());
-        let epoch = self.sources.entry(source).or_insert(SourceEpoch {
-            generation: input.source.key.source_generation,
-            revoke_epoch: input.revoke_epoch,
-            revoked: false,
-            kind: Some(input.source.kind),
-            sensor_id: sensor_id.clone(),
-        });
-        if input.revoke_epoch != epoch.revoke_epoch
-            || input.source.key.source_generation < epoch.generation
-            || (epoch.revoked && input.source.key.source_generation <= epoch.generation)
-            || epoch.kind.is_some_and(|kind| kind != input.source.kind)
-            || epoch.sensor_id != sensor_id
-        {
-            return Err(invalid(
-                "visual input uses a revoked or stale source generation",
-            ));
-        }
-        epoch.generation = input.source.key.source_generation;
-        epoch.revoked = false;
-        epoch.kind = Some(input.source.kind);
-        let view = VisualView::from_input(&input)?;
-        let parts: Vec<ProviderVisualPart> = input
-            .payload
-            .media_parts()
-            .into_iter()
-            .map(|part| ProviderVisualPart {
-                input_id: input.input_id.clone(),
-                source_key: input.source.key.clone(),
-                source_kind: input.source.kind,
-                ordinal: part.ordinal,
-                step_id: input.scope.step_id.clone(),
-                mime: part.mime.to_string(),
-                sha256: part.sha256.to_string(),
-                frame_sequence: part.frame_sequence,
-                observed_at_unix_ms: part.observed_at_unix_ms,
-                bytes: Arc::from(part.bytes),
-            })
-            .collect();
-        if parts.len() > self.budget.max_frames_per_stream {
-            return Err(invalid(
-                "visual input exceeds Runtime stream frame capacity",
-            ));
-        }
-        let media_bytes = parts.iter().map(|part| part.bytes.len()).sum::<usize>();
-        if media_bytes > self.budget.max_runtime_media_bytes {
-            return Err(invalid("visual input exceeds Runtime media capacity"));
-        }
-        let mut evicted_input_ids = Vec::new();
-        while self.media_bytes.saturating_add(media_bytes) > self.budget.max_runtime_media_bytes
-            || self.active.len() >= MAX_ACTIVE_INPUTS
-        {
-            let Some(old) = self.active.pop_front() else {
-                return Err(invalid("visual Runtime media capacity is unavailable"));
-            };
-            self.media_bytes = self.media_bytes.saturating_sub(old.media_bytes);
-            evicted_input_ids.push(old.input_id);
-        }
-        self.remove_packets_using_inputs(&evicted_input_ids);
-        self.next_revision = self.next_revision.saturating_add(1);
-        let revision = self.next_revision;
-        let input_id = input.input_id.clone();
-        self.active.push_back(ActiveVisual {
-            input_id: input_id.clone(),
-            scope: input.scope,
-            time: input.time,
-            source_kind: input.source.kind,
-            source_key: input.source.key,
-            source_ref: input.source.source_ref,
-            revoke_epoch: input.revoke_epoch,
-            view,
-            parts,
+        let prepared = self.plan_submit_visual(
+            handle,
+            input,
             retention,
-            authorization_generation,
             position,
-            revision,
-            admitted_at_secs: now_secs,
-            media_bytes,
-            capture_context: capture_context.clone(),
-            audio_free_video_sha256,
-            inference_authorization: None,
-            observation: None,
-            retain_media: false,
-            independent_persisted: false,
-            delivery_attested: false,
-            delivery_turn_id: None,
-        });
-        self.media_bytes = self.media_bytes.saturating_add(media_bytes);
-        let taint_item = self.active.back().and_then(|entry| {
-            entry.scope.turn_id.as_ref().map(|turn_id| {
-                (
-                    turn_id.clone(),
-                    TaintedVisual {
-                        input_id: entry.input_id.clone(),
-                        source_key: entry.source_key.clone(),
-                        source_kind: entry.source_kind,
-                        source_ref: entry.source_ref.clone(),
-                        scope: entry.scope.clone(),
-                        time: entry.time,
-                        revoke_epoch: entry.revoke_epoch,
-                        retention,
-                        authorization_generation: entry.authorization_generation,
-                        position,
-                        delivery: None,
-                        revoked: false,
-                        observation: None,
-                        retain_media: false,
-                        audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
-                        independent_persisted: false,
-                    },
-                )
-            })
-        });
-        if let Some((turn_id, taint)) = taint_item {
-            let max_turns = self.budget.max_tracked_turns;
-            let ttl_secs = self.budget.turn_state_ttl_secs;
-            let (slot, evicted_turns) = self
-                .tainted_turns
-                .get_or_insert_default_bounded(&turn_id, now_secs, max_turns, ttl_secs);
-            if let Some(taints) = slot {
-                taints.push(taint);
-            }
-            self.remove_packets_for_turns(&evicted_turns);
-        }
-        Ok(VisualSubmissionReport {
-            input_id,
-            revision,
-            admitted_media_bytes: media_bytes,
-            evicted_input_ids,
-        })
-    }
-
-    pub(crate) fn prepare_turn(
-        &mut self,
-        session_id: &str,
-        turn_id: &str,
-        since_revision: u64,
-        now_secs: u64,
-    ) -> Result<Option<ProviderVisualDeliveryPacket>> {
-        self.prune_expired(now_secs);
-        let selected: Vec<&ActiveVisual> = self
-            .active
-            .iter()
-            .filter(|entry| {
-                entry.revision > since_revision
-                    && entry.scope.session_id == session_id
-                    && entry
-                        .scope
-                        .turn_id
-                        .as_deref()
-                        .is_none_or(|bound| bound == turn_id)
-            })
-            .collect();
-        if selected.is_empty() {
-            return Ok(None);
-        }
-        let first_source = &selected[0].source_key;
-        if selected.iter().any(|entry| {
-            entry.source_key.host_id != first_source.host_id
-                || entry.source_key.device_id != first_source.device_id
-        }) {
-            return Err(invalid(
-                "one visual delivery packet cannot span multiple host devices",
-            ));
-        }
-        let new_taints: Vec<TaintedVisual> = selected
-            .iter()
-            .map(|entry| TaintedVisual {
-                input_id: entry.input_id.clone(),
-                source_key: entry.source_key.clone(),
-                source_kind: entry.source_kind,
-                source_ref: entry.source_ref.clone(),
-                scope: entry.scope.clone(),
-                time: entry.time,
-                revoke_epoch: entry.revoke_epoch,
-                retention: entry.retention,
-                authorization_generation: entry.authorization_generation,
-                position: entry.position,
-                delivery: None,
-                revoked: false,
-                observation: entry.observation.clone(),
-                retain_media: entry.retain_media,
-                audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
-                independent_persisted: entry.independent_persisted,
-            })
-            .collect();
-        let revision = selected
-            .iter()
-            .map(|entry| entry.revision)
-            .max()
-            .unwrap_or(0);
-        let parts: Vec<ProviderVisualPart> = selected
-            .iter()
-            .flat_map(|entry| entry.parts.iter().cloned())
-            .collect();
-        let max_turns = self.budget.max_tracked_turns;
-        let ttl_secs = self.budget.turn_state_ttl_secs;
-        let (slot, evicted_turns) = self
-            .tainted_turns
-            .get_or_insert_default_bounded(turn_id, now_secs, max_turns, ttl_secs);
-        if let Some(taints) = slot {
-            for new_taint in new_taints {
-                if !taints
-                    .iter()
-                    .any(|taint| taint.input_id == new_taint.input_id)
-                {
-                    taints.push(new_taint);
-                }
-            }
-        }
-        self.remove_packets_for_turns(&evicted_turns);
-        let packet_id = packet_digest(turn_id, revision, &parts);
-        if !self.packets.contains_key(&packet_id) && self.packets.len() >= MAX_PREPARED_PACKETS {
-            return Err(invalid("visual delivery packet capacity is exhausted"));
-        }
-        let packet = ProviderVisualDeliveryPacket {
-            packet_id: packet_id.clone(),
-            turn_id: turn_id.to_string(),
-            revision,
-            parts,
-        };
-        self.packets
-            .entry(packet_id)
-            .or_insert_with(|| PreparedPacket {
-                packet: packet.clone(),
-                level: VisualDeliveryProofLevel::SdkPrepared,
-                receipt_sha256: None,
-                final_request_sha256: None,
-                response_sha256: None,
-            });
-        Ok(Some(packet))
+            capture_context,
+            now_secs,
+        )?;
+        Ok(self.apply_submit_visual(prepared))
     }
 
     pub(crate) fn attest_host_send(
@@ -1281,6 +909,7 @@ impl RuntimePerceptionState {
         &mut self,
         turn_id: &str,
         now_secs: u64,
+        include_media_bytes: bool,
     ) -> Result<VisualTurnEpisodeCandidates> {
         let Some(taints) = self.tainted_turns.get(turn_id) else {
             return Ok((None, Vec::new()));
@@ -1371,14 +1000,13 @@ impl RuntimePerceptionState {
                     return Err(invalid("durable visual media shape is not admissible"));
                 }
                 let part = &active.parts[0];
-                let bytes = part.bytes().to_vec();
                 episode.media = Some(PerceptionMediaOwnerRefV1 {
                     key: perception_media_storage_key(&episode.key()?),
-                    sha256: format!("sha256:{:x}", Sha256::digest(&bytes)),
+                    sha256: part.sha256.clone(),
                     mime: part.mime.clone(),
-                    byte_len: bytes.len(),
+                    byte_len: part.bytes().len(),
                 });
-                Some(bytes)
+                include_media_bytes.then(|| Arc::clone(&part.bytes))
             } else {
                 None
             };
@@ -1483,63 +1111,6 @@ impl RuntimePerceptionState {
         self.tainted_turns.clear();
         self.media_bytes = 0;
         revoked
-    }
-
-    pub(crate) fn revoke_all_current_visual_sources(
-        &mut self,
-        unavailable_capabilities: Vec<PerceptionCapabilitySnapshot>,
-    ) -> Result<Vec<VisualSourceRevocation>> {
-        if unavailable_capabilities.len() != self.tool_registry.len() {
-            return Err(invalid(
-                "global visual revoke must cover every registered sensor",
-            ));
-        }
-        let mut seen = HashSet::new();
-        for capability in &unavailable_capabilities {
-            capability.validate_contract()?;
-            if capability.state == PerceptionCapabilityState::Available
-                || !seen.insert((
-                    capability.host_id.clone(),
-                    capability.device_id.clone(),
-                    capability.sensor_id.clone(),
-                ))
-            {
-                return Err(invalid(
-                    "global visual revoke contains available or duplicate sensor",
-                ));
-            }
-            let old = self
-                .tool_registry
-                .iter()
-                .map(|snapshot| &snapshot.capability)
-                .find(|old| {
-                    old.host_id == capability.host_id
-                        && old.device_id == capability.device_id
-                        && old.sensor_id == capability.sensor_id
-                })
-                .ok_or_else(|| invalid("global visual revoke contains an unregistered sensor"))?;
-            if capability.tool_registry_revision <= old.tool_registry_revision
-                || capability.authorization_generation < old.authorization_generation
-            {
-                return Err(invalid(
-                    "global visual revoke revision or authorization regressed",
-                ));
-            }
-        }
-        for capability in unavailable_capabilities {
-            let snapshot = self
-                .tool_registry
-                .iter_mut()
-                .find(|snapshot| {
-                    snapshot.capability.host_id == capability.host_id
-                        && snapshot.capability.device_id == capability.device_id
-                        && snapshot.capability.sensor_id == capability.sensor_id
-                })
-                .expect("validated registered sensor");
-            snapshot.capability = capability;
-            snapshot.user_consent_attested = false;
-        }
-        Ok(self.clear_session())
     }
 
     pub(crate) fn revoke_source(

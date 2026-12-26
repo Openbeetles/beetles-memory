@@ -727,7 +727,8 @@ impl MemoryRuntime {
             intent.external_content_manifest =
                 self.turn_external_content_manifest(&intent.turn_id)?;
         }
-        let (retention, candidates) = self.visual_turn_episode_candidates(&intent.turn_id)?;
+        let (retention, candidates) =
+            self.visual_turn_episode_candidates(&intent.turn_id, false)?;
         if !candidates.is_empty() {
             // Defer exact item_seq anchoring to inside the store transaction lock (`first_affected_item_seq = 0`).
             for (intake, _) in candidates {

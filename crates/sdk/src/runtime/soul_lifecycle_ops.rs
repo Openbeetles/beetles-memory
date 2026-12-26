@@ -829,6 +829,18 @@ impl MemoryRuntime {
             .current_report(current_resource_unix_secs())
     }
 
+    pub(crate) fn visual_perception_budget(&self) -> bm_core::VisualPerceptionRuntimeBudget {
+        if let Some(report) =
+            RuntimeBudgetLease::active_report_shared(&self.config.runtime_budget_authority)
+        {
+            return report.visual_perception_budget;
+        }
+        self.config
+            .runtime_budget_authority
+            .current_report_shared(current_resource_unix_secs())
+            .visual_perception_budget
+    }
+
     pub fn runtime_resource_snapshot(&self) -> RuntimeResourceSnapshot {
         self.config
             .runtime_budget_authority

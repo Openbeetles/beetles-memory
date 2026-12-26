@@ -1191,7 +1191,7 @@ impl StorePlatform {
     pub(crate) fn persist_perception_episode(
         &self,
         episode: PerceptionEpisodeEvidenceV1,
-        media_bytes: Option<Vec<u8>>,
+        media_bytes: Option<std::sync::Arc<[u8]>>,
         event_scope: StoreEventScope,
         transaction_id: String,
         now_secs: u64,
@@ -1242,14 +1242,14 @@ impl StorePlatform {
         match (&episode.media, media_bytes) {
             (Some(media), Some(bytes)) => {
                 if bytes.len() != media.byte_len
-                    || format!("sha256:{:x}", Sha256::digest(&bytes)) != media.sha256
+                    || format!("sha256:{:x}", Sha256::digest(bytes.as_ref())) != media.sha256
                 {
                     return Err(invalid("persisted media differs from owner digest"));
                 }
                 mutations.push(StoreMutation::put_blob(
                     PERCEPTION_MEDIA_NAMESPACE,
                     media.key.clone(),
-                    bytes,
+                    bytes.to_vec(),
                     MemoryStoreEventKind::MemoryWrite,
                 ));
                 blob_preconditions.push(StoreBlobPrecondition::Absent {

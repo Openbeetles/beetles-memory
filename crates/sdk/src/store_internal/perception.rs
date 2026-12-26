@@ -814,7 +814,7 @@ pub(crate) struct PerceptionEpisodeEvidenceV1 {
 #[derive(Clone, Debug)]
 pub(crate) struct PerceptionTurnEpisodeIntakeV1 {
     pub(crate) episode: PerceptionEpisodeEvidenceV1,
-    pub(crate) media_bytes: Option<Vec<u8>>,
+    pub(crate) media_bytes: Option<std::sync::Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1623,7 +1623,7 @@ pub(crate) fn plan_perception_episode_intake(
         match (&episode.media, &intake.media_bytes) {
             (Some(media), Some(bytes)) => {
                 if bytes.len() != media.byte_len
-                    || format!("sha256:{:x}", Sha256::digest(bytes)) != media.sha256
+                    || format!("sha256:{:x}", Sha256::digest(bytes.as_ref())) != media.sha256
                 {
                     return Err(invalid("turn media bytes differ from typed owner"));
                 }
@@ -1639,7 +1639,7 @@ pub(crate) fn plan_perception_episode_intake(
                 mutations.push(StoreMutation::put_blob(
                     PERCEPTION_MEDIA_NAMESPACE,
                     media.key.clone(),
-                    bytes.clone(),
+                    bytes.to_vec(),
                     MemoryStoreEventKind::MemoryWrite,
                 ));
                 blob_preconditions.push(StoreBlobPrecondition::Absent {

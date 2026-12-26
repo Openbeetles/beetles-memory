@@ -550,7 +550,7 @@ pub struct MemoryRuntime {
     governance_current_binding: Arc<Mutex<Option<PostTurnGovernanceExecutionBindingV1>>>,
     learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
     pub(crate) last_idle_cycle_disposition: AtomicU8,
-    pub(crate) perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,
+    pub(crate) perception: Arc<crate::perception::PerceptionStateCoordinator>,
 }
 
 impl MemoryRuntime {

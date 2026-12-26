@@ -551,7 +551,7 @@ impl MemoryRuntime {
         )?;
         self.verify_visual_user_attachments(&request.turn)?;
         let (mut perception_retention, mut perception_candidates) =
-            self.visual_turn_episode_candidates(&request.turn.turn_id)?;
+            self.visual_turn_episode_candidates(&request.turn.turn_id, true)?;
         let visual_replay = self.visual_replay_receipt(&request.turn.turn_id)?;
         let external_content_manifest = if self.visual_sdk_profile_supported() {
             self.turn_external_content_manifest(&request.turn.turn_id)?

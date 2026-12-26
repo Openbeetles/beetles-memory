@@ -422,7 +422,7 @@ impl MemoryRuntime {
     fn batch_runtime(
         &self,
         store: StorePlatform,
-        perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,
+        perception: Arc<crate::perception::PerceptionStateCoordinator>,
         observers: &Arc<BatchObservers>,
         clock: Arc<dyn MemoryClock>,
     ) -> Result<Self> {

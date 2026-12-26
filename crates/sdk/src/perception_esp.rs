@@ -19,6 +19,9 @@ pub(crate) use types::{
 #[derive(Clone, Default)]
 pub(crate) struct RuntimePerceptionState;
 
+#[derive(Default)]
+pub(crate) struct PerceptionStateCoordinator;
+
 fn unsupported() -> Error {
     Error::capability_unavailable(
         "perception_runtime",
@@ -242,6 +245,7 @@ impl MemoryRuntime {
     pub(crate) fn visual_turn_episode_candidates(
         &self,
         _turn_id: &str,
+        _include_media_bytes: bool,
     ) -> Result<VisualTurnEpisodeCandidates> {
         Ok((None, Vec::new()))
     }

@@ -197,6 +197,46 @@ impl<V> BoundedTurnMap<V> {
         evicted
     }
 
+    pub(crate) fn predict_evicted_on_touch(
+        &self,
+        turn_id: &str,
+        now_secs: u64,
+        max_entries: usize,
+        ttl_secs: u64,
+    ) -> std::collections::HashSet<String> {
+        let mut evicted = std::collections::HashSet::new();
+        if max_entries == 0 {
+            evicted.extend(self.entries.keys().cloned());
+            return evicted;
+        }
+        if ttl_secs > 0 {
+            for (key, entry) in &self.entries {
+                if now_secs.saturating_sub(entry.touched_at_secs) >= ttl_secs {
+                    evicted.insert(key.clone());
+                }
+            }
+        }
+        let mut remaining_after_touch = self.entries.len().saturating_sub(evicted.len());
+        let already_present = self.entries.contains_key(turn_id) && !evicted.contains(turn_id);
+        if !already_present {
+            remaining_after_touch = remaining_after_touch.saturating_add(1);
+        }
+        if remaining_after_touch > max_entries {
+            let mut to_evict = remaining_after_touch - max_entries;
+            for key in self.lru.values() {
+                if to_evict == 0 {
+                    break;
+                }
+                if key == turn_id || evicted.contains(key) {
+                    continue;
+                }
+                evicted.insert(key.clone());
+                to_evict -= 1;
+            }
+        }
+        evicted
+    }
+
     pub(crate) fn retain(&mut self, mut predicate: impl FnMut(&str, &V) -> bool) -> Vec<String> {
         let mut removed = Vec::new();
         self.entries.retain(|key, entry| {

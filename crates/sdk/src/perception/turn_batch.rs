@@ -1,12 +1,15 @@
 use super::*;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 /// Keeps host revocation and visual handoff serialized with batch publication.
 /// The private runtime borrows the mounted state by moving it, including media.
 /// Undo only the per-turn changes; ordinary TTL pruning remains effective.
+/// Field order is load-bearing: Rust drops fields in declaration order after
+/// `Drop::drop`, so `mounted` (the `state` guard) drops BEFORE `_gate`.
 pub(crate) struct BatchPerception<'a> {
     mounted: MutexGuard<'a, RuntimePerceptionState>,
-    pub(crate) working: Arc<Mutex<RuntimePerceptionState>>,
+    _gate: MutexGuard<'a, ()>,
+    pub(crate) working: Arc<PerceptionStateCoordinator>,
     undo: Option<PerceptionUndo>,
 }
 
@@ -30,12 +33,11 @@ struct PerceptionUndo {
 
 impl<'a> BatchPerception<'a> {
     pub(crate) fn begin<'id>(
-        mounted: &'a Mutex<RuntimePerceptionState>,
+        coordinator: &'a PerceptionStateCoordinator,
         turn_ids: impl Iterator<Item = &'id str>,
     ) -> Result<Self> {
-        let mut mounted = mounted
-            .lock()
-            .map_err(|_| invalid("perception state poisoned"))?;
+        let _gate = coordinator.lock_mutation_gate()?;
+        let mut mounted = coordinator.lock_state()?;
         let mut turns = Vec::new();
         let mut seen = HashSet::new();
         for id in turn_ids {
@@ -62,9 +64,12 @@ impl<'a> BatchPerception<'a> {
             turns,
             packets,
         };
-        let working = Arc::new(Mutex::new(std::mem::take(&mut *mounted)));
+        let working = Arc::new(PerceptionStateCoordinator::from_state(std::mem::take(
+            &mut *mounted,
+        )));
         Ok(Self {
             mounted,
+            _gate,
             working,
             undo: Some(undo),
         })
@@ -77,10 +82,7 @@ impl<'a> BatchPerception<'a> {
 
 impl Drop for BatchPerception<'_> {
     fn drop(&mut self) {
-        let (mut working, was_poisoned) = match self.working.lock() {
-            Ok(guard) => (guard, false),
-            Err(poisoned) => (poisoned.into_inner(), true),
-        };
+        let (mut working, was_poisoned) = self.working.lock_state_unpoisoned();
         if let Some(undo) = self.undo.take() {
             working.ephemeral_turns = undo.ephemeral;
             let batch_turn_ids: HashSet<String> =

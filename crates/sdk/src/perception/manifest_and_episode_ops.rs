@@ -75,9 +75,11 @@ impl MemoryRuntime {
                 .as_ref()
                 .map(|binding| binding.turn_id.as_str()),
         );
-        let mut state = self.perception_state()?;
-        let mut trial = state.clone();
-        trial.authorize_source(handle, authorization.clone())?;
+        let _gate = self.perception.lock_mutation_gate()?;
+        let identity = {
+            let state = self.perception_state_raw()?;
+            state.plan_authorize_source(handle, &authorization)?
+        };
         let transaction_id = format!(
             "visual-authorize:sha256:{:x}",
             Sha256::digest(
@@ -106,7 +108,8 @@ impl MemoryRuntime {
                 transaction_id,
                 self.config.clock.now_secs(),
             )?;
-        *state = trial;
+        self.perception_state_raw()?
+            .apply_authorize_source(identity, authorization);
         Ok(())
     }
 
@@ -139,7 +142,7 @@ impl MemoryRuntime {
     }
 
     pub(crate) fn verify_visual_user_attachments(&self, turn: &CanonicalTurnDelta) -> Result<()> {
-        let state = self.perception_state()?;
+        let state = self.perception_state_raw()?;
         let Some(taints) = state.tainted_turns.get(&turn.turn_id) else {
             return Ok(());
         };
@@ -363,7 +366,7 @@ impl MemoryRuntime {
             )?;
         }
         let now_secs = self.config.clock.now_secs();
-        let mut state = self.perception_state()?;
+        let mut state = self.perception_state_with_budget()?;
         let max_turns = state.budget.max_tracked_turns;
         let ttl_secs = state.budget.turn_state_ttl_secs;
         let (slot, _) = state
@@ -412,7 +415,7 @@ impl MemoryRuntime {
         turn_id: &str,
     ) -> Result<Option<(Vec<VisualReplayUse>, bool, bool)>> {
         Ok(self
-            .perception_state()?
+            .perception_state_raw()?
             .replay_receipts
             .get(turn_id)
             .map(|receipt| {
@@ -445,7 +448,7 @@ impl MemoryRuntime {
         {
             return Err(invalid("turn external-content manifest is not canonical"));
         }
-        let (retention, candidates) = self.visual_turn_episode_candidates(turn_id)?;
+        let (retention, candidates) = self.visual_turn_episode_candidates(turn_id, false)?;
         let replayed = self
             .visual_replay_receipt(turn_id)?
             .map(|(uses, _, _)| uses)
@@ -553,8 +556,8 @@ impl MemoryRuntime {
     ) -> Result<Vec<TranscriptExternalContentUseV1>> {
         self.ensure_visual_sdk_profile()?;
         valid_id(turn_id, "turn_id")?;
-        self.perception_state()?.validate_handle(handle)?;
-        let (retention, candidates) = self.visual_turn_episode_candidates(turn_id)?;
+        self.perception_state_raw()?.validate_handle(handle)?;
+        let (retention, candidates) = self.visual_turn_episode_candidates(turn_id, false)?;
         let replayed = self
             .visual_replay_receipt(turn_id)?
             .map(|(uses, _, _)| uses)
@@ -610,7 +613,7 @@ impl MemoryRuntime {
         self.ensure_visual_sdk_profile()?;
         self.verify_turn_external_content_manifest(turn_id, &manifest)?;
         let now_secs = self.config.clock.now_secs();
-        let mut state = self.perception_state()?;
+        let mut state = self.perception_state_with_budget()?;
         state.validate_handle(handle)?;
         if let Some((existing_handle, existing)) = state.external_content_manifests.get(turn_id) {
             if existing_handle.host_id != handle.host_id
@@ -638,20 +641,20 @@ impl MemoryRuntime {
         turn_id: &str,
     ) -> Result<Option<TranscriptExternalContentManifestV1>> {
         let stored = self
-            .perception_state()?
+            .perception_state_raw()?
             .external_content_manifests
             .get(turn_id)
             .cloned();
         let Some((handle, manifest)) = stored else {
             return Ok(None);
         };
-        self.perception_state()?.validate_handle(&handle)?;
+        self.perception_state_raw()?.validate_handle(&handle)?;
         self.verify_turn_external_content_manifest(turn_id, &manifest)?;
         Ok(Some(manifest))
     }
 
     pub(crate) fn clear_turn_external_content_manifest(&self, turn_id: &str) -> Result<()> {
-        self.perception_state()?
+        self.perception_state_raw()?
             .external_content_manifests
             .remove(turn_id);
         Ok(())
@@ -662,7 +665,7 @@ impl MemoryRuntime {
             return Ok(false);
         }
         Ok(self
-            .perception_state()?
+            .perception_state_raw()?
             .suppressed_turns
             .contains_key(turn_id))
     }
@@ -703,7 +706,8 @@ impl MemoryRuntime {
         if !self.visual_sdk_profile_supported() {
             return Ok(());
         }
-        self.perception_state()?.clear_settled_turn(turn_id);
+        let _gate = self.perception.lock_mutation_gate()?;
+        self.perception_state_raw()?.clear_settled_turn(turn_id);
         Ok(())
     }
 
@@ -712,7 +716,7 @@ impl MemoryRuntime {
         turn_id: &str,
     ) -> Result<Vec<PerceptionSourceKey>> {
         Ok(self
-            .perception_state()?
+            .perception_state_raw()?
             .replay_receipts
             .get(turn_id)
             .map_or_else(Vec::new, |receipt| receipt.ephemeral_source_keys.clone()))
@@ -726,14 +730,15 @@ impl MemoryRuntime {
         retain_media: bool,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
-        self.perception_state()?.record_beetle_observation(
-            input_id,
-            inference_response_body,
-            request_receipt_digest,
-            observation,
-            retain_media,
-            self.config.clock.now_secs(),
-        )
+        self.perception_state_with_budget()?
+            .record_beetle_observation(
+                input_id,
+                inference_response_body,
+                request_receipt_digest,
+                observation,
+                retain_media,
+                self.config.clock.now_secs(),
+            )
     }
     pub fn authorize_visual_inference(
         &self,
@@ -742,7 +747,7 @@ impl MemoryRuntime {
         authorization: VisualInferenceAuthorization,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
-        self.perception_state()?.authorize_inference(
+        self.perception_state_with_budget()?.authorize_inference(
             handle,
             input_id,
             authorization,
@@ -756,7 +761,7 @@ impl MemoryRuntime {
     ) -> Result<VerifiedVisualInferenceInput> {
         self.ensure_visual_sdk_profile()?;
         let input = self
-            .perception_state()?
+            .perception_state_with_budget()?
             .inference_input(input_id, self.config.clock.now_secs())?;
         self.assert_visual_source_authorized(
             &input.scope,
@@ -775,7 +780,7 @@ impl MemoryRuntime {
     ) -> Result<PerceptionTurnEpisodeIntakeV1> {
         self.ensure_visual_sdk_profile()?;
         let intake = self
-            .perception_state()?
+            .perception_state_with_budget()?
             .independent_episode_intake(input_id, self.config.clock.now_secs())?;
         let episode = &intake.episode;
         self.assert_visual_source_authorized(
@@ -790,14 +795,14 @@ impl MemoryRuntime {
     }
 
     pub(crate) fn mark_independent_visual_episode_persisted(&self, input_id: &str) -> Result<()> {
-        self.perception_state()?
+        self.perception_state_raw()?
             .mark_independent_persisted(input_id)
     }
 
     pub(crate) fn has_verified_host_delivery(&self, input_id: &str) -> Result<bool> {
         valid_id(input_id, "input_id")?;
         let candidate = {
-            let state = self.perception_state()?;
+            let state = self.perception_state_raw()?;
             let found = state
                 .tainted_turns
                 .iter()
@@ -858,7 +863,7 @@ impl MemoryRuntime {
         device_id: Option<String>,
     ) -> Result<PerceptionHostHandle> {
         self.ensure_visual_sdk_profile()?;
-        self.perception_state()?
+        self.perception_state_raw()?
             .register_host(host_id.into(), device_id)
     }
 
@@ -868,7 +873,9 @@ impl MemoryRuntime {
         snapshot: VisualToolRegistrySnapshot,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
-        self.perception_state()?.set_tool_registry(handle, snapshot)
+        let _gate = self.perception.lock_mutation_gate()?;
+        self.perception_state_raw()?
+            .set_tool_registry(handle, snapshot)
     }
 
     pub fn submit_visual_input(
@@ -908,11 +915,14 @@ impl MemoryRuntime {
         let mark_kind = input.source.kind;
         let mark_input_id = input.input_id.clone();
         let mark_epoch = input.revoke_epoch;
-        let mut state = self.perception_state()?;
-        let authorization_generation = state
-            .source_authorizations
-            .get(&SourceIdentity::from_key(&mark_source))
-            .map_or(0, |authorization| authorization.authorization_generation);
+        let _gate = self.perception.lock_mutation_gate()?;
+        let authorization_generation = {
+            let state = self.perception_state_raw()?;
+            state
+                .source_authorizations
+                .get(&SourceIdentity::from_key(&mark_source))
+                .map_or(0, |authorization| authorization.authorization_generation)
+        };
         self.assert_visual_source_authorized(
             &mark_scope,
             &mark_source,
@@ -921,15 +931,17 @@ impl MemoryRuntime {
             authorization_generation,
             retention,
         )?;
-        let mut trial = state.clone();
-        let report = trial.submit_visual(
-            handle,
-            input,
-            retention,
-            position,
-            capture_context,
-            now_secs,
-        )?;
+        let prepared = {
+            let state = self.perception_state_with_budget()?;
+            state.plan_submit_visual(
+                handle,
+                input,
+                retention,
+                position,
+                capture_context,
+                now_secs,
+            )?
+        };
         if mark_scope.turn_id.is_some() {
             self.mark_visual_turn_taint(
                 &mark_scope,
@@ -940,7 +952,7 @@ impl MemoryRuntime {
                 now_secs,
             )?;
         }
-        *state = trial;
+        let report = self.perception_state_raw()?.apply_submit_visual(prepared);
         Ok(report)
     }
 
@@ -963,25 +975,29 @@ impl MemoryRuntime {
         receipt: HostVisualDeliveryReceipt,
     ) -> Result<VisualDeliveryProof> {
         self.ensure_visual_sdk_profile()?;
-        let mut state = self.perception_state()?;
-        for sent in &receipt.ordered_parts {
-            let entry = state
-                .active
-                .iter()
-                .find(|entry| {
-                    entry.input_id == sent.input_id && entry.source_key == sent.source_key
-                })
-                .ok_or_else(|| invalid("visual receipt source has expired"))?;
+        let _gate = self.perception.lock_mutation_gate()?;
+        let checks = {
+            let state = self.perception_state_with_budget()?;
+            state.collect_dedup_auth_checks(
+                receipt
+                    .ordered_parts
+                    .iter()
+                    .map(|sent| (sent.input_id.as_str(), &sent.source_key)),
+                "visual receipt source has expired",
+            )?
+        };
+        for check in &checks {
             self.assert_visual_source_authorized(
-                &entry.scope,
-                &entry.source_key,
-                entry.source_kind,
-                entry.revoke_epoch,
-                entry.authorization_generation,
-                entry.retention,
+                &check.scope,
+                &check.source_key,
+                check.source_kind,
+                check.revoke_epoch,
+                check.authorization_generation,
+                check.retention,
             )?;
         }
-        state.attest_host_send(handle, receipt, self.config.clock.now_secs())
+        self.perception_state_raw()?
+            .attest_host_send(handle, receipt, self.config.clock.now_secs())
     }
 
     pub fn record_visual_provider_response(
@@ -992,29 +1008,38 @@ impl MemoryRuntime {
         response_body: Vec<u8>,
     ) -> Result<VisualDeliveryProof> {
         self.ensure_visual_sdk_profile()?;
-        let mut state = self.perception_state()?;
-        let packet = state
-            .packets
-            .get(packet_id)
-            .ok_or_else(|| invalid("visual provider packet is unavailable"))?;
-        for part in &packet.packet.parts {
-            let entry = state
-                .active
-                .iter()
-                .find(|entry| {
-                    entry.input_id == part.input_id && entry.source_key == part.source_key
-                })
-                .ok_or_else(|| invalid("visual provider source has expired"))?;
+        let _gate = self.perception.lock_mutation_gate()?;
+        let checks = {
+            let state = self.perception_state_raw()?;
+            let packet = state
+                .packets
+                .get(packet_id)
+                .ok_or_else(|| invalid("visual provider packet is unavailable"))?;
+            state.collect_dedup_auth_checks(
+                packet
+                    .packet
+                    .parts
+                    .iter()
+                    .map(|part| (part.input_id.as_str(), &part.source_key)),
+                "visual provider source has expired",
+            )?
+        };
+        for check in &checks {
             self.assert_visual_source_authorized(
-                &entry.scope,
-                &entry.source_key,
-                entry.source_kind,
-                entry.revoke_epoch,
-                entry.authorization_generation,
-                entry.retention,
+                &check.scope,
+                &check.source_key,
+                check.source_kind,
+                check.revoke_epoch,
+                check.authorization_generation,
+                check.retention,
             )?;
         }
-        state.mark_provider_response(handle, packet_id, final_request_sha256, response_body)
+        self.perception_state_raw()?.mark_provider_response(
+            handle,
+            packet_id,
+            final_request_sha256,
+            response_body,
+        )
     }
 
     pub fn revoke_visual_source(
@@ -1023,29 +1048,22 @@ impl MemoryRuntime {
         source_id: &str,
     ) -> Result<u64> {
         self.ensure_visual_sdk_profile()?;
-        let mut state = self.perception_state()?;
-        let mut trial = state.clone();
-        let epoch = trial.revoke_source(handle, source_id)?;
-        let identity = SourceIdentity {
-            host_id: handle.host_id.clone(),
-            device_id: handle.device_id.clone(),
-            source_id: source_id.to_string(),
+        let _gate = self.perception.lock_mutation_gate()?;
+        let prepared = {
+            let state = self.perception_state_raw()?;
+            state.plan_revoke_source(handle, source_id)?
         };
-        if let Some(source) = trial
-            .sources
-            .get(&identity)
-            .filter(|source| source.generation > 0)
-        {
+        if prepared.prior_generation > 0 {
             let scope = self.visual_authorization_scope(None);
             let key = PerceptionSourceKey {
                 subject_incarnation: self
                     .subject_registry()
                     .active_ref(self.subject_id())?
                     .incarnation,
-                host_id: identity.host_id,
-                device_id: identity.device_id,
-                source_id: identity.source_id,
-                source_generation: source.generation,
+                host_id: prepared.identity.host_id,
+                device_id: prepared.identity.device_id,
+                source_id: prepared.identity.source_id,
+                source_generation: prepared.prior_generation,
             };
             self.config
                 .store_platform
@@ -1054,30 +1072,28 @@ impl MemoryRuntime {
                 .advance_perception_source_fence(
                     &scope,
                     &key,
-                    epoch,
+                    prepared.new_epoch,
                     self.visual_event_scope(),
                     format!(
                         "visual-revoke:sha256:{:x}",
                         Sha256::digest(
-                            bm_core::compact_runtime::json::to_vec(&(&key, epoch))
+                            bm_core::compact_runtime::json::to_vec(&(&key, prepared.new_epoch))
                                 .map_err(|error| invalid(error.to_string()))?
                         )
                     ),
                     self.config.clock.now_secs(),
                 )?;
         }
-        *state = trial;
-        Ok(epoch)
+        self.perception_state_raw()?
+            .revoke_source(handle, source_id)
     }
 
     pub fn clear_perception_session(&self) -> Result<Vec<VisualSourceRevocation>> {
         self.ensure_visual_sdk_profile()?;
-        let mut state = self.perception_state()?;
-        let mut trial = state.clone();
-        let revoked = trial.clear_session();
+        let _gate = self.perception.lock_mutation_gate()?;
+        let revoked = self.perception_state_raw()?.plan_clear_session();
         self.persist_visual_revocations(&revoked)?;
-        *state = trial;
-        Ok(revoked)
+        Ok(self.perception_state_raw()?.clear_session())
     }
 
     /// Evict stale RAM references only after an authoritative withdrawal. A
@@ -1087,6 +1103,7 @@ impl MemoryRuntime {
         source: &PerceptionEpisodeSourceRef,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
+        let _gate = self.perception.lock_mutation_gate()?;
         let key = &source.source;
         let fence = self
             .config
@@ -1096,7 +1113,7 @@ impl MemoryRuntime {
             .read_perception_source_fence(&self.visual_authorization_scope(None), key)?
             .ok_or_else(|| invalid("visual withdrawal did not persist a fence"))?;
         let revoked = (fence.revoked_source_generation, fence.revoked_epoch);
-        let mut state = self.perception_state()?;
+        let mut state = self.perception_state_raw()?;
         let identity = SourceIdentity::from_key(key);
         let matches = |candidate: &PerceptionSourceKey| {
             candidate.subject_incarnation == key.subject_incarnation
@@ -1172,12 +1189,15 @@ impl MemoryRuntime {
         unavailable_capabilities: Vec<PerceptionCapabilitySnapshot>,
     ) -> Result<Vec<VisualSourceRevocation>> {
         self.ensure_visual_sdk_profile()?;
-        let mut state = self.perception_state()?;
-        let mut trial = state.clone();
-        let revoked = trial.revoke_all_current_visual_sources(unavailable_capabilities)?;
+        let _gate = self.perception.lock_mutation_gate()?;
+        let revoked = {
+            let state = self.perception_state_raw()?;
+            state.plan_revoke_all_current_visual_sources(&unavailable_capabilities)?
+        };
         self.persist_visual_revocations(&revoked)?;
-        *state = trial;
-        Ok(revoked)
+        Ok(self
+            .perception_state_raw()?
+            .apply_revoke_all_current_visual_sources(unavailable_capabilities))
     }
 
     pub(super) fn persist_visual_revocations(
@@ -1234,7 +1254,7 @@ impl MemoryRuntime {
     pub fn current_visual_views(&self) -> Result<Vec<VisualView>> {
         self.ensure_visual_sdk_profile()?;
         Ok(self
-            .perception_state()?
+            .perception_state_with_budget()?
             .visual_views(self.config.clock.now_secs()))
     }
 
@@ -1270,12 +1290,8 @@ impl MemoryRuntime {
                 message.speaker_kind.clone(),
             ));
         }
-        self.perception_state()?.remember_ephemeral_turn(
-            &turn.turn_id,
-            messages,
-            inherited_source_keys,
-            now_secs,
-        )
+        self.perception_state_with_budget()?
+            .remember_ephemeral_turn(&turn.turn_id, messages, inherited_source_keys, now_secs)
     }
 
     pub(crate) fn ephemeral_visual_context(
@@ -1285,7 +1301,7 @@ impl MemoryRuntime {
             return Ok((Vec::new(), Vec::new()));
         }
         Ok(self
-            .perception_state()?
+            .perception_state_with_budget()?
             .ephemeral_context(self.config.clock.now_secs()))
     }
 
@@ -1293,7 +1309,7 @@ impl MemoryRuntime {
         &self,
         active_host: Option<&PerceptionHostHandle>,
     ) -> Result<Vec<PerceptionCapabilitySnapshot>> {
-        let state = self.perception_state()?;
+        let state = self.perception_state_raw()?;
         if let Some(handle) = active_host {
             state.validate_handle(handle)?;
         }
@@ -1340,20 +1356,21 @@ impl MemoryRuntime {
         )>,
     > {
         Ok(self
-            .perception_state()?
+            .perception_state_with_budget()?
             .turn_sources(turn_id, self.config.clock.now_secs()))
     }
 
     pub(crate) fn visual_turn_episode_candidates(
         &self,
         turn_id: &str,
+        include_media_bytes: bool,
     ) -> Result<VisualTurnEpisodeCandidates> {
         let marker = self.visual_turn_persisted_taint(turn_id)?;
         let replay = self.visual_replay_receipt(turn_id)?;
         let now_secs = self.config.clock.now_secs();
         let (ram_retention, episodes) = self
-            .perception_state()?
-            .turn_episode_candidates(turn_id, now_secs)?;
+            .perception_state_with_budget()?
+            .turn_episode_candidates(turn_id, now_secs, include_media_bytes)?;
         for (intake, _) in &episodes {
             let scope = PerceptionScope {
                 memory_space_id: intake.episode.memory_space_id.clone(),
@@ -1389,7 +1406,7 @@ impl MemoryRuntime {
             return Ok((Some(PerceptionRetentionCeiling::CurrentTurn), Vec::new()));
         }
         let mut commitments = self
-            .perception_state()?
+            .perception_state_raw()?
             .tainted_turns
             .get(turn_id)
             .into_iter()
@@ -1460,17 +1477,6 @@ impl MemoryRuntime {
         )
     }
 
-    pub(super) fn perception_state(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, RuntimePerceptionState>> {
-        let budget = self.runtime_budget().visual_perception_budget;
-        let mut guard = self.perception.lock().map_err(|_| {
-            Error::config("perception_runtime", "perception state lock is poisoned")
-        })?;
-        guard.budget = budget;
-        Ok(guard)
-    }
-
     pub(super) fn prepare_visual_delivery_with_taint(
         &self,
         handle: &PerceptionHostHandle,
@@ -1478,66 +1484,41 @@ impl MemoryRuntime {
         since_revision: u64,
     ) -> Result<Option<ProviderVisualDeliveryPacket>> {
         let now_secs = self.config.clock.now_secs();
-        let mut state = self.perception_state()?;
-        state.validate_handle(handle)?;
-        let mut trial = state.clone();
-        let packet = trial.prepare_turn(
-            self.config.scope.conversation_id_or_chat_id(),
-            turn_id,
-            since_revision,
-            now_secs,
-        )?;
-        if packet.as_ref().is_some_and(|packet| {
-            packet.parts.iter().any(|part| {
-                part.source_key.host_id != handle.host_id
-                    || part.source_key.device_id != handle.device_id
-            })
-        }) {
-            return Err(invalid("visual packet belongs to a different host device"));
+        let _gate = self.perception.lock_mutation_gate()?;
+        let Some(prepared) = ({
+            let state = self.perception_state_with_budget()?;
+            state.plan_prepare_turn(
+                handle,
+                self.config.scope.conversation_id_or_chat_id(),
+                turn_id,
+                since_revision,
+                now_secs,
+            )?
+        }) else {
+            return Ok(None);
+        };
+        for check in &prepared.auth_checks {
+            self.assert_visual_source_authorized(
+                &check.scope,
+                &check.source_key,
+                check.source_kind,
+                check.revoke_epoch,
+                check.authorization_generation,
+                check.retention,
+            )?;
         }
-        if let Some(packet) = &packet {
-            for part in &packet.parts {
-                let entry = trial
-                    .active
-                    .iter()
-                    .find(|entry| {
-                        entry.input_id == part.input_id && entry.source_key == part.source_key
-                    })
-                    .ok_or_else(|| invalid("visual delivery source expired"))?;
-                self.assert_visual_source_authorized(
-                    &entry.scope,
-                    &entry.source_key,
-                    entry.source_kind,
-                    entry.revoke_epoch,
-                    entry.authorization_generation,
-                    entry.retention,
-                )?;
-            }
+        for mark in &prepared.taint_marks {
+            self.mark_visual_turn_taint(
+                &mark.scope,
+                &mark.source_key,
+                &mark.input_id,
+                mark.revoke_epoch,
+                mark.retention,
+                now_secs,
+            )?;
         }
-        if let Some(packet) = &packet {
-            if let Some(taints) = trial.tainted_turns.get(turn_id) {
-                for taint in taints {
-                    if packet
-                        .parts
-                        .iter()
-                        .any(|part| part.input_id == taint.input_id)
-                    {
-                        let mut scope = taint.scope.clone();
-                        scope.turn_id = Some(turn_id.to_string());
-                        self.mark_visual_turn_taint(
-                            &scope,
-                            &taint.source_key,
-                            &taint.input_id,
-                            taint.revoke_epoch,
-                            taint.retention,
-                            now_secs,
-                        )?;
-                    }
-                }
-            }
-        }
-        *state = trial;
-        Ok(packet)
+        let packet = self.perception_state_raw()?.apply_prepare_turn(prepared);
+        Ok(Some(packet))
     }
 
     pub(super) fn mark_visual_turn_taint(
