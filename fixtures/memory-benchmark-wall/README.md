@@ -43,12 +43,7 @@ stored in this fixture directory. They remain local benchmark inputs outside the
 project repository; in-repo W4 fixtures only prove the benchmark-wall contract
 shape and SDK-owned report semantics.
 
-The explicit W4 external noisy wall operator is `scripts/check_w4_external_noisy_wall_operator.sh`.
-It requires `BM_W4_EXTERNAL_BENCH_ROOT` and reads only the external merged summary
-files plus runner source to attach hash provenance before calling `bm-replay`.
-External merged summaries must include `stage_hit_counts`, `index_diagnostics`,
-and `w4_1_diagnostics` before they can explain whether a noisy split failed in
-source recall, graph expansion, rerank, selection, render, production index, or
-W4.1 first-hit / missing / gold-rank coverage. Missing diagnostics are hard W4
-external wall blockers, not release-ready baselines. The operator is not part of
-the default fixture wall and must not copy external data here.
+The historical external noisy wall operator script
+(`check_w4_external_noisy_wall_operator.sh`) and its separate certification
+crate have been retired; this directory is validated strictly against the
+in-repo benchmark-wall fixture schema via `bm-replay`.

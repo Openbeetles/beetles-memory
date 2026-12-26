@@ -627,8 +627,6 @@ pub fn run_memory_benchmark_wall(fixtures: &[MemoryBenchmarkFixture]) -> MemoryB
     .with_missing_class_gate()
 }
 
-// A required key, expected surface or marker on a different sample cannot
-
 impl MemoryBenchmarkReport {
     fn with_missing_class_gate(mut self) -> Self {
         if !self.missing_classes.is_empty() {

@@ -28,6 +28,8 @@ pub(super) fn build_soul_kernel_benchmark_judge(
         .iter()
         .map(|fixture| fixture.fixture_id.clone())
         .collect::<Vec<_>>();
+    // Note: these names are frozen benchmark-fixture string marker labels rather
+    // than live bm-core Rust types.
     let growth_proposal_contract_covered =
         fixture_covers(&soul_fixtures, "soul_growth_proposal", "SoulGrowthProposal");
     let regression_suite_covered = fixture_covers(

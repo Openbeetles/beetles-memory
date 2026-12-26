@@ -240,6 +240,7 @@ rg -Fq "memory_graph_indexes" dev-docs/specs/memory/temporal-memory-graph-plan.m
 rg -Fq "RuntimeBudgetReport.graph_expansion_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/runtime-budget-refactor-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "GraphRecallExpansionBudget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/core/src/memory/temporal_graph crates/sdk/src/lib.rs
 rg -Fq "W4 TemporalMemoryGraphGateReport 已由 MemoryRuntime::recall() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
+# Historical archive wording checks only; the retired W5/W7 Rust types are no longer exported.
 rg -Fq "W5 ProceduralMemoryPromotionReport 已由 MemoryRuntime::write() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "W7 VaultMigrationPreflight 已由 MemoryRuntime/preview_memory_space_migration() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "W9 Workbench API map + runtime report + Console 页面已由 EntryRuntime/HTTP console/apps/console 暴露" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md

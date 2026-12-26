@@ -22,26 +22,48 @@ const NOW_SECS: u64 = 1_780_000_000;
 
 #[test]
 fn production_memory_api_does_not_export_writable_control_capabilities() {
-    let memory_module = include_str!("../src/memory/mod.rs");
-    let control_module = concat!(
-        include_str!("../src/memory/long_term_control.rs"),
-        include_str!("../src/memory/long_term_control/forget_and_planning.rs")
-    );
-    let control_exports = memory_module
-        .split("pub use long_term_control::{")
-        .nth(1)
-        .and_then(|exports| exports.split("};").next())
-        .expect("long-term control export block");
+    let core_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let memory_module =
+        std::fs::read_to_string(core_root.join("src/memory/mod.rs")).expect("read memory/mod.rs");
+    let mut control_module =
+        std::fs::read_to_string(core_root.join("src/memory/long_term_control.rs"))
+            .expect("read long_term_control.rs");
+    for entry in std::fs::read_dir(core_root.join("src/memory/long_term_control"))
+        .expect("read long_term_control dir")
+    {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            control_module.push('\n');
+            control_module.push_str(&std::fs::read_to_string(&path).expect("read control file"));
+        }
+    }
+    let normalized_control: String = control_module
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
 
-    assert!(!control_exports.contains("apply_long_term_memory_control_mutation"));
-    assert!(!control_exports.contains("apply_long_term_memory_governance_policy_mutation"));
-    assert!(!control_exports.contains("LongTermMemoryControlStore"));
-    assert!(!control_module.contains("pub fn apply_long_term_memory_control_mutation"));
-    assert!(!control_module.contains("pub fn apply_long_term_memory_governance_policy_mutation"));
-    assert!(!control_module.contains("pub(crate) fn apply_long_term_memory_control_mutation"));
-    assert!(
-        !control_module.contains("pub(crate) fn apply_long_term_memory_governance_policy_mutation")
-    );
+    let mut found_blocks = 0usize;
+    for prefix in [
+        "pub use long_term_control::{",
+        "pub(crate) use long_term_control::{",
+    ] {
+        let mut rest = memory_module.as_str();
+        while let Some(start) = rest.find(prefix) {
+            let after = &rest[start + prefix.len()..];
+            let exports = after
+                .split("};")
+                .next()
+                .expect("closed long_term_control export block");
+            found_blocks += 1;
+            assert!(!exports.contains("apply_long_term_memory_control_mutation"));
+            assert!(!exports.contains("apply_long_term_memory_governance_policy_mutation"));
+            assert!(!exports.contains("LongTermMemoryControlStore"));
+            rest = after;
+        }
+    }
+    assert!(found_blocks >= 1, "long-term control export block missing");
+    assert!(!normalized_control.contains("fn apply_long_term_memory_control_mutation"));
+    assert!(!normalized_control.contains("fn apply_long_term_memory_governance_policy_mutation"));
 }
 
 #[derive(Default)]

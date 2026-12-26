@@ -20,14 +20,25 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn core_lib_does_not_suppress_dead_code_or_unused_imports_globally() {
     let lib_rs = fs::read_to_string(core_root().join("src/lib.rs")).expect("read lib.rs");
-    assert!(
-        !lib_rs.contains("#![allow(dead_code"),
-        "crates/core/src/lib.rs must not globally allow dead_code"
-    );
-    assert!(
-        !lib_rs.contains("#![allow(unused_imports"),
-        "crates/core/src/lib.rs must not globally allow unused_imports"
-    );
+    let compact: String = lib_rs
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    let forbidden_lints = ["dead_code", "unused_imports", "unused", "warnings"];
+
+    let mut rest = compact.as_str();
+    while let Some(start) = rest.find("#![allow(") {
+        let after = &rest[start + "#![allow(".len()..];
+        let end = after.find(")]").expect("closed #![allow(...)] attribute");
+        for item in after[..end].split(',') {
+            let item = item.trim();
+            assert!(
+                !forbidden_lints.contains(&item),
+                "crates/core/src/lib.rs must not globally allow `{item}`"
+            );
+        }
+        rest = &after[end + 2..];
+    }
 }
 
 #[test]
@@ -39,13 +50,19 @@ fn core_src_has_no_beetle_qq_or_wdt_residue() {
 
     let forbidden = [
         "\"qq\"",
-        "\"rel:qq:",
+        "\"rel:qq",
+        ":qq:",
         "\"qq:",
+        "r#\"qq",
         "office.account.qq",
         "feed_current_task",
+        "task_wdt",
+        "taskwdtthreadpolicy",
     ];
     for file in files {
-        let content = fs::read_to_string(&file).expect("read source file");
+        let content = fs::read_to_string(&file)
+            .expect("read source file")
+            .to_ascii_lowercase();
         for needle in forbidden {
             assert!(
                 !content.contains(needle),
