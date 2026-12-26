@@ -240,6 +240,9 @@ pub use store::sharing::{
     ShareAction, ShareController, ShareDraft, ShareFactDraft, ShareReceipt, ShareRecipient,
     ShareReview, ShareSource,
 };
+// Stage S-1..S-2 staging gate; removed in Stage S-3 when runtime switches to `storage`.
+#[allow(dead_code)]
+pub(crate) mod storage;
 mod store_internal;
 pub use conversation_lookup::ConversationIdResolution;
 

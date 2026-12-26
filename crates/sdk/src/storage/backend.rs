@@ -1,0 +1,363 @@
+//! Backend abstraction (`StorageBackend` / `StorageSnapshot`) and single-source batch validation.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bm_core::budget::MutationOperationReceiptCapacityExhaustion;
+use bm_core::memory::{MemoryMutationReceipt, MEMORY_MUTATION_RECEIPT_NAMESPACE};
+use bm_core::{Error, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::storage::config::{
+    budget_error, enforce_event_key_budget, enforce_logical_key_budget, StoreCapacityBudget,
+};
+use crate::storage::error::{
+    SqliteCompactionReport, SqliteRepairOutcome, SqliteVerificationFinding,
+    SqliteVerificationReport, StoreOpenReport,
+};
+use crate::storage::schema::{
+    is_relationship_protected_namespace, is_soul_protected_namespace,
+    is_subject_authority_namespace, lookup_blob_namespace, lookup_json_namespace,
+};
+use crate::storage::types::{
+    IdempotencySpec, MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch,
+    WriteCommitReport, WritePrivilege,
+};
+
+pub(crate) const STORAGE_TX_STAGE: &str = "storage_transaction";
+
+/// Read-only point-in-time snapshot view across a storage backend.
+///
+/// On SQLite WAL, holds a dedicated `SQLITE_OPEN_READ_ONLY` connection inside `BEGIN DEFERRED`,
+/// allowing concurrent non-blocking reads alongside active writes.
+pub(crate) trait StorageSnapshot {
+    fn get_json(&self, namespace: &str, key: &str) -> Result<Option<Value>>;
+
+    fn get_json_batch(&self, namespace: &str, keys: &[String]) -> Result<BTreeMap<String, Value>> {
+        let mut out = BTreeMap::new();
+        for key in keys {
+            if let Some(val) = self.get_json(namespace, key)? {
+                out.insert(key.clone(), val);
+            }
+        }
+        Ok(out)
+    }
+
+    fn list_json_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, Value)>>;
+
+    fn list_json_keys_prefix_window(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>>;
+
+    fn count_json_prefix(&self, namespace: &str, prefix: &str) -> Result<usize>;
+
+    fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>>;
+
+    fn list_blob_keys_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<String>>;
+
+    fn read_events(&self) -> Result<Vec<MemoryStoreEvent>>;
+
+    fn export_snapshot(&self) -> Result<StoreSnapshot>;
+
+    fn generation(&self) -> Result<u64>;
+}
+
+/// Optional domain-level verification hook injected by `runtime/` into `verify_sqlite`/`repair_sqlite`
+/// so `storage/` maintains zero reverse dependency on domain modules.
+pub(crate) trait DomainMaintenanceHook: Send + Sync {
+    fn verify_domain(
+        &self,
+        snapshot: &dyn StorageSnapshot,
+    ) -> Result<Vec<SqliteVerificationFinding>>;
+
+    fn plan_domain_repairs(&self, snapshot: &dyn StorageSnapshot) -> Result<Option<WriteBatch>> {
+        let _ = snapshot;
+        Ok(None)
+    }
+}
+
+/// Unified persistence backend implemented by `InMemoryBackend`, `EmbeddedBackend`, and `SqliteBackend`.
+pub(crate) trait StorageBackend: Send + Sync {
+    fn open_report(&self) -> &StoreOpenReport;
+
+    fn capacity(&self) -> StoreCapacityBudget;
+
+    fn with_snapshot(&self, f: &mut dyn FnMut(&dyn StorageSnapshot) -> Result<()>) -> Result<()>;
+
+    fn commit(&self, batch: WriteBatch) -> Result<WriteCommitReport>;
+
+    fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()>;
+
+    fn verify_sqlite(
+        &self,
+        _domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteVerificationReport> {
+        Err(Error::config_code(
+            "storage_maintenance",
+            "sqlite_maintenance_unsupported_on_backend",
+        ))
+    }
+
+    fn repair_sqlite(
+        &self,
+        _domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteRepairOutcome> {
+        Err(Error::config_code(
+            "storage_maintenance",
+            "sqlite_maintenance_unsupported_on_backend",
+        ))
+    }
+
+    fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
+        Err(Error::config_code(
+            "storage_maintenance",
+            "sqlite_maintenance_unsupported_on_backend",
+        ))
+    }
+}
+
+/// Canonical SHA-256 of blob bytes used for `Precondition::BlobExactSha256` and `bm_blobs.sha256`.
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Single-source structural, privilege, key-budget, and deduplication validation shared by all backends.
+pub(crate) fn validate_write_batch(
+    batch: &WriteBatch,
+    capacity: StoreCapacityBudget,
+) -> Result<()> {
+    if batch.transaction_id.trim().is_empty() {
+        return Err(Error::invalid_input(
+            STORAGE_TX_STAGE,
+            "transaction_id must not be empty",
+        ));
+    }
+
+    for pre in &batch.preconditions {
+        match pre {
+            Precondition::JsonAbsent { namespace, key }
+            | Precondition::JsonExact { namespace, key, .. } => {
+                require_registered_json_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "precondition_json")?;
+            }
+            Precondition::JsonPrefixCount {
+                namespace, prefix, ..
+            } => {
+                require_registered_json_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, prefix, "precondition_prefix")?;
+            }
+            Precondition::BlobAbsent { namespace, key }
+            | Precondition::BlobExactSha256 { namespace, key, .. } => {
+                require_registered_blob_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "precondition_blob")?;
+            }
+        }
+    }
+
+    let mut json_keys = BTreeSet::new();
+    let mut blob_keys = BTreeSet::new();
+    let mut event_ids = BTreeSet::new();
+
+    for mutation in &batch.mutations {
+        match mutation {
+            Mutation::PutJson { namespace, key, .. }
+            | Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key } => {
+                require_registered_json_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "mutation_json")?;
+                enforce_namespace_privilege(namespace, batch.privilege)?;
+                if !json_keys.insert((namespace.as_str(), key.as_str())) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate json mutation address ({namespace}, {key})"),
+                    ));
+                }
+            }
+            Mutation::PutBlob {
+                namespace,
+                key,
+                bytes,
+            } => {
+                require_registered_blob_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "mutation_blob")?;
+                if bytes.len() > capacity.blob_max_bytes {
+                    return Err(budget_error(format!(
+                        "blob bytes {} exceed max {}",
+                        bytes.len(),
+                        capacity.blob_max_bytes
+                    )));
+                }
+                if !blob_keys.insert((namespace.as_str(), key.as_str())) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate blob mutation address ({namespace}, {key})"),
+                    ));
+                }
+            }
+            Mutation::DeleteBlob { namespace, key }
+            | Mutation::DeleteBlobIfPresent { namespace, key } => {
+                require_registered_blob_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "mutation_blob")?;
+                if !blob_keys.insert((namespace.as_str(), key.as_str())) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate blob mutation address ({namespace}, {key})"),
+                    ));
+                }
+            }
+            Mutation::AppendEvent(event) => {
+                event.validate_current_schema(STORAGE_TX_STAGE)?;
+                enforce_event_key_budget(capacity, event, "mutation_event")?;
+                if !event_ids.insert(event.event_id.as_str()) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate event_id {} in batch", event.event_id),
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(idem) = &batch.idempotency {
+        if idem.receipt_storage_key.trim().is_empty() || idem.intent_digest.trim().is_empty() {
+            return Err(Error::invalid_input(
+                STORAGE_TX_STAGE,
+                "idempotency receipt_storage_key and intent_digest must not be empty",
+            ));
+        }
+        if idem.receipt.intent_digest != idem.intent_digest {
+            return Err(Error::invalid_input(
+                STORAGE_TX_STAGE,
+                "idempotency receipt intent_digest must match spec intent_digest",
+            ));
+        }
+        enforce_logical_key_budget(
+            capacity,
+            MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            &idem.receipt_storage_key,
+            "idempotency_receipt",
+        )?;
+        if json_keys.contains(&(
+            MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            idem.receipt_storage_key.as_str(),
+        )) {
+            return Err(Error::invalid_input(
+                STORAGE_TX_STAGE,
+                "idempotency receipt key must not also appear in raw mutations",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn require_registered_json_namespace(namespace: &str) -> Result<()> {
+    if lookup_json_namespace(namespace).is_none() {
+        return Err(Error::config(
+            STORAGE_TX_STAGE,
+            format!("unregistered json namespace {namespace}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_registered_blob_namespace(namespace: &str) -> Result<()> {
+    if lookup_blob_namespace(namespace).is_none() {
+        return Err(Error::config(
+            STORAGE_TX_STAGE,
+            format!("unregistered blob namespace {namespace}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn enforce_namespace_privilege(
+    namespace: &str,
+    privilege: WritePrivilege,
+) -> Result<()> {
+    if is_soul_protected_namespace(namespace) && !privilege.allows_soul_protected() {
+        return Err(Error::capability_unavailable(
+            STORAGE_TX_STAGE,
+            "soul_governance_write",
+            bm_core::CapabilityUnavailableReason::PermissionDenied,
+        ));
+    }
+    if is_relationship_protected_namespace(namespace) && !privilege.allows_relationship_protected()
+    {
+        return Err(Error::capability_unavailable(
+            STORAGE_TX_STAGE,
+            "relationship_governance_write",
+            bm_core::CapabilityUnavailableReason::PermissionDenied,
+        ));
+    }
+    if is_subject_authority_namespace(namespace) && !privilege.allows_subject_authority() {
+        return Err(Error::capability_unavailable(
+            STORAGE_TX_STAGE,
+            "subject_authority_write",
+            bm_core::CapabilityUnavailableReason::PermissionDenied,
+        ));
+    }
+    Ok(())
+}
+
+/// Evaluate idempotency state against an existing stored receipt JSON value.
+/// Returns `Ok(Some(receipt))` on exact replay, `Ok(None)` if absent, or `Err` on digest conflict.
+pub(crate) fn evaluate_existing_idempotency(
+    existing_json: Option<&Value>,
+    spec: &IdempotencySpec,
+) -> Result<Option<MemoryMutationReceipt>> {
+    let Some(val) = existing_json else {
+        return Ok(None);
+    };
+    let existing: MemoryMutationReceipt = serde_json::from_value(val.clone()).map_err(|err| {
+        Error::config(
+            STORAGE_TX_STAGE,
+            format!("corrupt stored idempotency receipt: {err}"),
+        )
+    })?;
+    if existing.intent_digest != spec.intent_digest {
+        return Err(Error::conflict_code(
+            STORAGE_TX_STAGE,
+            "idempotency_intent_digest_conflict",
+        ));
+    }
+    Ok(Some(existing))
+}
+
+/// Enforce optional receipt ceiling before inserting a new receipt row (fail-closed, never evicts).
+pub(crate) fn enforce_receipt_quota(
+    existing_receipt_count: usize,
+    spec: &IdempotencySpec,
+) -> Result<()> {
+    if let Some(quota) = &spec.quota {
+        if quota.automatic_eviction {
+            return Err(Error::config_code(
+                STORAGE_TX_STAGE,
+                "receipt_automatic_eviction_forbidden",
+            ));
+        }
+        if quota.durable_json_entries_per_operation == 0 {
+            return Err(Error::config_code(
+                STORAGE_TX_STAGE,
+                "receipt_quota_zero_entries",
+            ));
+        }
+        match quota.capacity_exhaustion {
+            MutationOperationReceiptCapacityExhaustion::FailClosed => {}
+        }
+    }
+    if let Some(max_receipts) = spec.max_receipts {
+        let next_count = existing_receipt_count.saturating_add(1);
+        if next_count > max_receipts {
+            return Err(budget_error(format!(
+                "mutation receipt count {} exceeds quota {}",
+                next_count, max_receipts
+            )));
+        }
+    }
+    Ok(())
+}
