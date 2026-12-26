@@ -127,7 +127,7 @@ desktop_tree="$(cargo tree --locked -e normal,build,features -p bm-desktop --no-
 sidecar_tree="$(cargo tree --locked -e normal,build,features -p bm-llm-gateway --no-default-features --features "$sidecar_features")"
 for tree_name in desktop sidecar; do
   [[ "$tree_name" == desktop ]] && tree="$desktop_tree" || tree="$sidecar_tree"
-  if grep -Eq 'nonproduction-replay-harness|bm-replay|bm-eval-certification' <<<"$tree"; then
+  if grep -Eq 'nonproduction-replay-harness|bm-replay' <<<"$tree"; then
     echo "$tree" >&2
     fail "$tree_name production feature tree contains replay harness code"
   fi

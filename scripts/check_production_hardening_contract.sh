@@ -34,13 +34,13 @@ fi
 
 desktop_tree="$(cargo tree --locked -p bm-desktop -e normal,build,features \
   --no-default-features --features profile-desktop-macos-standalone-memory)"
-if rg -q 'nonproduction-replay-harness|bm-replay|bm-eval-certification' <<<"$desktop_tree"; then
+if rg -q 'nonproduction-replay-harness|bm-replay' <<<"$desktop_tree"; then
   fail "production dependency graph contains replay tooling: bm-desktop"
 fi
 
 for package in bm-cli bm-llm-gateway bm-http bm-wss bm-mcp bm-a2a; do
   if cargo tree --locked -p "$package" -e normal,build,features \
-    | rg -q 'nonproduction-replay-harness|bm-replay|bm-eval-certification'; then
+    | rg -q 'nonproduction-replay-harness|bm-replay'; then
     fail "production dependency graph contains replay tooling: $package"
   fi
 done

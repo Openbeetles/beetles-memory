@@ -235,15 +235,11 @@ run_replay_gate() (
     cargo)
       command cargo +"$rust_toolchain" check --locked -p bm-replay \
         --target "$target" --all-targets --no-default-features
-      command cargo +"$rust_toolchain" check --locked -p bm-eval-certification \
-        --target "$target" --all-targets --no-default-features
       ;;
     cargo_xwin)
       export XWIN_CROSS_COMPILER=clang-cl
       export XWIN_ARCH=x86_64
       command cargo +"$rust_toolchain" xwin check --locked -p bm-replay \
-        --target "$target" --all-targets --no-default-features
-      command cargo +"$rust_toolchain" xwin check --locked -p bm-eval-certification \
         --target "$target" --all-targets --no-default-features
       ;;
     *)
@@ -321,7 +317,7 @@ while IFS=$'\t' read -r profile target package features rust_toolchain target_st
 
   if [[ "$replay_all_targets" == "true" ]] \
     && ! run_replay_gate "$target" "$rust_toolchain" "$executor_kind" "$c_toolchain_kind" "$c_compiler" "$c_archiver" "$c_linker"; then
-    echo "P7 replay target compile gate failed: profile=$profile target=$target" >&2
+    echo "replay target compile gate failed: profile=$profile target=$target" >&2
     status=1
   fi
 done <<< "$gate_rows"

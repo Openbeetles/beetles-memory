@@ -15,8 +15,7 @@
         "tungstenite",
         "url",
         "idna",
-        "reqwest",
-        "bm-eval-certification"
+        "reqwest"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -40,8 +39,7 @@
         "tungstenite",
         "url",
         "idna",
-        "reqwest",
-        "bm-eval-certification"
+        "reqwest"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -60,8 +58,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -86,8 +83,7 @@
         "hyper",
         "axum",
         "warp",
-        "tungstenite",
-        "bm-eval-certification"
+        "tungstenite"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -105,8 +101,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -124,8 +119,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -143,8 +137,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -162,8 +155,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -181,8 +173,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -200,8 +191,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -219,8 +209,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -238,8 +227,7 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -273,8 +261,7 @@
         "bm-ollama-transparent",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -303,8 +290,7 @@
         "bm-ollama-transparent",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -330,8 +316,7 @@
         "reqwest",
         "bm-llm-gateway",
         "bm-ollama-transparent",
-        "bm-replay",
-        "bm-eval-certification"
+        "bm-replay"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -355,8 +340,7 @@
         "reqwest",
         "bm-llm-gateway",
         "bm-ollama-transparent",
-        "bm-replay",
-        "bm-eval-certification"
+        "bm-replay"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -380,8 +364,7 @@
         "reqwest",
         "bm-llm-gateway",
         "bm-ollama-transparent",
-        "bm-replay",
-        "bm-eval-certification"
+        "bm-replay"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -405,8 +388,7 @@
         "reqwest",
         "bm-llm-gateway",
         "bm-ollama-transparent",
-        "bm-replay",
-        "bm-eval-certification"
+        "bm-replay"
       ],
       "required_tree_needles": [
         "bm-entry",
@@ -435,8 +417,7 @@
         "bm-ollama-transparent",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-cli",
@@ -465,8 +446,7 @@
         "bm-ollama-transparent",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-cli",
@@ -496,8 +476,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-http",
@@ -527,8 +506,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-http",
@@ -548,8 +526,7 @@
         "tungstenite",
         "bm-replay",
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-http",
@@ -579,8 +556,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-wss",
@@ -610,8 +586,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-wss",
@@ -641,8 +616,7 @@
         "bm-llm-gateway",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-wss",
@@ -665,8 +639,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-wss",
@@ -695,8 +668,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-mcp",
@@ -726,8 +698,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-mcp",
@@ -750,8 +721,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-mcp",
@@ -780,8 +750,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-a2a",
@@ -811,8 +780,7 @@
         "icu_",
         "bm-replay",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-a2a",
@@ -835,8 +803,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-a2a",
@@ -857,8 +824,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",
@@ -881,8 +847,7 @@
         "esp-idf-svc",
         "embedded-svc",
         "iana-time-zone",
-        "jiff",
-        "bm-eval-certification"
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",
@@ -904,8 +869,7 @@
         "tungstenite",
         "bm-replay",
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",
@@ -926,8 +890,7 @@
         "tower",
         "tungstenite",
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",
@@ -948,8 +911,7 @@
         "tower",
         "tungstenite",
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",
@@ -970,8 +932,7 @@
         "tower",
         "tungstenite",
         "esp-idf-svc",
-        "embedded-svc",
-        "bm-eval-certification"
+        "embedded-svc"
       ],
       "required_tree_needles": [
         "bm-llm-gateway",

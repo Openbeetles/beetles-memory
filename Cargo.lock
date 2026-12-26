@@ -240,19 +240,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bm-eval-certification"
-version = "0.16.0"
-dependencies = [
- "bm-core",
- "bm-sdk",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "bm-evolve"
 version = "0.16.0"
 dependencies = [

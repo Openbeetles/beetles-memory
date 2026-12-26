@@ -4,7 +4,6 @@ members = [
     "crates/store-contract-tests",
     "crates/sdk",
     "crates/replay",
-    "crates/eval-certification",
     "crates/evolve",
     "crates/adapter",
     "crates/entry",

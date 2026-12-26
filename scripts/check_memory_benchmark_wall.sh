@@ -41,7 +41,6 @@ cargo test --locked -p bm-core --test next_gen_contract
 cargo test --locked -p bm-replay --test benchmark_gate
 cargo test --locked -p bm-replay --test memory_benchmark_wall
 cargo test --locked -p bm-replay --all-features
-cargo test --locked -p bm-eval-certification --test p7_external_noisy_wall
 
 test -f fixtures/memory-benchmark-wall/README.md
 test -f fixtures/memory-benchmark-wall/recall-multisession/compact-baseline.json
@@ -73,7 +72,6 @@ test -f fixtures/memory-benchmark-wall/agent-tool-experience/governed-experience
 test -f fixtures/memory-benchmark-wall/agent-tool-experience/schema-drift-stales-experience-full.json
 test -f fixtures/memory-benchmark-wall/agent-tool-experience/private-observation-not-public-full.json
 test -f fixtures/memory-benchmark-wall/agent-tool-experience/gateway-host-tools-no-cold-route-full.json
-test -f scripts/check_w4_external_noisy_wall_operator.sh
 
 needles=(
   "MemoryBenchmarkReport"
@@ -81,9 +79,6 @@ needles=(
   "SubjectProjectionBenchmarkJudgeReport"
   "AgentToolExperienceBenchmarkJudgeReport"
   "W4EvalRecallBenchmarkJudgeReport"
-  "W4ExternalNoisyWallReport"
-  "W4ExternalNoisyStageHitCounts"
-  "W4ExternalNoisyIndexDiagnostics"
   "MemoryBenchmarkSemanticFailure"
   "check_memory_benchmark_wall"
   "recall_multisession"
@@ -113,47 +108,8 @@ needles=(
   "w4_eval_recall"
   "W4EvalRecallSemantics"
   "source_expanded_selected_split_covered"
-  "evaluate_w4_external_noisy_wall"
-  "w4_external_noisy_summary_with_provenance"
-  "w4_external_noisy_wall_improvement_not_proven"
-  "w4_external_noisy_wall_stage_diagnostics_missing"
-  "w4_external_noisy_wall_index_diagnostics_missing"
-  "w4_external_noisy_wall_stage_attribution_not_proven"
-  "w4_external_noisy_wall_index_effect_not_proven"
-  "stage_diagnostics_attached"
-  "index_diagnostics_attached"
-  "stage_attributed_improvement_proven"
-  "index_effect_proven"
-  "stage_hit_counts"
-  "index_diagnostics"
-  "selected_hit_final_rendered_miss"
-  "final_projection_integrity"
-  "delivery_drop_reason_counts"
-  "p7_match_gold_groups"
-  "p7_augment_gold_match"
 )
 
 for needle in "${needles[@]}"; do
-  rg -q "$needle" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/replay crates/eval-certification scripts fixtures/memory-benchmark-wall
+  rg -q "$needle" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/replay scripts fixtures/memory-benchmark-wall
 done
-
-operator_needles=(
-  "BM_W4_EXTERNAL_BENCH_ROOT"
-  "BM_P7_RUN_ID"
-  "bm-w4-external-noisy-wall"
-  "bm-p7-retained-launch"
-  "--publish-verifier-release"
-  "--preflight-report"
-  "preflight-report.json"
-  "--summary"
-  "locomo.merged.summary.json"
-  "longmemeval_oracle.merged.summary.json"
-  "longmemeval_s_cleaned.merged.summary.json"
-  "longmemeval_m_cleaned.merged.summary.json"
-)
-
-for needle in "${operator_needles[@]}"; do
-  rg -q -- "$needle" scripts/check_w4_external_noisy_wall_operator.sh
-done
-
-! rg -q "jsonl|data/|invalid-pre-runner-fix|runner/target|runner-source-sha256|shasum -a 256|p7_provenance_valid|rg -" scripts/check_w4_external_noisy_wall_operator.sh

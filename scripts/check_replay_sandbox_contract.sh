@@ -46,8 +46,6 @@ cargo test --locked -p bm-evolve --all-features
 
 assert_tree_excludes bm-replay "" "rusqlite"
 assert_tree_includes bm-replay "sqlite-store" "rusqlite"
-assert_tree_excludes bm-replay "" "bm-eval-certification"
-assert_tree_excludes bm-replay "sqlite-store" "bm-eval-certification"
 assert_tree_excludes bm-replay "" "windows-sys"
 
 test ! -e crates/replay/build.rs
