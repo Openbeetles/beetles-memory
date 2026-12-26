@@ -29,8 +29,6 @@ const RELATIONSHIP_CONSTITUTION_EMBEDDED_DEVIATION_MAX_CHARS: usize = 80;
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_DRIFT_FLAG_MAX_ENTRIES: usize = 4;
 const RELATIONSHIP_CONSTITUTION_EMBEDDED_DRIFT_FLAG_MAX_CHARS: usize = 48;
 
-pub const REL_PATH_RELATIONSHIP_CONSTITUTIONS: &str = "memory/relationship_constitutions.json";
-
 /// Current board-to-relation constitutional contract.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelationshipConstitution {
@@ -1583,8 +1581,8 @@ mod tests {
     fn sample_portfolio() -> RelationshipPortfolio {
         RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -1598,8 +1596,8 @@ mod tests {
     fn sample_topology(reply_scope: &str, disclosure_action: &str) -> RelationshipTopology {
         RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 response_mode: "relational_explanation".to_string(),
                 reply_scope: reply_scope.to_string(),
@@ -1665,8 +1663,8 @@ mod tests {
         let constitution = derive_relationship_constitution(
             None,
             RelationshipConstitutionSyncInput {
-                scope_id: "rel:qq:c1",
-                channel: "qq",
+                scope_id: "rel:chat_channel:c1",
+                channel: "chat_channel",
                 chat_id: "c1",
                 now_secs: 120,
                 self_authored_core: Some(&sample_core()),
@@ -1744,8 +1742,8 @@ mod tests {
     fn render_relationship_constitution_block_mentions_contract() {
         let block = render_relationship_constitution_block(
             &RelationshipConstitution {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 board_revision: 3,
                 governance_state: RelationshipGovernanceState::Maintain,
@@ -1767,8 +1765,8 @@ mod tests {
     #[test]
     fn audit_relationship_constitution_marks_scope_and_disclosure_drift() {
         let constitution = RelationshipConstitution {
-            scope_id: "rel:qq:c1".to_string(),
-            channel: "qq".to_string(),
+            scope_id: "rel:chat_channel:c1".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "c1".to_string(),
             board_revision: 3,
             task_scope_ceiling: RelationshipTaskScopeCeiling::Brief,
@@ -1811,8 +1809,8 @@ mod tests {
 
     fn thick_relationship_constitution() -> RelationshipConstitution {
         RelationshipConstitution {
-            scope_id: "rel:qq:c1".to_string(),
-            channel: "qq".to_string(),
+            scope_id: "rel:chat_channel:c1".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "c1".to_string(),
             board_revision: 7,
             governance_state: RelationshipGovernanceState::Maintain,
@@ -1884,8 +1882,8 @@ mod tests {
             MemoryProfile::Embedded,
         );
 
-        assert_eq!(compacted.scope_id, "rel:qq:c1");
-        assert_eq!(compacted.channel, "qq");
+        assert_eq!(compacted.scope_id, "rel:chat_channel:c1");
+        assert_eq!(compacted.channel, "chat_channel");
         assert_eq!(compacted.chat_id, "c1");
         assert_eq!(compacted.board_revision, 7);
         assert_eq!(

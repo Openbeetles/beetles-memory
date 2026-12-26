@@ -42,13 +42,6 @@ impl std::fmt::Display for CapabilityUnavailableReason {
 /// Project-wide error. Use `?` and `.map_err()` with meaningful stage; no unwrap/expect in production paths.
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("NVS (stage: {stage})")]
-    Nvs {
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-        stage: &'static str,
-    },
-
     #[error("storage (stage: {stage})")]
     Storage {
         #[source]
@@ -102,9 +95,6 @@ pub enum Error {
         stage: &'static str,
     },
 
-    #[error("ESP-IDF: code={code} (stage: {stage})")]
-    Esp { code: i32, stage: &'static str },
-
     #[error("HTTP: status={status_code} (stage: {stage})")]
     Http {
         status_code: u16,
@@ -122,37 +112,12 @@ pub enum Error {
 impl Error {
     fn nested_memory_error(&self) -> Option<&Error> {
         match self {
-            Error::Nvs {
-                source: Some(source),
-                ..
-            }
-            | Error::Storage {
+            Error::Storage {
                 source: Some(source),
                 ..
             }
             | Error::Other { source, .. } => source.downcast_ref::<Error>(),
             _ => None,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub fn nvs_stage(stage: &'static str) -> Self {
-        Error::Nvs {
-            source: None,
-            stage,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub fn nvs(
-        stage: &'static str,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Error::Nvs {
-            source: Some(Box::new(source)),
-            stage,
         }
     }
 
@@ -266,12 +231,6 @@ impl Error {
 
     #[cold]
     #[inline(never)]
-    pub fn esp(stage: &'static str, code: i32) -> Self {
-        Error::Esp { code, stage }
-    }
-
-    #[cold]
-    #[inline(never)]
     pub fn http(stage: &'static str, status_code: u16) -> Self {
         Error::Http { status_code, stage }
     }
@@ -279,7 +238,6 @@ impl Error {
     /// 返回错误的 stage 字符串，便于日志与监控。
     pub fn stage(&self) -> &'static str {
         match self {
-            Error::Nvs { stage, .. } => stage,
             Error::Storage { stage, .. } => stage,
             Error::Config { stage, .. } => stage,
             Error::MalformedModelOutput { stage, .. } => stage,
@@ -288,7 +246,6 @@ impl Error {
             Error::Conflict { stage, .. } => stage,
             Error::CapabilityUnavailable { stage, .. } => stage,
             Error::Io { stage, .. } => stage,
-            Error::Esp { stage, .. } => stage,
             Error::Http { stage, .. } => stage,
             Error::Other { stage, .. } => stage,
         }
@@ -362,7 +319,6 @@ impl Error {
     /// 覆盖 stage 并返回同一变体，便于保留 Config/Http 等判别用于监控与排查。
     pub fn with_stage(self, stage: &'static str) -> Self {
         match self {
-            Error::Nvs { source, .. } => Error::Nvs { source, stage },
             Error::Storage { source, .. } => Error::Storage { source, stage },
             Error::Config { message, .. } => Error::Config { message, stage },
             Error::MalformedModelOutput { reason_code, .. } => {
@@ -379,7 +335,6 @@ impl Error {
                 reason,
             },
             Error::Io { source, .. } => Error::Io { source, stage },
-            Error::Esp { code, .. } => Error::Esp { code, stage },
             Error::Http { status_code, .. } => Error::Http { status_code, stage },
             Error::Other { source, .. } => Error::Other { source, stage },
         }

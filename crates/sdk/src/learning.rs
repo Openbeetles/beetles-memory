@@ -1371,13 +1371,11 @@ fn classify_execution_error(error: &Error) -> ClassifiedGovernanceFailure {
             stage: S::RequestSend,
             code: R::RequestSendFailed,
         },
-        Error::Other { .. } | Error::Nvs { .. } | Error::Storage { .. } | Error::Esp { .. } => {
-            ClassifiedGovernanceFailure {
-                class: C::ServiceUnavailable,
-                stage: S::Unknown,
-                code: R::ServiceFailure,
-            }
-        }
+        Error::Other { .. } | Error::Storage { .. } => ClassifiedGovernanceFailure {
+            class: C::ServiceUnavailable,
+            stage: S::Unknown,
+            code: R::ServiceFailure,
+        },
         Error::MalformedModelOutput { stage, reason_code } => ClassifiedGovernanceFailure {
             class: C::MalformedModelOutput,
             stage: match *stage {

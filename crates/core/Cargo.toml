@@ -15,7 +15,6 @@ path = "src/lib.rs"
 [features]
 default = []
 nonproduction-replay-harness = []
-thread_panic_catch = []
 target-esp = []
 target-linux-device = []
 target-desktop-macos = []

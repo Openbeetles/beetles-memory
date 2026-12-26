@@ -731,10 +731,6 @@ pub fn plan_governed_evidence_document_delete(
     GovernedEvidenceDocumentDeletePlan::Deleted
 }
 
-pub trait GovernedEvidenceDocumentReadStore: Send + Sync {
-    fn get(&self, physical_key: &str) -> Result<Option<GovernedEvidenceDocument>>;
-}
-
 fn validate_content(
     draft: &GovernedEvidenceDocumentDraft,
 ) -> std::result::Result<(), GovernedEvidenceDocumentRejection> {

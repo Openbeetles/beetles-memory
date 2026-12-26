@@ -19,7 +19,6 @@ use super::{
     TurnLedgerStore, TurnObservationLedger,
 };
 
-pub const REL_PATH_EXECUTION_STATES: &str = "memory/execution_states.json";
 pub const EXECUTION_STATE_SYSTEM_PROMPT: &str = "You maintain a compact live execution state for a personal AI assistant. Return JSON only: either null or one object with fields status, goal, progress, blocker, next_action, last_output, active_constraints, open_questions, latest_observations, next_best_actions. status must be active, blocked, or done. Capture only the current task/project execution context that should guide the next turn: the current goal, latest concrete progress, blocker, next action, latest meaningful output, and the compact working set that will improve the next decision. Replace old state when the focus changes instead of keeping parallel tasks. Prefer concrete task names, changed progress, real constraints, unanswered questions, grounded observations, and actionable next steps. Use short arrays for working-set fields when useful; omit noise instead of filling placeholders. Do not return vague placeholders such as continue, keep going, processing, current task, or done unless paired with concrete task detail. Do not store greetings, chit-chat, durable user profile facts, stable preferences, or general long-term memory. Return null when there is no active execution context worth carrying to the next turn. Keep fields short and concrete.";
 const EXECUTION_STATE_REFRESH_RULES: &str = concat!(
     "## Extraction Rules\n",

@@ -10,7 +10,6 @@ use crate::memory::{
     SubjectShellCompileInput, TemperamentContinuity,
 };
 use crate::skills::is_runtime_skill_name;
-use crate::tools::ToolRegistry;
 use crate::Platform;
 use serde::Serialize;
 
@@ -207,22 +206,6 @@ type MemoryOperatorPolicyViewBundle = (
     Option<crate::memory::RecentPersonaEvidence>,
     Option<crate::memory::TurnSoulFeedbackLedger>,
 );
-
-pub fn build_memory_operator_surface(
-    platform: &dyn Platform,
-    requested_subject_id: &str,
-    long_term_store: &dyn LongTermMemoryReadStore,
-    tool_registry: Option<&ToolRegistry>,
-    trace_input: Option<&MemoryOperatorTraceInput>,
-) -> crate::error::Result<MemoryOperatorSurfaceSummary> {
-    build_memory_operator_surface_with_capabilities(
-        platform,
-        requested_subject_id,
-        long_term_store,
-        tool_registry.is_some_and(|registry| registry.get("continuity_snapshot").is_some()),
-        trace_input,
-    )
-}
 
 pub fn build_memory_operator_surface_with_capabilities(
     platform: &dyn Platform,

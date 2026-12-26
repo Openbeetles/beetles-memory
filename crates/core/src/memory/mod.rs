@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 mod local_time;
+#[cfg(test)]
 use crate::bus::PcMsg;
 use crate::error::Result;
 pub use local_time::UserLocalTimeContext;
@@ -31,10 +32,7 @@ mod governed_evidence_document;
 mod governed_memory_owner;
 mod governed_memory_validity;
 mod governed_post_image;
-#[cfg(all(
-    any(test, feature = "nonproduction-replay-harness"),
-    not(any(target_arch = "xtensa", target_arch = "riscv32"))
-))]
+#[cfg(test)]
 mod harness;
 mod hygiene;
 mod identity;
@@ -166,7 +164,7 @@ pub use continuity_capsule::{
     ContinuityCapsuleDraft, ContinuityCapsuleKind, ContinuityCapsuleOperatorSummary,
     ContinuityCapsuleRecallInspectionInput, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
     ContinuityCapsuleStatus, ContinuityCapsuleStore, ContinuityCapsuleWriteOutcome,
-    MAX_CONTINUITY_CAPSULES, MAX_CONTINUITY_CAPSULES_PER_SCOPE, REL_PATH_CONTINUITY_CAPSULES,
+    MAX_CONTINUITY_CAPSULES, MAX_CONTINUITY_CAPSULES_PER_SCOPE,
 };
 #[cfg(test)]
 pub(crate) use continuity_snapshot::import_continuity_snapshot;
@@ -194,7 +192,7 @@ pub use core_revision_ledger::{
 pub use execution_state::{
     render_execution_state_block, run_execution_state_refresh, ExecutionState,
     ExecutionStateRefreshContext, ExecutionStateRefreshInput, ExecutionStateRefreshOutcome,
-    ExecutionStateStore, ExecutionStatus, EXECUTION_STATE_SYSTEM_PROMPT, REL_PATH_EXECUTION_STATES,
+    ExecutionStateStore, ExecutionStatus, EXECUTION_STATE_SYSTEM_PROMPT,
 };
 pub(crate) use execution_state::{
     run_execution_state_refresh_with_state, seed_execution_state_from_turn,
@@ -225,12 +223,11 @@ pub use governed_evidence_document::{
     validate_governed_evidence_document, validate_governed_evidence_document_draft,
     validate_governed_evidence_source_ref, EvidenceDocumentScope, GovernedEvidenceDocument,
     GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDeletePlan,
-    GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentPlan, GovernedEvidenceDocumentReadStore,
-    GovernedEvidenceDocumentRejection, GovernedEvidenceDocumentSourceKind,
-    GovernedEvidenceSourceRef, GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION,
-    GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION, MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES,
-    MAX_GOVERNED_EVIDENCE_DOCUMENT_BYTES, MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS,
-    MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNK_BYTES,
+    GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentPlan, GovernedEvidenceDocumentRejection,
+    GovernedEvidenceDocumentSourceKind, GovernedEvidenceSourceRef,
+    GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION, GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION,
+    MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES, MAX_GOVERNED_EVIDENCE_DOCUMENT_BYTES,
+    MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS, MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNK_BYTES,
 };
 pub use governed_memory_owner::{
     governed_long_term_owner_evidence_bindings, governed_memory_recall_candidate_id,
@@ -303,7 +300,7 @@ pub use long_term::{
     MemorySemanticJudgmentSource, MemorySubjectVisibilityDecision, MemorySubjectVisibilityPolicy,
     PrivateFactScope, MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS, MAX_LONG_TERM_MEMORY_BLOCK_LEN,
     MAX_LONG_TERM_MEMORY_CONTENT_LEN, MAX_LONG_TERM_MEMORY_ITEMS, MAX_LONG_TERM_MEMORY_KEYWORDS,
-    MAX_LONG_TERM_MEMORY_KEYWORD_LEN, REL_PATH_LONG_TERM_MEMORIES,
+    MAX_LONG_TERM_MEMORY_KEYWORD_LEN,
 };
 pub(crate) use long_term::{
     canonicalize_long_term_memory_entry, compare_long_term_memory_query_results,
@@ -360,7 +357,6 @@ pub use long_term_extraction::{
     LongTermMemoryExtractionTurnInput, LongTermMemoryRefreshContext, LongTermMemoryRefreshOutcome,
     ParsedLongTermMemoryExtraction, LONG_TERM_MEMORY_EXTRACTION_BATCH,
     LONG_TERM_MEMORY_EXTRACTION_RECENT_N, LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT,
-    REL_PATH_LONG_TERM_EXTRACTION_STATES,
 };
 pub use long_term_version::{
     bind_long_term_version_creation, build_long_term_current_recall_authority,
@@ -434,7 +430,6 @@ pub use mental_privacy::{
     MentalPrivacyState, MentalPrivacyStore, MentalPrivacyVisibility, RelationalBoundaryState,
     MENTAL_PRIVACY_SYSTEM_CONSTRAINT, MENTAL_PRIVACY_TARGET_INNER_LIFE,
     MENTAL_PRIVACY_TARGET_SELF_CONTINUITY, MENTAL_PRIVACY_TARGET_SELF_MODEL,
-    REL_PATH_MENTAL_PRIVACY_STATES,
 };
 pub use mutation_operation::{
     MemoryMutationAuditRecord, MemoryMutationBusinessResult, MemoryMutationEffect,
@@ -674,20 +669,19 @@ pub use relationship_constitution::{
     RelationshipConstitutionOverride, RelationshipConstitutionOverrideDomain,
     RelationshipConstitutionStore, RelationshipConstitutionSyncInput,
     RelationshipDisclosureAllowance, RelationshipOuterVoiceShift, RelationshipTaskScopeCeiling,
-    REL_PATH_RELATIONSHIP_CONSTITUTIONS,
 };
 pub use relationship_portfolio::{
     render_relationship_portfolio_block, select_relationship_portfolio_targets,
     sync_relationship_portfolio, touch_relationship_portfolio_selection,
     RelationshipGovernanceState, RelationshipInheritanceMode, RelationshipPortfolio,
     RelationshipPortfolioEntry, RelationshipPortfolioSelectorInput, RelationshipPortfolioStore,
-    RelationshipPortfolioSyncOutcome, REL_PATH_RELATIONSHIP_PORTFOLIOS,
+    RelationshipPortfolioSyncOutcome,
 };
 pub use relationship_topology::{
     render_relationship_topology_block, select_relationship_topology_targets,
     upsert_relationship_topology_entry, RelationshipSelectionTarget, RelationshipSelectorInput,
     RelationshipTopology, RelationshipTopologyEntry, RelationshipTopologyRefreshOutcome,
-    RelationshipTopologyStore, RelationshipTopologyUpsertInput, REL_PATH_RELATIONSHIP_TOPOLOGIES,
+    RelationshipTopologyStore, RelationshipTopologyUpsertInput,
 };
 pub use self_authored_core::{
     compute_self_authored_core_expected_prior_v1, plan_self_authored_core_refresh_with_state,
@@ -711,13 +705,12 @@ pub use self_model::{
     SELF_MODEL_TOTAL_CHAR_LIMIT,
 };
 pub use self_runtime::{
-    enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
-    enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, plan_self_runtime,
-    plan_self_runtime_with_pulse_state, plan_self_runtime_with_review_state, self_runtime_tick,
-    AutonomyReviewChoice, AutonomyReviewContext, SelfRuntimeContext, SelfRuntimeDecision,
-    SelfRuntimeExecutionPlanV1, SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload,
-    SelfRuntimeOutcome, SelfRuntimePlannedEffectV1, SelfRuntimeTrigger,
-    SubjectSoulRelationshipRuntimeReadStore, SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
+    idle_resource_pressure_blocks_run, plan_self_runtime, plan_self_runtime_with_pulse_state,
+    plan_self_runtime_with_review_state, AutonomyReviewChoice, AutonomyReviewContext,
+    SelfRuntimeContext, SelfRuntimeDecision, SelfRuntimeExecutionPlanV1,
+    SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimeOutcome,
+    SelfRuntimePlannedEffectV1, SelfRuntimeTrigger, SubjectSoulRelationshipRuntimeReadStore,
+    SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
 };
 pub use self_scope::{
     default_agent_subject_id, default_memory_space_id, primary_human_subject_id,
@@ -950,8 +943,7 @@ pub use turn_commit::{
     TranscriptAssistantMessage, TranscriptInputMessage,
 };
 pub use turn_continuity_evidence::{
-    TurnContinuityEvidence, TurnContinuityEvidenceStore, REL_PATH_TURN_CONTINUITY_EVIDENCE,
-    TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS,
+    TurnContinuityEvidence, TurnContinuityEvidenceStore, TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS,
 };
 pub use turn_ledger::{
     build_turn_ledger_start, build_turn_persona_disclosure_ledger,
@@ -968,8 +960,7 @@ pub use turn_ledger::{
     TurnPersonaLedger, TurnPersonaPressureLevel, TurnPersonaPriorityLedger,
     TurnPersonaReviewLedger, TurnReasoningIntentLedger, TurnSoulFeedbackLedger,
     TurnSoulInitiativeLedger, TurnSoulReplyLedger, TurnSoulStrategyLedger, TurnSubjectStateLedger,
-    TurnToolPathLedger, VolatileTurnLedgerStore, REL_PATH_TURN_LEDGERS,
-    REL_PATH_TURN_LEDGER_HISTORY,
+    TurnToolPathLedger, VolatileTurnLedgerStore,
 };
 pub use turn_persona_learning::{
     GovernedTurnPersonaEvidenceV1, PersonaObservationRefV1, SoulTurnSourceAdmissionV1,
@@ -1006,49 +997,6 @@ pub(crate) use write_coordination::whole_record_lease_advanced;
 pub const MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// 单会话最大条数（ring 上界）。超过时实现应淘汰最旧再追加。
 pub const MAX_SESSION_ENTRIES: usize = 128;
-
-/// 相对路径（实现需拼接 storage_BASE）：MEMORY 文件。
-pub const REL_PATH_MEMORY: &str = "memory/MEMORY.md";
-/// 相对路径：每日笔记目录。
-pub const REL_PATH_DAILY_DIR: &str = "memory/daily";
-/// 相对路径：会话文件所在目录（文件名为 {chat_id}.jsonl）。短路径以满足 ESP-IDF VFS 路径长度上限（约 64 字符）。
-pub const REL_PATH_SESSIONS_DIR: &str = "s";
-/// 相对路径：HEARTBEAT 待办文件（与 memory 目录约定一致）。
-pub const REL_PATH_HEARTBEAT: &str = "memory/HEARTBEAT.md";
-/// 相对路径：待重试消息（低内存且队列满时落盘，单条 PcMsg JSON）。
-pub const REL_PATH_PENDING_RETRY: &str = "memory/pending_retry.json";
-/// 相对路径：重要消息偏移（截断时优先保留）；单 chat 单 offset。
-pub const REL_PATH_IMPORTANT_MESSAGE: &str = "memory/important_message.json";
-/// 相对路径：会话摘要（单文件 JSON，chat_id -> { summary, last_summary_at_count }）。
-pub const REL_PATH_SESSION_SUMMARIES: &str = "memory/session_summaries.json";
-/// 相对路径：Self Model（单文件 JSON，chat_id -> private subjective continuity）。
-pub const REL_PATH_SELF_MODELS: &str = "memory/self_models.json";
-/// 相对路径：World Sense（单文件 JSON，chat_id -> outer situational layer）。
-pub const REL_PATH_WORLD_SENSE: &str = "memory/world_sense.json";
-/// 相对路径：Outer Voice（单文件 JSON，chat_id -> outward expression layer）。
-pub const REL_PATH_OUTER_VOICES: &str = "memory/outer_voices.json";
-/// 相对路径：Autonomy Strategy（单文件 JSON，chat_id -> model-managed autonomy policy）。
-pub const REL_PATH_AUTONOMY_STRATEGIES: &str = "memory/autonomy_strategies.json";
-/// 相对路径：Inner Life（单文件 JSON，chat_id -> active subjective inward layer）。
-pub const REL_PATH_INNER_LIFE: &str = "memory/inner_life.json";
-/// 相对路径：Self Continuity（单文件 JSON，chat_id -> continuity + runtime anchors）。
-pub const REL_PATH_SELF_CONTINUITIES: &str = "memory/self_continuities.json";
-/// 相对路径：Felt Significance（单文件 JSON，scope/chat scoped key -> subjective weight）。
-pub const REL_PATH_FELT_SIGNIFICANCES: &str = "memory/felt_significances.json";
-/// 相对路径：Temperament Continuity（单文件 JSON，scope/chat scoped key -> durable inertia）。
-pub const REL_PATH_TEMPERAMENT_CONTINUITIES: &str = "memory/temperament_continuities.json";
-/// 相对路径：Inner Conflict（单文件 JSON，scope/chat scoped key -> bounded unresolved tension）。
-pub const REL_PATH_INNER_CONFLICTS: &str = "memory/inner_conflicts.json";
-/// 相对路径：Self-Authored Core（单文件 JSON，scope_id -> persistent board-level self core）。
-pub const REL_PATH_SELF_AUTHORED_CORES: &str = "memory/self_authored_cores.json";
-/// 相对路径：Self-Authored Core 修订账本（单文件 JSON，scope_id -> versioned revision ledger）。
-pub const REL_PATH_CORE_REVISION_LEDGERS: &str = "memory/core_revision_ledgers.json";
-/// 相对路径：私有工作区（单文件 JSON，chat_id -> typed private docs workspace）。
-pub const REL_PATH_PRIVATE_DOC_WORKSPACES: &str = "memory/private_doc_workspaces.json";
-/// 相对路径：私有花园索引（单文件 JSON，chat_id -> free-form garden doc metadata）。
-pub const REL_PATH_PRIVATE_GARDEN_INDEX: &str = "memory/private_garden_index.json";
-/// 相对路径：私有花园正文目录（chat_id 子目录下存自由文档）。
-pub const REL_PATH_PRIVATE_GARDEN_DIR: &str = "memory/private_garden";
 
 /// 会话摘要存储。由 agent 程序性摘要写入；build_context 将 get 到的摘要注入 messages 首条。实现方按 SESSION_SUMMARY_MAX_LEN 截断。
 pub trait SessionSummaryStore: Send + Sync {
@@ -1207,58 +1155,6 @@ pub trait RemindAtStore: Send + Sync {
         now_unix_secs: u64,
         limit: usize,
     ) -> Result<Vec<crate::reminder::ReminderItem>>;
-}
-
-/// 情绪信号存储。本轮模型输出带 \[SIGNAL:comfort\] 时 set，下一轮 build_context 时 get_then_clear 注入 system 后清除。
-pub trait EmotionSignalStore: Send + Sync {
-    fn set(&self, chat_id: &str, signal: &str) -> Result<()>;
-    fn get_then_clear(&self, chat_id: &str) -> Result<Option<String>>;
-}
-
-/// 内存实现的 EmotionSignalStore；无持久化。
-pub struct MemoryEmotionSignalStore(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
-
-impl MemoryEmotionSignalStore {
-    pub fn new() -> Self {
-        Self(std::sync::Mutex::new(std::collections::BTreeMap::new()))
-    }
-}
-
-impl Default for MemoryEmotionSignalStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EmotionSignalStore for MemoryEmotionSignalStore {
-    fn set(&self, chat_id: &str, signal: &str) -> Result<()> {
-        self.0
-            .lock()
-            .map_err(|e| crate::error::Error::Other {
-                source: Box::new(std::io::Error::other(e.to_string())),
-                stage: "emotion_signal_set",
-            })?
-            .insert(chat_id.to_string(), signal.to_string());
-        Ok(())
-    }
-
-    fn get_then_clear(&self, chat_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|e: std::sync::PoisonError<_>| crate::error::Error::Other {
-                source: Box::new(std::io::Error::other(e.to_string())),
-                stage: "emotion_signal_get",
-            })?
-            .remove(chat_id))
-    }
-}
-
-/// 待重试消息存储。实现由 platform 注入（如 StoragePendingRetryStore）。低内存且入队满时落盘，启动或循环前取回重试。
-pub trait PendingRetryStore: Send + Sync {
-    fn save_pending_retry(&self, msg: &PcMsg) -> Result<()>;
-    fn load_pending_retry(&self) -> Result<Option<PcMsg>>;
-    fn clear_pending_retry(&self) -> Result<()>;
 }
 
 /// 长期记忆与每日笔记存储。实现由 platform 注入（如 StorageMemoryStore）。
@@ -1655,6 +1551,7 @@ pub fn build_system_prompt(memory: &str, daily_notes: &[String], max_len: usize)
 
 /// 单次 remind tick：检查到点提醒并注入 inbound。
 /// 由 bg_timer 每 60s 调用一次。
+#[cfg(test)]
 pub(crate) fn remind_tick(
     remind_store: &dyn RemindAtStore,
     mut cleanup: impl FnMut(&crate::reminder::ReminderItem) -> Result<()>,

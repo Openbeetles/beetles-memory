@@ -1,35 +1,29 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(test)]
 use std::sync::mpsc::{self, Receiver, SyncSender};
+#[cfg(test)]
 use std::sync::{atomic::AtomicUsize, Arc};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SystemInboundSendError {
-    Disconnected,
-}
-
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemInboundTrySendError {
     Full,
     Disconnected,
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 pub struct SystemInboundTx {
     tx: SyncSender<PcMsg>,
     capacity: usize,
 }
 
+#[cfg(test)]
 impl SystemInboundTx {
     pub fn new(tx: SyncSender<PcMsg>, capacity: usize) -> Self {
         Self { tx, capacity }
-    }
-
-    pub fn send(&self, msg: PcMsg) -> std::result::Result<(), SystemInboundSendError> {
-        self.tx
-            .send(msg)
-            .map_err(|_| SystemInboundSendError::Disconnected)
     }
 
     pub fn try_send(&self, msg: PcMsg) -> std::result::Result<(), SystemInboundTrySendError> {
@@ -67,26 +61,6 @@ pub enum MessageTransport {
     Wss,
     Poll,
     Internal,
-}
-
-impl MessageTransport {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Wss => "wss",
-            Self::Poll => "poll",
-            Self::Internal => "internal",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum OutboundKind {
-    #[default]
-    Primary,
-    Visibility,
-    Supplemental,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
@@ -146,18 +120,6 @@ impl CanonicalMessageBody {
             Self::Image(_) | Self::Audio(_) | Self::Video(_) | Self::File(_)
         )
     }
-
-    pub fn text_projection(&self) -> String {
-        match self {
-            Self::Text(body) => body.text.clone(),
-            Self::Image(_) => "[image]".to_string(),
-            Self::Audio(_) => "[audio]".to_string(),
-            Self::Video(_) => "[video]".to_string(),
-            Self::File(_) => "[file]".to_string(),
-            Self::Card(_) => "[card]".to_string(),
-            Self::PlatformNative(_) => "[platform_native]".to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -171,8 +133,6 @@ pub struct PcMsg {
     pub platform_thread_id: String,
     #[serde(default)]
     pub req_id: Option<String>,
-    #[serde(default)]
-    pub outbound_kind: OutboundKind,
     #[serde(default)]
     pub ingress: IngressKind,
     #[serde(default)]
@@ -190,6 +150,7 @@ pub struct PcMsg {
 }
 
 impl PcMsg {
+    #[cfg(test)]
     pub fn new(
         channel: impl Into<String>,
         chat_id: impl Into<String>,
@@ -198,6 +159,13 @@ impl PcMsg {
         Self::new_inbound(channel, chat_id, content, false)
     }
 
+    #[cfg(any(
+        test,
+        all(
+            feature = "nonproduction-replay-harness",
+            not(any(target_arch = "xtensa", target_arch = "riscv32"))
+        )
+    ))]
     pub fn new_inbound(
         channel: impl Into<String>,
         chat_id: impl Into<String>,
@@ -207,14 +175,13 @@ impl PcMsg {
         Self::new_inbound_with_ingress(channel, chat_id, content, is_group, IngressKind::User)
     }
 
-    pub fn new_system(
-        channel: impl Into<String>,
-        chat_id: impl Into<String>,
-        content: impl Into<String>,
-    ) -> Result<Self> {
-        Self::new_inbound_with_ingress(channel, chat_id, content, false, IngressKind::System)
-    }
-
+    #[cfg(any(
+        test,
+        all(
+            feature = "nonproduction-replay-harness",
+            not(any(target_arch = "xtensa", target_arch = "riscv32"))
+        )
+    ))]
     pub fn new_inbound_with_ingress(
         channel: impl Into<String>,
         chat_id: impl Into<String>,
@@ -238,7 +205,6 @@ impl PcMsg {
             content,
             platform_thread_id: String::new(),
             req_id: None,
-            outbound_kind: OutboundKind::Primary,
             ingress,
             enqueue_ts_ms: crate::util::current_unix_ms(),
             source_transport: MessageTransport::Unknown,
@@ -258,6 +224,7 @@ impl PcMsg {
     }
 }
 
+#[cfg(test)]
 pub fn new_system_inbound_channel(
     capacity: usize,
 ) -> (SystemInboundTx, Receiver<PcMsg>, Arc<AtomicUsize>) {

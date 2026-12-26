@@ -165,7 +165,7 @@ mod tests {
             blocker: String::new(),
             next_action: "继续写入缺失的邮箱参数".to_string(),
             recent_outcome: "已创建账户草案".to_string(),
-            active_artifact_refs: vec!["office.account.qq".to_string()],
+            active_artifact_refs: vec!["office.account.chat".to_string()],
             updated_at: 8,
         }
     }
@@ -184,7 +184,7 @@ mod tests {
         assert!(record.blocker.is_empty());
         assert_eq!(record.next_action, "继续写入缺失的邮箱参数");
         assert_eq!(record.recent_outcome, "已创建账户草案");
-        assert_eq!(record.active_artifact_refs, vec!["office.account.qq"]);
+        assert_eq!(record.active_artifact_refs, vec!["office.account.chat"]);
         assert_eq!(record.updated_at, 8);
     }
 

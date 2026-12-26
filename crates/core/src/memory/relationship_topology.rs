@@ -20,8 +20,6 @@ const RELATIONSHIP_TOPOLOGY_STALE_WINDOW_SECS: u64 = 90 * 86_400;
 const RELATIONSHIP_TOPOLOGY_MAX_ENTRIES: usize = 32;
 const RECENT_RELATION_WINDOW_SECS: u64 = 7 * 86_400;
 
-pub const REL_PATH_RELATIONSHIP_TOPOLOGIES: &str = "memory/relationship_topologies.json";
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelationshipTopology {
     #[serde(default)]
@@ -684,7 +682,7 @@ mod tests {
     fn upsert_relationship_topology_collects_existing_relationship_signals() {
         let store = StubRelationshipTopologyStore::default();
         let turn = TurnLedger {
-            channel: "qq".to_string(),
+            channel: "chat_channel".to_string(),
             status: TurnLedgerStatus::Answered,
             updated_at_ms: 50_000,
             finished_at_ms: 50_000,
@@ -709,7 +707,7 @@ mod tests {
             RelationshipTopologyUpsertInput {
                 mounted_subject_id: TEST_SUBJECT_ID,
                 relationship_id: None,
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "c1",
                 now_secs: 60,
                 touch_user_turn: true,
@@ -757,7 +755,7 @@ mod tests {
         let topology = store.get(TEST_SUBJECT_ID).unwrap().unwrap();
         assert_eq!(topology.entries.len(), 1);
         let entry = &topology.entries[0];
-        assert_eq!(entry.channel, "qq");
+        assert_eq!(entry.channel, "chat_channel");
         assert_eq!(entry.chat_id, "c1");
         assert_eq!(entry.relationship_posture, "warm but bounded");
         assert_eq!(entry.trust_level, 68);
@@ -777,7 +775,7 @@ mod tests {
             RelationshipTopologyUpsertInput {
                 mounted_subject_id: TEST_SUBJECT_ID,
                 relationship_id: Some("relationship:custom"),
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "c1",
                 now_secs: 60,
                 touch_user_turn: false,
@@ -796,7 +794,7 @@ mod tests {
         assert_eq!(topology.entries[0].scope_id, "relationship:custom");
         assert_ne!(
             topology.entries[0].scope_id,
-            relationship_scope_id(TEST_SUBJECT_ID, "qq", "c1")
+            relationship_scope_id(TEST_SUBJECT_ID, "chat_channel", "c1")
         );
 
         assert!(upsert_relationship_topology_entry(
@@ -804,7 +802,7 @@ mod tests {
             RelationshipTopologyUpsertInput {
                 mounted_subject_id: TEST_SUBJECT_ID,
                 relationship_id: Some(" relationship:invalid "),
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "c1",
                 now_secs: 61,
                 touch_user_turn: false,
@@ -877,8 +875,8 @@ mod tests {
     fn selector_respects_runtime_cooldown_for_same_relation() {
         let topology = RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: test_relationship_scope_id("qq", "c1"),
-                channel: "qq".to_string(),
+                scope_id: test_relationship_scope_id("chat_channel", "c1"),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 100,
                 last_runtime_refresh_at: 98,
@@ -902,11 +900,11 @@ mod tests {
 
     #[test]
     fn render_relationship_topology_block_mentions_top_relations() {
-        let scope_id = test_relationship_scope_id("qq", "c1");
+        let scope_id = test_relationship_scope_id("chat_channel", "c1");
         let topology = RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
                 scope_id: scope_id.clone(),
-                channel: "qq".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 100,
                 last_persona_turn_at: 100,
@@ -917,7 +915,7 @@ mod tests {
         let block =
             render_relationship_topology_block(&topology, 100, Some(&scope_id), 480).unwrap();
         assert!(block.contains("Relationship Topology"));
-        assert!(block.contains("qq:c1"));
+        assert!(block.contains("chat_channel:c1"));
         assert!(block.contains("current"));
     }
 }

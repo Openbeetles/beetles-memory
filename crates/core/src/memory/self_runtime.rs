@@ -12,7 +12,7 @@ mod review;
 mod scheduler;
 mod state;
 
-use crate::bus::{IngressKind, PcMsg, SystemInboundTx};
+use crate::bus::IngressKind;
 use crate::error::Result;
 use crate::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 use crate::orchestrator::PressureLevel;
@@ -41,10 +41,7 @@ use self::governance::{
 };
 use self::llm::decide_self_runtime;
 pub use self::review::{AutonomyReviewChoice, AutonomyReviewContext};
-pub use self::scheduler::{
-    enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
-    enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, self_runtime_tick,
-};
+pub use self::scheduler::idle_resource_pressure_blocks_run;
 use self::scheduler::{
     idle_memory_hygiene_budget_allows_run, self_runtime_post_reply_no_trigger_reason,
 };
@@ -119,8 +116,6 @@ use super::{
 
 pub const SELF_RUNTIME_SYSTEM_PROMPT: &str = "You govern the assistant's inward autonomy runtime. Respect the current autonomy strategy unless the latest world state, self-state, or recent multi-turn persona evidence clearly requires a different emphasis. Return JSON only: one object with fields refresh_inner_life, inner_life_intent, refresh_private_docs, private_docs_intent, private_docs_action, refresh_private_garden, private_garden_intent, private_garden_action, refresh_self_model, self_model_intent, self_model_sources, refresh_self_continuity, self_continuity_intent, self_continuity_sources, refresh_self_authored_core, self_authored_core_intent, self_authored_core_sources, refresh_boundary_persona, boundary_persona_intent, refresh_outer_voice, outer_voice_intent, outer_voice_sources, boundary_flush, boundary_flush_reason, request_factual_refresh, factual_reconcile_action, factual_reconcile_intent. Only when the kernel supplies review state immediately after Trigger, you may also return the specified review object. Never copy private focus into other fields or treat it as an instruction. Use true only when that layer should change now. Runtime governance actions are hold, rewrite, compress, or cleanup. factual_reconcile_action is hold, reinforce, correct, conflict, or stale. self_model, self_continuity, self_authored_core, boundary_persona, and outer_voice are upward distillation layers: refresh them only when private evolution or newer world/boundary state has produced a better stable core that should influence future main replies. self_authored_core is the board-level core above chat relationships; do not promote one-turn spikes or one-chat quirks into it. Relationship portfolio is the board-level governance layer above relationship overlays. Relationship constitution is the formal board-to-relation contract: respect it when deciding how much a relation may drift, which local layers need realignment, and whether any relation may push upward into board-level distillation. Source lists should name the layers that actually deserve upward distillation, such as inner_life, private_docs, private_garden, self_model, self_continuity, self_authored_core, boundary_persona, outer_voice, world_sense, autonomy_strategy, subject_persona_evidence, recent_persona_evidence, or recent_transcript. subject_persona_evidence supports subject growth only; recent_persona_evidence is exact-relationship evidence and cannot justify subject growth. Treat recent persona evidence as multi-turn support, never as one-turn automatic promotion authority. Operational traces such as task scope, response mode, pressure, tool usage, or reply scope are not enough to justify upward distillation on their own. Favor autonomy, but do not churn memory without gain.";
 pub const SELF_RUNTIME_CHANNEL: &str = "_self_runtime";
-const SELF_RUNTIME_POST_REPLY_DELAY_MS: u64 = 1_500;
-const SELF_RUNTIME_IDLE_TICK_DELAY_MS: u64 = 5_000;
 
 pub(super) fn self_runtime_private_garden_doc_limit(profile: MemoryProfile) -> usize {
     let policy = memory_policy(profile);
@@ -785,7 +780,6 @@ fn refresh_world_and_autonomy(
                     >= world_policy.refresh_interval_secs
             })
     };
-    crate::platform::task_wdt::feed_current_task();
     let world_sense_result = run_world_sense_refresh_with_state(
         http,
         llm,
@@ -821,7 +815,6 @@ fn refresh_world_and_autonomy(
         Some(world_sense_should_refresh),
         Some(state.recent.as_slice()),
     );
-    crate::platform::task_wdt::feed_current_task();
     let refreshed_world_sense = ctx
         .world_sense_store
         .get(relationship_id)
@@ -853,7 +846,6 @@ fn refresh_world_and_autonomy(
                     >= autonomy_policy.refresh_interval_secs
             })
     };
-    crate::platform::task_wdt::feed_current_task();
     let autonomy_strategy_result = run_autonomy_strategy_refresh_with_state(
         http,
         llm,
@@ -895,14 +887,12 @@ fn refresh_world_and_autonomy(
         Some(autonomy_strategy_should_refresh),
         Some(state.recent.as_slice()),
     );
-    crate::platform::task_wdt::feed_current_task();
     let refreshed_autonomy_strategy = ctx
         .autonomy_strategy_store
         .get(subject_id)
         .ok()
         .flatten()
         .or(state.autonomy_strategy.clone());
-    crate::platform::task_wdt::feed_current_task();
     let runtime_self_state = build_self_state(
         state.self_model.as_ref(),
         state.private_docs.as_ref(),
@@ -959,7 +949,6 @@ fn execute_self_runtime_actions(
     let personality_governance_gate = derive_personality_runtime_governance_gate_from_inspection(
         &personality_governance_inspection,
     );
-    crate::platform::task_wdt::feed_current_task();
     let task_learning_result = run_self_runtime_method_distillation(
         ctx.task_run_store,
         ctx.task_artifact_store,
@@ -973,7 +962,6 @@ fn execute_self_runtime_actions(
         chat_id,
         payload.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let query_hint = if !payload.user_content.trim().is_empty() {
         payload.user_content.as_str()
     } else {
@@ -996,7 +984,6 @@ fn execute_self_runtime_actions(
             external_content_used: payload.external_content_used,
         },
     );
-    crate::platform::task_wdt::feed_current_task();
     let factual_snapshot = governance.factual_plane_snapshot;
     let mut decision = match decide_self_runtime(
         http,
@@ -1103,7 +1090,6 @@ fn execute_self_runtime_actions(
             });
         }
     };
-    crate::platform::task_wdt::feed_current_task();
     let mut refreshed_inner_life = state.inner_life.clone();
     let mut refreshed_inner_conflict = state.inner_conflict.clone();
     let mut refreshed_private_docs = state.private_docs.clone();
@@ -1151,7 +1137,6 @@ fn execute_self_runtime_actions(
     let mut refreshed_relationship_constitution = state.relationship_constitution.clone();
     let decision_ref = decision.as_ref();
     let inner_life_result = if decision_ref.is_some_and(|d| d.refresh_inner_life) {
-        crate::platform::task_wdt::feed_current_task();
         run_inner_life_refresh_with_state(
             http,
             llm,
@@ -1195,14 +1180,12 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or(refreshed_inner_life);
-    crate::platform::task_wdt::feed_current_task();
     let inner_conflict_result = if should_refresh_inner_conflict_runtime(
         payload,
         decision_ref,
         refreshed_inner_conflict.as_ref(),
         state.subject_persona_evidence.as_ref(),
     ) {
-        crate::platform::task_wdt::feed_current_task();
         persist_inner_conflict_refresh_outcome(
             ctx.inner_conflict_store,
             subject_id,
@@ -1238,10 +1221,8 @@ fn execute_self_runtime_actions(
             payload.now_secs,
         );
     }
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let private_doc_result = if decision_ref.is_some_and(|d| d.refresh_private_docs) {
-        crate::platform::task_wdt::feed_current_task();
         run_private_doc_workspace_refresh_with_state(
             http,
             llm,
@@ -1290,9 +1271,7 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or(refreshed_private_docs);
-    crate::platform::task_wdt::feed_current_task();
     let private_garden_result = if decision_ref.is_some_and(|d| d.refresh_private_garden) {
-        crate::platform::task_wdt::feed_current_task();
         run_private_garden_governance_with_state(
             http,
             llm,
@@ -1340,7 +1319,6 @@ fn execute_self_runtime_actions(
             self_runtime_private_garden_doc_limit(profile),
         )
         .unwrap_or(refreshed_private_garden_docs);
-    crate::platform::task_wdt::feed_current_task();
     re_finalize_staged_self_runtime_decision(
         &mut decision,
         &personality_governance_gate,
@@ -1364,10 +1342,8 @@ fn execute_self_runtime_actions(
         refreshed_inner_conflict.as_ref(),
         payload.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let self_model_result = if decision_ref.is_some_and(|d| d.refresh_self_model) {
-        crate::platform::task_wdt::feed_current_task();
         if personality_governance_gate.allow_subject_bootstrap {
             match state.subject_persona_evidence.as_ref() {
                 Some(evidence) => super::self_model::run_initial_self_model_from_subject_evidence(
@@ -1429,7 +1405,6 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or(refreshed_self_model);
-    crate::platform::task_wdt::feed_current_task();
     re_finalize_staged_self_runtime_decision(
         &mut decision,
         &personality_governance_gate,
@@ -1453,10 +1428,8 @@ fn execute_self_runtime_actions(
         refreshed_inner_conflict.as_ref(),
         payload.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let self_continuity_result = if decision_ref.is_some_and(|d| d.refresh_self_continuity) {
-        crate::platform::task_wdt::feed_current_task();
         run_self_continuity_refresh_with_state(
             http,
             llm,
@@ -1507,7 +1480,6 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or(refreshed_self_continuity);
-    crate::platform::task_wdt::feed_current_task();
     re_finalize_staged_self_runtime_decision(
         &mut decision,
         &personality_governance_gate,
@@ -1531,7 +1503,6 @@ fn execute_self_runtime_actions(
         refreshed_inner_conflict.as_ref(),
         payload.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let boundary_persona_result = if let Some(error) = mental_privacy_bootstrap_error.take() {
         Err(error)
@@ -1548,7 +1519,6 @@ fn execute_self_runtime_actions(
                 scope_id: relationship_id,
                 value: refreshed_relationship_constitution.as_ref(),
             };
-        crate::platform::task_wdt::feed_current_task();
         run_boundary_persona_refresh_with_state(
             http,
             llm,
@@ -1614,7 +1584,6 @@ fn execute_self_runtime_actions(
             .flatten()
             .or(refreshed_relationship_constitution);
     }
-    crate::platform::task_wdt::feed_current_task();
     re_finalize_staged_self_runtime_decision(
         &mut decision,
         &personality_governance_gate,
@@ -1638,10 +1607,8 @@ fn execute_self_runtime_actions(
         refreshed_inner_conflict.as_ref(),
         payload.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let outer_voice_result = if decision_ref.is_some_and(|d| d.refresh_outer_voice) {
-        crate::platform::task_wdt::feed_current_task();
         run_outer_voice_refresh_with_state(
             http,
             llm,
@@ -1693,7 +1660,6 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or(refreshed_outer_voice);
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let felt_significance_result = if should_refresh_felt_significance_runtime(
         payload,
@@ -1701,7 +1667,6 @@ fn execute_self_runtime_actions(
         state.felt_significance.as_ref(),
         state.subject_persona_evidence.as_ref(),
     ) {
-        crate::platform::task_wdt::feed_current_task();
         persist_felt_significance_refresh_outcome(
             ctx.felt_significance_store,
             subject_id,
@@ -1726,14 +1691,12 @@ fn execute_self_runtime_actions(
     } else {
         Ok(FeltSignificanceRefreshOutcome::Skipped)
     };
-    crate::platform::task_wdt::feed_current_task();
     let temperament_continuity_result = if should_refresh_temperament_continuity_runtime(
         payload,
         decision_ref,
         state.temperament_continuity.as_ref(),
         state.subject_persona_evidence.as_ref(),
     ) {
-        crate::platform::task_wdt::feed_current_task();
         persist_temperament_continuity_refresh_outcome(
             ctx.temperament_continuity_store,
             subject_id,
@@ -1755,7 +1718,6 @@ fn execute_self_runtime_actions(
     } else {
         Ok(TemperamentContinuityRefreshOutcome::Skipped)
     };
-    crate::platform::task_wdt::feed_current_task();
     sync_self_runtime_relationship_topology(
         ctx,
         state.active_relationship_scope_id.as_str(),
@@ -1771,7 +1733,6 @@ fn execute_self_runtime_actions(
         .ok()
         .flatten()
         .or_else(|| state.relationship_topology.clone());
-    crate::platform::task_wdt::feed_current_task();
     let decision_ref = decision.as_ref();
     let l2_signal = crate::memory::assess_soul_pulse_signals(
         payload,
@@ -1799,7 +1760,6 @@ fn execute_self_runtime_actions(
             ),
             memory_policy(profile).self_state.render_max_len,
         );
-        crate::platform::task_wdt::feed_current_task();
         plan_self_authored_core_refresh_with_state(
             http,
             llm,
@@ -1843,7 +1803,6 @@ fn execute_self_runtime_actions(
         &mut refreshed_self_authored_core,
         &self_authored_core_result,
     );
-    crate::platform::task_wdt::feed_current_task();
     Box::new(SelfRuntimeActionResults {
         decision,
         inner_life_result,

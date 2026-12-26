@@ -1049,7 +1049,7 @@ mod tests {
     fn workspace_block_mentions_active_step_and_artifacts() {
         let record = build_task_run_record(
             "tr0001abcd0001",
-            "qq",
+            "chat_channel",
             "chat-1",
             "fix the crash",
             &normalize_task_planner_decision(TaskPlannerDecision {

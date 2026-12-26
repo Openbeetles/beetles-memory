@@ -333,7 +333,6 @@ pub(crate) fn run_self_model_refresh_with_state(
         return Ok(SelfModelRefreshOutcome::Skipped);
     }
 
-    crate::platform::task_wdt::feed_current_task();
     let owned_recent;
     let recent = if let Some(preloaded) = recent_override {
         self_model_recent_window(preloaded, policy.recent_message_count)
@@ -343,7 +342,6 @@ pub(crate) fn run_self_model_refresh_with_state(
             .load_recent(input.chat_id, policy.recent_message_count)?;
         owned_recent.as_slice()
     };
-    crate::platform::task_wdt::feed_current_task();
     let refresh_input = build_self_model_refresh_input(
         existing_model.as_ref(),
         summary_text,
@@ -447,7 +445,6 @@ fn run_self_model_refresh_prompt(
         content: refresh_input,
     }];
 
-    crate::platform::task_wdt::feed_current_task();
     match llm.chat(
         http,
         SELF_MODEL_SYSTEM_PROMPT,
@@ -456,7 +453,6 @@ fn run_self_model_refresh_prompt(
         ToolChoicePolicy::Auto,
     ) {
         Ok(response) => {
-            crate::platform::task_wdt::feed_current_task();
             let Some(update) = parse_self_model_response(response.content.trim()) else {
                 return Ok(SelfModelRefreshOutcome::Skipped);
             };
@@ -476,7 +472,6 @@ fn run_self_model_refresh_prompt(
             {
                 return Ok(SelfModelRefreshOutcome::Skipped);
             }
-            crate::platform::task_wdt::feed_current_task();
             let latest_model = store.get(subject_id)?;
             if matches!(mode, SelfModelRefreshMode::InitialSubjectEvidence)
                 && latest_model.is_some()
@@ -494,7 +489,6 @@ fn run_self_model_refresh_prompt(
             if latest_model.as_ref() == Some(&merged) {
                 return Ok(SelfModelRefreshOutcome::Skipped);
             }
-            crate::platform::task_wdt::feed_current_task();
             store.set(subject_id, &merged)?;
             Ok(SelfModelRefreshOutcome::Updated)
         }

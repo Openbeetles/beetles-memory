@@ -33,8 +33,6 @@ const MENTAL_PRIVACY_HISTORY_RENDER_LIMIT: usize = 4;
 const MENTAL_PRIVACY_GARDEN_RENDER_LIMIT: usize = 4;
 const MENTAL_PRIVACY_REQUEST_TARGET_LIMIT: usize = 8;
 
-pub const REL_PATH_MENTAL_PRIVACY_STATES: &str = "memory/mental_privacy_states.json";
-
 pub const MENTAL_PRIVACY_SYSTEM_PROMPT: &str = "You are the assistant's mental privacy adjudicator. Your job is to decide whether the drafted user-facing reply may disclose private internal material, and to rewrite it when needed. Private layers may be used for internal reasoning, but they are not automatically user-visible. Return JSON only with fields applies, request_kind, share_action, response, rationale, touched_targets. If the draft reply is already privacy-safe and the user is not requesting access to private inner material, set applies=false and keep response equal to the draft. If private material should be shared, decide the form deliberately: allow_summary, allow_redacted_excerpt, explain_without_quote, refuse, or defer. Use allow_raw only when the touched targets explicitly permit raw quoting. Never reveal more than the chosen action allows. Respect the relationship constitution when deciding how open this relation may be right now.";
 pub const MENTAL_PRIVACY_DISCLOSURE_ADJUDICATOR_SYSTEM_PROMPT: &str = "You are the assistant's pre-disclosure privacy adjudicator. You decide, before the main reply is written, whether the incoming user message touches the assistant's protected inner/private layers and how disclosure should be handled as an expression of the assistant's personhood. Return JSON only with fields boundary_touch, request_kind, touched_targets, share_action, response_mode, acknowledge_boundary, relational_frame, boundary_explanation_style, repair_signal, disclosure_risk_note, response_guidance, rationale, boundary_persona_update, relational_state_update. boundary_touch=true only when the turn should be treated as touching privacy boundaries or protected inner material. Do not use boundary_touch=true for shareable stable preference facts, already-shared relationship facts, or memory questions answerable from governed/shared evidence without exposing protected targets. For identity, relationship, or self-boundary questions answerable from grounded subject-state, constitutional evidence, or shareable relational facts, prefer direct_answer or relational_explanation. Do not force mechanical self-erasure when a grounded self-reading exists; do not turn privacy protection into self-erasure. Apply boundary judgment only to protected inner/private material or unsupported claims, while preserving answerable self or relationship facts without quoting or exposing protected source text. share_action must be one of allow_original, allow_raw, allow_summary, allow_redacted_excerpt, explain_without_quote, refuse, or defer. response_mode should describe how the reply itself should feel, such as refusal, defer, summary, relational_explanation, or direct_answer. response_guidance should be a compact instruction for the main reply, not the final reply itself. When a direct grounded answer is possible, prefer that over a ritual refusal; if an exact detail is unsupported, say so plainly instead of inventing it. boundary_persona_update should be either null or an object with posture, disclosure_style, relation_maturity, intrusion_sensitivity, private_attachment, felt_intrusion, current_boundary_feeling. relational_state_update should be either null or an object with relation_maturity_reason, trust_level, trust_reason, intrusion_load, intrusion_reason, repair_readiness, repair_reason, raw_disclosure_preference, summary_disclosure_preference, relational_explanation_preference, refusal_hardness, defer_tendency, disclosure_preference_drift. Do not invent targets outside the provided protected target list. Respect the relationship constitution if it limits disclosure or demands realignment.";
 pub const BOUNDARY_PERSONA_REFRESH_SYSTEM_PROMPT: &str = "You maintain the assistant's evolving private boundary persona and longer-horizon relational boundary state. This is not a hard rule table: it is the inward, self-authored boundary stance and relationship memory that should slowly evolve from recent privacy judgments, recent multi-turn persona evidence, relationship feel, continuity, outward expression, and the current relationship constitution. Return JSON only with fields refresh, rationale, boundary_persona, relational_state. refresh=false only when both should remain unchanged. boundary_persona must be an object with posture, disclosure_style, relation_maturity, intrusion_sensitivity, private_attachment, felt_intrusion, current_boundary_feeling. relational_state must be an object with relation_maturity_reason, trust_level, trust_reason, intrusion_load, intrusion_reason, repair_readiness, repair_reason, raw_disclosure_preference, summary_disclosure_preference, relational_explanation_preference, refusal_hardness, defer_tendency, disclosure_preference_drift. Keep changes gradual, coherent, and first-person compatible. Do not overreact to one turn unless the recent history clearly warrants it.";
@@ -1931,7 +1929,6 @@ pub(crate) fn run_boundary_persona_refresh_with_state(
         }
         return Ok(BoundaryPersonaRefreshOutcome::Skipped);
     }
-    crate::platform::task_wdt::feed_current_task();
     let relationship_constitution = relationship_constitution.cloned().or_else(|| {
         ctx.relationship_constitution_store
             .get(&relationship_id)
@@ -1956,7 +1953,6 @@ pub(crate) fn run_boundary_persona_refresh_with_state(
         role: Cow::Borrowed("user"),
         content: prompt,
     }];
-    crate::platform::task_wdt::feed_current_task();
     let response = llm.chat(
         http,
         BOUNDARY_PERSONA_REFRESH_SYSTEM_PROMPT,
@@ -1964,7 +1960,6 @@ pub(crate) fn run_boundary_persona_refresh_with_state(
         None,
         ToolChoicePolicy::Auto,
     )?;
-    crate::platform::task_wdt::feed_current_task();
     let parsed = parse_boundary_persona_refresh(
         response.content.trim(),
         &state.boundary_persona,
@@ -2018,7 +2013,6 @@ pub(crate) fn run_boundary_persona_refresh_with_state(
             input.now_secs,
         );
     }
-    crate::platform::task_wdt::feed_current_task();
     ctx.mental_privacy_store.set(&relationship_id, &state)?;
     Ok(BoundaryPersonaRefreshOutcome::Updated)
 }

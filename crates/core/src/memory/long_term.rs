@@ -26,7 +26,6 @@ use super::{
 };
 
 /// 结构化长期记忆存储路径（相对状态根）。
-pub const REL_PATH_LONG_TERM_MEMORIES: &str = "memory/long_term_memories.json";
 /// 长期记忆条目上限；两端平台先共用同一预算，后续可按实现单独扩展。
 pub const MAX_LONG_TERM_MEMORY_ITEMS: usize = 96;
 /// 单条记忆内容字节上限。

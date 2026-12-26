@@ -204,7 +204,6 @@ fn run_shared_maintenance_passes(
     baseline: &MaintenanceBaseline,
     recent: &MaintenanceRecentWindows,
 ) -> SharedMaintenancePasses {
-    crate::platform::task_wdt::feed_current_task();
     let (summary_result, summary_snapshot) = match run_session_summary_refresh_with_snapshot(
         http,
         llm,
@@ -221,7 +220,6 @@ fn run_shared_maintenance_passes(
         Ok((outcome, snapshot)) => (Ok(outcome), snapshot),
         Err(error) => (Err(error), baseline.initial_summary_snapshot.clone()),
     };
-    crate::platform::task_wdt::feed_current_task();
     let execution_state_result = match &baseline.execution_state {
         Ok(existing_state) => run_execution_state_refresh_with_state(
             http,
@@ -253,7 +251,6 @@ fn run_shared_maintenance_passes(
             error.to_string(),
         )),
     };
-    crate::platform::task_wdt::feed_current_task();
     SharedMaintenancePasses {
         summary_result,
         summary_snapshot,
@@ -269,9 +266,7 @@ fn run_post_reply_followup_passes(
     shared: &SharedMaintenancePasses,
     mut enqueue_long_term_refresh: impl FnMut() -> bool,
 ) -> PostReplyFollowupPasses {
-    crate::platform::task_wdt::feed_current_task();
     let governance = run_post_reply_memory_governance(ctx, input, recent, shared);
-    crate::platform::task_wdt::feed_current_task();
     let extraction_request_outcome = evaluate_post_reply_extraction_request(
         ctx,
         input,
@@ -279,7 +274,6 @@ fn run_post_reply_followup_passes(
         governance.factual_refresh_suggested,
         &mut enqueue_long_term_refresh,
     );
-    crate::platform::task_wdt::feed_current_task();
     let hygiene_outcome = run_memory_hygiene_jobs(
         MemoryHygieneContext {
             controls: input.learning.controls,
@@ -294,7 +288,6 @@ fn run_post_reply_followup_passes(
         input.memory_profile,
         input.now_secs,
     );
-    crate::platform::task_wdt::feed_current_task();
     let task_learning_outcome = run_task_learning_maintenance(
         TaskLearningMaintenanceContext {
             task_run_store: ctx.task_run_store,
@@ -314,13 +307,11 @@ fn run_post_reply_followup_passes(
             now_secs: input.now_secs,
         },
     );
-    crate::platform::task_wdt::feed_current_task();
     let continuity_capsule_outcome = run_continuity_capsule_maintenance(
         ctx,
         input,
         shared.summary_snapshot.summary_text.as_deref(),
     );
-    crate::platform::task_wdt::feed_current_task();
     PostReplyFollowupPasses {
         governance,
         extraction_request_outcome,
@@ -416,11 +407,8 @@ pub fn run_post_reply_memory_maintenance(
     mut enqueue_long_term_refresh: impl FnMut() -> bool,
 ) -> PostReplyMemoryMaintenanceOutcome {
     let baseline = collect_maintenance_baseline(&ctx, &input);
-    crate::platform::task_wdt::feed_current_task();
     let recent = load_maintenance_recent_windows(&ctx, &input, &baseline);
-    crate::platform::task_wdt::feed_current_task();
     let shared = run_shared_maintenance_passes(http, llm, &ctx, &input, &baseline, &recent);
-    crate::platform::task_wdt::feed_current_task();
     let followup = run_post_reply_followup_passes(
         &ctx,
         &input,
@@ -429,7 +417,6 @@ pub fn run_post_reply_memory_maintenance(
         &shared,
         &mut enqueue_long_term_refresh,
     );
-    crate::platform::task_wdt::feed_current_task();
 
     PostReplyMemoryMaintenanceOutcome {
         after_count: baseline.after_count,

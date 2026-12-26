@@ -295,7 +295,6 @@ pub(crate) fn run_private_garden_governance_with_state(
     recent_override: Option<&[SessionMessage]>,
     strict_model_contract: bool,
 ) -> Result<PrivateGardenGovernanceOutcome> {
-    crate::platform::task_wdt::feed_current_task();
     let snapshot =
         load_private_garden_snapshot(ctx.private_garden_store, input.mounted_subject_id)?;
     if !decision_override.unwrap_or_else(|| {
@@ -305,7 +304,6 @@ pub(crate) fn run_private_garden_governance_with_state(
     }
 
     let policy = memory_policy(profile).private_garden_governance;
-    crate::platform::task_wdt::feed_current_task();
     let owned_recent;
     let recent = if let Some(preloaded) = recent_override {
         private_garden_recent_window(preloaded, policy.recent_message_count)
@@ -316,7 +314,6 @@ pub(crate) fn run_private_garden_governance_with_state(
         private_garden_recent_window(owned_recent.as_slice(), policy.recent_message_count)
     };
 
-    crate::platform::task_wdt::feed_current_task();
     let governance_input = build_private_garden_governance_input(
         summary_text,
         execution_state,
@@ -336,7 +333,6 @@ pub(crate) fn run_private_garden_governance_with_state(
         content: governance_input,
     }];
 
-    crate::platform::task_wdt::feed_current_task();
     match llm.chat(
         http,
         PRIVATE_GARDEN_GOVERNANCE_SYSTEM_PROMPT,
@@ -345,7 +341,6 @@ pub(crate) fn run_private_garden_governance_with_state(
         ToolChoicePolicy::Auto,
     ) {
         Ok(response) => {
-            crate::platform::task_wdt::feed_current_task();
             response.require_complete_text("private_garden_governance_output")?;
             let raw = if strict_model_contract {
                 parse_private_garden_governance_response_strict(response.content.trim())?
@@ -358,7 +353,6 @@ pub(crate) fn run_private_garden_governance_with_state(
             if strict_model_contract {
                 validate_private_garden_governance_actions_strict(&raw, policy)?;
             }
-            crate::platform::task_wdt::feed_current_task();
             let latest_snapshot =
                 load_private_garden_snapshot(ctx.private_garden_store, input.mounted_subject_id)?;
             let (writes, moves, deletes) = normalize_private_garden_governance_actions(
@@ -373,7 +367,6 @@ pub(crate) fn run_private_garden_governance_with_state(
             let scope_id = input.mounted_subject_id.to_string();
             let mut manifest = Vec::with_capacity(writes.len() + moves.len() + deletes.len());
             for path in &deletes {
-                crate::platform::task_wdt::feed_current_task();
                 let revision_before = ctx
                     .private_garden_store
                     .read(&scope_id, path)?
@@ -391,7 +384,6 @@ pub(crate) fn run_private_garden_governance_with_state(
                 }
             }
             for move_action in &moves {
-                crate::platform::task_wdt::feed_current_task();
                 let revision_before = ctx
                     .private_garden_store
                     .read(&scope_id, &move_action.from_path)?
@@ -413,7 +405,6 @@ pub(crate) fn run_private_garden_governance_with_state(
                 }
             }
             for write in &writes {
-                crate::platform::task_wdt::feed_current_task();
                 let revision_before = ctx
                     .private_garden_store
                     .read(&scope_id, &write.path)?
@@ -558,7 +549,6 @@ fn load_private_garden_snapshot(
     store: &dyn PrivateGardenStore,
     mounted_subject_id: &str,
 ) -> Result<PrivateGardenSnapshot> {
-    crate::platform::task_wdt::feed_current_task();
     let mut records = store.list(mounted_subject_id, usize::MAX)?;
     records.compact_sort_by(|a, b| {
         b.updated_at
@@ -567,7 +557,6 @@ fn load_private_garden_snapshot(
     });
     let mut docs = Vec::with_capacity(records.len());
     for record in &records {
-        crate::platform::task_wdt::feed_current_task();
         if let Some(doc) = store.read(mounted_subject_id, &record.path)? {
             docs.push(doc);
         }

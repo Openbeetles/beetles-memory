@@ -20,8 +20,6 @@ const RELATIONSHIP_PORTFOLIO_COOLDOWN_REVIEW_SECS: u64 = 6 * 3600;
 const RELATIONSHIP_PORTFOLIO_REVISIT_REVIEW_SECS: u64 = 12 * 3600;
 const RELATIONSHIP_PORTFOLIO_DEPRIORITIZE_REVIEW_SECS: u64 = 24 * 3600;
 
-pub const REL_PATH_RELATIONSHIP_PORTFOLIOS: &str = "memory/relationship_portfolios.json";
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelationshipPortfolio {
     #[serde(default)]
@@ -600,8 +598,8 @@ mod tests {
     fn stable_topology() -> RelationshipTopology {
         RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: test_relationship_scope_id("qq", "stable"),
-                channel: "qq".to_string(),
+                scope_id: test_relationship_scope_id("chat_channel", "stable"),
+                channel: "chat_channel".to_string(),
                 chat_id: "stable".to_string(),
                 relation_maturity: 80,
                 trust_level: 82,
@@ -637,7 +635,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let entry = portfolio
-            .entry_for_scope(&test_relationship_scope_id("qq", "stable"))
+            .entry_for_scope(&test_relationship_scope_id("chat_channel", "stable"))
             .unwrap();
         assert_eq!(
             entry.governance_state,
@@ -652,8 +650,8 @@ mod tests {
         let store = StubRelationshipPortfolioStore::default();
         let topology = RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: test_relationship_scope_id("qq", "strained"),
-                channel: "qq".to_string(),
+                scope_id: test_relationship_scope_id("chat_channel", "strained"),
+                channel: "chat_channel".to_string(),
                 chat_id: "strained".to_string(),
                 trust_level: 18,
                 intrusion_load: 88,
@@ -671,7 +669,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         let entry = portfolio
-            .entry_for_scope(&test_relationship_scope_id("qq", "strained"))
+            .entry_for_scope(&test_relationship_scope_id("chat_channel", "strained"))
             .unwrap();
         assert_eq!(
             entry.governance_state,
@@ -689,8 +687,8 @@ mod tests {
         let portfolio = RelationshipPortfolio {
             entries: vec![
                 super::RelationshipPortfolioEntry {
-                    scope_id: test_relationship_scope_id("qq", "a"),
-                    channel: "qq".to_string(),
+                    scope_id: test_relationship_scope_id("chat_channel", "a"),
+                    channel: "chat_channel".to_string(),
                     chat_id: "a".to_string(),
                     governance_state: RelationshipGovernanceState::Maintain,
                     inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -703,8 +701,8 @@ mod tests {
                     next_review_at: 10_000,
                 },
                 super::RelationshipPortfolioEntry {
-                    scope_id: test_relationship_scope_id("qq", "b"),
-                    channel: "qq".to_string(),
+                    scope_id: test_relationship_scope_id("chat_channel", "b"),
+                    channel: "chat_channel".to_string(),
                     chat_id: "b".to_string(),
                     governance_state: RelationshipGovernanceState::Repair,
                     inheritance_mode: RelationshipInheritanceMode::Limited,
@@ -735,14 +733,14 @@ mod tests {
     #[test]
     fn touch_selection_updates_review_window() {
         let store = StubRelationshipPortfolioStore::default();
-        let scope_id = test_relationship_scope_id("qq", "a");
+        let scope_id = test_relationship_scope_id("chat_channel", "a");
         store
             .set(
                 TEST_SUBJECT_ID,
                 &RelationshipPortfolio {
                     entries: vec![super::RelationshipPortfolioEntry {
                         scope_id: scope_id.clone(),
-                        channel: "qq".to_string(),
+                        channel: "chat_channel".to_string(),
                         chat_id: "a".to_string(),
                         governance_state: RelationshipGovernanceState::Repair,
                         inheritance_mode: RelationshipInheritanceMode::Limited,
@@ -767,12 +765,12 @@ mod tests {
 
     #[test]
     fn render_block_marks_current_entry() {
-        let scope_id = test_relationship_scope_id("qq", "a");
+        let scope_id = test_relationship_scope_id("chat_channel", "a");
         let block = render_relationship_portfolio_block(
             &RelationshipPortfolio {
                 entries: vec![super::RelationshipPortfolioEntry {
                     scope_id: scope_id.clone(),
-                    channel: "qq".to_string(),
+                    channel: "chat_channel".to_string(),
                     chat_id: "a".to_string(),
                     governance_state: RelationshipGovernanceState::Maintain,
                     inheritance_mode: RelationshipInheritanceMode::Guarded,

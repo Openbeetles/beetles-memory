@@ -1,7 +1,5 @@
-use crate::bus::{PcMsg, SystemInboundTx};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 pub mod soul_kernel;
 pub use soul_kernel::{
@@ -670,57 +668,3 @@ pub fn workflow_audit_test_guard() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub use workflow::{recent_workflow_audits, workflow_audit_snapshot};
-
-pub fn schedule_bounded_keyed_system_inbound_msg(
-    _due_at: Instant,
-    tx: SystemInboundTx,
-    msg: PcMsg,
-    _poll_interval: Duration,
-    _tag: &str,
-    _key: String,
-    _max_defer: Duration,
-) -> bool {
-    tx.send(msg).is_ok()
-}
-
-pub mod thread_registry {
-    pub fn runtime_mode_snapshot() -> super::RuntimeModeSnapshot {
-        super::mode::snapshot_from_source(super::mode::RuntimeModeSource {
-            wifi_sta_connected: crate::state::wifi_sta_connected(),
-            pairing_state_known: true,
-            voice_exclusive_active: crate::state::voice_exclusive_active(),
-            background_maintenance_active: crate::state::background_maintenance_active(),
-            channel_plane_alive: true,
-            agent_plane_alive: true,
-            ..super::mode::RuntimeModeSource::default()
-        })
-    }
-
-    pub fn register_thread(
-        _tag: &str,
-        _stack_size: usize,
-        _core: Option<crate::util::SpawnCore>,
-        _role: crate::util::HttpThreadRole,
-        _surface: crate::platform::task_affinity::TaskSpawnSurface,
-    ) {
-    }
-
-    pub fn mark_thread_stopped(_tag: &str) {}
-}
-
-pub mod delayed_task {
-    use std::sync::{Mutex, MutexGuard, OnceLock};
-
-    pub fn delayed_task_test_scope() -> (MutexGuard<'static, ()>, MutexGuard<'static, ()>) {
-        static A: OnceLock<Mutex<()>> = OnceLock::new();
-        static B: OnceLock<Mutex<()>> = OnceLock::new();
-        (
-            A.get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-            B.get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        )
-    }
-}

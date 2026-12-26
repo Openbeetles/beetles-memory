@@ -282,8 +282,8 @@ fn revision_adoption_returns_atomic_plan_without_writing_either_store() {
         }),
         Some(&RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -297,7 +297,7 @@ fn revision_adoption_returns_atomic_plan_without_writing_either_store() {
             }],
             updated_at: 120,
         }),
-        PersonalityRelationshipScope::Active("rel:qq:c1"),
+        PersonalityRelationshipScope::Active("rel:chat_channel:c1"),
         Some(&RecentPersonaEvidence {
             meaningful_turns: 6,
             repeated_priority_order: default_priority_constitution(),
@@ -307,8 +307,8 @@ fn revision_adoption_returns_atomic_plan_without_writing_either_store() {
         }),
         Some(&RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 120,
                 ..RelationshipTopologyEntry::default()
@@ -586,8 +586,8 @@ fn revision_adoption_marks_rollback_against_latest_adopted_revision() {
         }),
         Some(&RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -601,7 +601,7 @@ fn revision_adoption_marks_rollback_against_latest_adopted_revision() {
             }],
             updated_at: 120,
         }),
-        PersonalityRelationshipScope::Active("rel:qq:c1"),
+        PersonalityRelationshipScope::Active("rel:chat_channel:c1"),
         Some(&RecentPersonaEvidence {
             meaningful_turns: 6,
             repeated_priority_order: default_priority_constitution(),
@@ -611,8 +611,8 @@ fn revision_adoption_marks_rollback_against_latest_adopted_revision() {
         }),
         Some(&RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 120,
                 ..RelationshipTopologyEntry::default()
@@ -668,8 +668,8 @@ fn revision_gate_blocks_existing_core_without_multiturn_stability() {
         None,
         Some(&RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -683,7 +683,7 @@ fn revision_gate_blocks_existing_core_without_multiturn_stability() {
             }],
             updated_at: 60,
         }),
-        PersonalityRelationshipScope::Active("rel:qq:c1"),
+        PersonalityRelationshipScope::Active("rel:chat_channel:c1"),
         Some(&RecentPersonaEvidence {
             meaningful_turns: 2,
             repeated_priority_order: vec!["self_authored_core".to_string()],
@@ -692,8 +692,8 @@ fn revision_gate_blocks_existing_core_without_multiturn_stability() {
         }),
         Some(&RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 60,
                 ..RelationshipTopologyEntry::default()
@@ -780,8 +780,8 @@ fn revision_gate_rejects_operational_only_recent_persona_evidence() {
         None,
         Some(&RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -795,7 +795,7 @@ fn revision_gate_rejects_operational_only_recent_persona_evidence() {
             }],
             updated_at: 60,
         }),
-        PersonalityRelationshipScope::Active("rel:qq:c1"),
+        PersonalityRelationshipScope::Active("rel:chat_channel:c1"),
         Some(&RecentPersonaEvidence {
             meaningful_turns: 8,
             repeated_response_mode: "protective_brief".to_string(),
@@ -808,8 +808,8 @@ fn revision_gate_rejects_operational_only_recent_persona_evidence() {
         }),
         Some(&RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 60,
                 ..RelationshipTopologyEntry::default()
@@ -846,8 +846,8 @@ fn revision_gate_allows_scheduled_constitutional_review_without_new_upstream_inp
         None,
         Some(&RelationshipPortfolio {
             entries: vec![RelationshipPortfolioEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 governance_state: RelationshipGovernanceState::Maintain,
                 inheritance_mode: RelationshipInheritanceMode::Guarded,
@@ -861,12 +861,12 @@ fn revision_gate_allows_scheduled_constitutional_review_without_new_upstream_inp
             }],
             updated_at: 80,
         }),
-        PersonalityRelationshipScope::Active("rel:qq:c1"),
+        PersonalityRelationshipScope::Active("rel:chat_channel:c1"),
         None,
         Some(&RelationshipTopology {
             entries: vec![RelationshipTopologyEntry {
-                scope_id: "rel:qq:c1".to_string(),
-                channel: "qq".to_string(),
+                scope_id: "rel:chat_channel:c1".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "c1".to_string(),
                 last_user_turn_at: 80,
                 ..RelationshipTopologyEntry::default()

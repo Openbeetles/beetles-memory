@@ -1,25 +1,7 @@
 use crate::error::{Error, Result};
 use crate::memory::SessionStore;
 use crate::platform::ResponseBody;
-use std::collections::BTreeSet;
 use std::sync::Arc;
-
-pub struct ToolRegistry {
-    names: BTreeSet<String>,
-}
-
-impl ToolRegistry {
-    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
-        use crate::compact_runtime::CompactBTreeExt;
-        Self {
-            names: names.into_iter().collect_btree_set(),
-        }
-    }
-
-    pub fn get(&self, name: &str) -> Option<()> {
-        self.names.contains(name).then_some(())
-    }
-}
 
 pub trait ToolContext {
     fn get_with_headers(
@@ -45,7 +27,6 @@ pub trait Tool {
 }
 
 pub struct SessionManageTool {
-    #[allow(dead_code)]
     session: Arc<dyn SessionStore>,
 }
 

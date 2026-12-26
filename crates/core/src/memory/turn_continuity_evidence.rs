@@ -10,7 +10,6 @@ use super::{
 };
 
 /// Host-side relative storage namespace for compact terminal turn evidence.
-pub const REL_PATH_TURN_CONTINUITY_EVIDENCE: &str = "memory/turn_continuity_evidence";
 /// Maximum compact evidence records retained per relationship scope.
 pub const TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS: usize = 16;
 

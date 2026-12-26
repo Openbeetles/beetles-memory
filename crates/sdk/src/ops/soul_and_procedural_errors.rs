@@ -184,7 +184,7 @@ impl ProceduralLearningSdkError {
                 }
                 (Key::RepairRequired, Disposition::RepairRequired)
             }
-            Error::Storage { source, .. } | Error::Nvs { source, .. } => {
+            Error::Storage { source, .. } => {
                 if let Some(typed) = source
                     .as_ref()
                     .and_then(|source| classify_nested(source.as_ref()))
@@ -196,7 +196,7 @@ impl ProceduralLearningSdkError {
             Error::Io { source, .. } if source.kind() == std::io::ErrorKind::InvalidData => {
                 (Key::RepairRequired, Disposition::RepairRequired)
             }
-            Error::Io { .. } | Error::Esp { .. } | Error::Http { .. } => {
+            Error::Io { .. } | Error::Http { .. } => {
                 (Key::StoreUnavailable, Disposition::StoreCommitRejected)
             }
             Error::Conflict {

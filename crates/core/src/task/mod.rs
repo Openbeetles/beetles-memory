@@ -6,18 +6,12 @@ use crate::error::{Error, Result};
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 
-pub const REL_PATH_TASKS: &str = "memory/tasks.json";
 pub const MAX_TASK_TITLE_CHARS: usize = 120;
 pub const MAX_TASK_DETAIL_CHARS: usize = 512;
 pub const MAX_TASK_PROJECT_CHARS: usize = 80;
 pub const MAX_TASK_ID_CHARS: usize = 128;
 pub const MAX_TASK_CHANNEL_CHARS: usize = 32;
 pub const MAX_TASK_CHAT_ID_CHARS: usize = 160;
-pub const MAX_TASK_CALENDAR_EVENT_ID_CHARS: usize = 128;
-pub const MAX_TASK_CALENDAR_PROVIDER_CHARS: usize = 32;
-pub const MAX_TASK_CALENDAR_ACCOUNT_KEY_CHARS: usize = 128;
-pub const MAX_TASK_CALENDAR_TARGET_ID_CHARS: usize = 64;
-pub const MAX_TASK_CALENDAR_REMOTE_ID_CHARS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -62,26 +56,6 @@ pub struct TaskItem {
     pub due_at_unix_secs: u64,
     #[serde(default)]
     pub due_notified_at_unix_secs: u64,
-    #[serde(default)]
-    pub calendar_event_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub calendar_provider: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub calendar_account_key: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub calendar_calendar_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub calendar_remote_id: String,
-    #[serde(default)]
-    pub calendar_start_at_unix_secs: u64,
-    #[serde(default)]
-    pub calendar_end_at_unix_secs: u64,
-    #[serde(default)]
-    pub calendar_timezone: String,
-    #[serde(default)]
-    pub calendar_location: String,
-    #[serde(default)]
-    pub calendar_notes: String,
     #[serde(default)]
     pub completed_at_unix_secs: u64,
     #[serde(default)]
@@ -139,44 +113,6 @@ pub fn normalize_task_item(mut task: TaskItem) -> Result<TaskItem> {
     }
     task.detail = normalize_field(&task.detail, MAX_TASK_DETAIL_CHARS);
     task.project = normalize_field(&task.project, MAX_TASK_PROJECT_CHARS);
-    task.calendar_event_id =
-        normalize_field(&task.calendar_event_id, MAX_TASK_CALENDAR_EVENT_ID_CHARS);
-    task.calendar_provider =
-        normalize_field(&task.calendar_provider, MAX_TASK_CALENDAR_PROVIDER_CHARS);
-    task.calendar_account_key = normalize_field(
-        &task.calendar_account_key,
-        MAX_TASK_CALENDAR_ACCOUNT_KEY_CHARS,
-    );
-    task.calendar_calendar_id = normalize_field(
-        &task.calendar_calendar_id,
-        MAX_TASK_CALENDAR_TARGET_ID_CHARS,
-    );
-    task.calendar_remote_id =
-        normalize_field(&task.calendar_remote_id, MAX_TASK_CALENDAR_REMOTE_ID_CHARS);
-    task.calendar_timezone = normalize_field(&task.calendar_timezone, MAX_TASK_DETAIL_CHARS);
-    task.calendar_location = normalize_field(&task.calendar_location, MAX_TASK_DETAIL_CHARS);
-    task.calendar_notes = normalize_field(&task.calendar_notes, MAX_TASK_DETAIL_CHARS);
-
-    if task.calendar_start_at_unix_secs == 0 && task.calendar_end_at_unix_secs != 0 {
-        return Err(Error::config(
-            "task_item",
-            "calendar_start_at_unix_secs must be set when calendar_end_at_unix_secs is set",
-        ));
-    }
-    if task.calendar_start_at_unix_secs != 0 && task.calendar_end_at_unix_secs == 0 {
-        return Err(Error::config(
-            "task_item",
-            "calendar_end_at_unix_secs must be set when calendar_start_at_unix_secs is set",
-        ));
-    }
-    if task.calendar_start_at_unix_secs != 0
-        && task.calendar_end_at_unix_secs <= task.calendar_start_at_unix_secs
-    {
-        return Err(Error::config(
-            "task_item",
-            "calendar_end_at_unix_secs must be greater than calendar_start_at_unix_secs",
-        ));
-    }
     if task.due_at_unix_secs == 0 {
         task.due_notified_at_unix_secs = 0;
     }
@@ -239,6 +175,7 @@ fn normalize_field(value: &str, max_chars: usize) -> String {
 }
 
 /// Single bg-timer tick for due tasks. Claims due tasks and injects one system inbound message per task.
+#[cfg(test)]
 pub(crate) fn task_due_tick(
     task_store: &dyn TaskStore,
     inbound_tx: &crate::bus::SystemInboundTx,
@@ -309,25 +246,11 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn normalize_task_item_rejects_half_calendar_range() {
-        let err = normalize_task_item(TaskItem {
-            id: "task-1".to_string(),
-            channel: "qq".to_string(),
-            chat_id: "chat".to_string(),
-            title: "task".to_string(),
-            calendar_start_at_unix_secs: 100,
-            ..TaskItem::default()
-        })
-        .unwrap_err();
-        assert_eq!(err.stage(), "task_item");
-    }
-
-    #[test]
     fn filter_tasks_prefers_active_due_tasks() {
         let tasks = vec![
             TaskItem {
                 id: "b".to_string(),
-                channel: "qq".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "chat".to_string(),
                 title: "later".to_string(),
                 due_at_unix_secs: 200,
@@ -336,7 +259,7 @@ mod tests {
             },
             TaskItem {
                 id: "c".to_string(),
-                channel: "qq".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "chat".to_string(),
                 title: "done".to_string(),
                 status: TaskStatus::Completed,
@@ -347,7 +270,7 @@ mod tests {
             },
             TaskItem {
                 id: "a".to_string(),
-                channel: "qq".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "chat".to_string(),
                 title: "now".to_string(),
                 status: TaskStatus::InProgress,
@@ -367,7 +290,7 @@ mod tests {
         let tasks = (0..60)
             .map(|idx| TaskItem {
                 id: format!("task-{}", idx),
-                channel: "qq".to_string(),
+                channel: "chat_channel".to_string(),
                 chat_id: "chat".to_string(),
                 title: format!("task {}", idx),
                 updated_at: idx as u64,

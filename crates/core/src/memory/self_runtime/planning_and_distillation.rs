@@ -1196,10 +1196,8 @@ pub(super) fn execute_self_runtime_with_context(
         pulse.substantive_turns_since_l1 = 0;
         pulse.last_l1_pulse_at = payload.now_secs;
     }
-    crate::platform::task_wdt::feed_current_task();
     let prelude =
         refresh_world_and_autonomy(http, llm, &ctx, chat_id, payload, profile, state.as_ref());
-    crate::platform::task_wdt::feed_current_task();
     let action_results = execute_self_runtime_actions(
         http,
         llm,
@@ -1218,7 +1216,6 @@ pub(super) fn execute_self_runtime_with_context(
             pulse.last_l2_review_at = payload.now_secs;
         }
     }
-    crate::platform::task_wdt::feed_current_task();
     if let Some(decision) = action_results.decision.as_ref() {
         persist_self_runtime_continuity_capsules(
             ctx.continuity_capsule_store,
@@ -1228,7 +1225,6 @@ pub(super) fn execute_self_runtime_with_context(
             state.as_ref(),
             decision,
         )?;
-        crate::platform::task_wdt::feed_current_task();
     }
 
     let touch_self_continuity_result = touch_self_continuity_runtime(
@@ -1249,7 +1245,6 @@ pub(super) fn execute_self_runtime_with_context(
         );
         staged
     });
-    crate::platform::task_wdt::feed_current_task();
     if matches!(payload.trigger, SelfRuntimeTrigger::IdleTick) {
         if idle_memory_hygiene_budget_allows_run(ctx.resource_snapshot, ctx.host_environment) {
             let _ = run_memory_hygiene_jobs(
@@ -1266,7 +1261,6 @@ pub(super) fn execute_self_runtime_with_context(
                 profile,
                 payload.now_secs,
             );
-            crate::platform::task_wdt::feed_current_task();
         } else {
             log::debug!(
                 "[self_runtime] skip idle memory hygiene this tick because write budget is reserved"

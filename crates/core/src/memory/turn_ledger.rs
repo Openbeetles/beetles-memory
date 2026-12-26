@@ -15,8 +15,6 @@ use super::{
     RECENT_PERSONA_EVIDENCE_MEANINGFUL_TURNS,
 };
 
-pub const REL_PATH_TURN_LEDGERS: &str = "memory/turn_ledgers";
-pub const REL_PATH_TURN_LEDGER_HISTORY: &str = "memory/turn_ledger_history";
 const TURN_LEDGER_PREVIEW_MAX_CHARS: usize = 240;
 const TURN_LEDGER_REASON_MAX_CHARS: usize = 96;
 const TURN_PERSONA_TEXT_MAX_CHARS: usize = 160;

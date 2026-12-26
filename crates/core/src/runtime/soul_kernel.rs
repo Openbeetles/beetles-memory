@@ -19,30 +19,12 @@ use crate::runtime::continuity_flush::{
     ContinuitySnapshotBundle, REL_PATH_REBOOT_CONTINUITY_BUNDLE,
 };
 use serde::{Deserialize, Serialize};
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-use std::sync::{Mutex, OnceLock};
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-use std::time::{Duration, Instant};
 
 const SOUL_KERNEL_ACTIVE_WINDOW_SECS: u64 = 7 * 86_400;
 const SOUL_KERNEL_ACTIVE_CHAT_LIMIT: usize = 4;
 const SOUL_KERNEL_KEY_MEMORY_SCAN_LIMIT: usize = 64;
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-const SOUL_KERNEL_STATUS_CACHE_TTL: Duration = Duration::from_secs(30);
 
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-#[derive(Clone, Debug)]
-struct CachedSoulKernelStatus {
-    cached_at: Instant,
-    status: SoulKernelStatus,
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-static SOUL_KERNEL_STATUS_CACHE: OnceLock<Mutex<Option<CachedSoulKernelStatus>>> = OnceLock::new();
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-static RUNTIME_BUNDLE_STATUS_CACHE: OnceLock<Mutex<Option<SoulKernelRuntimeBundleStatus>>> =
-    OnceLock::new();
-
+#[cfg(test)]
 fn append_reboot_recovery_workflow_audit(
     disposition: crate::runtime::WorkflowDisposition,
     rationale: &str,
@@ -746,17 +728,7 @@ fn read_runtime_bundle_status(
     state_fs: &dyn StateFs,
     subject_id: &str,
 ) -> SoulKernelRuntimeBundleStatus {
-    #[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-    if let Some(status) = cached_runtime_bundle_status(subject_id) {
-        return status;
-    }
-
-    let status = runtime_bundle_status_from_load_result(&load_runtime_bundle(state_fs), subject_id);
-
-    #[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-    update_runtime_bundle_status_cache(&status);
-
-    status
+    runtime_bundle_status_from_load_result(&load_runtime_bundle(state_fs), subject_id)
 }
 
 fn runtime_bundle_status_from_load_result(
@@ -847,76 +819,6 @@ fn push_layer_degradation(layer_name: &str, status: &SoulKernelLayerStatus, out:
 fn dedup_strings(values: &mut Vec<String>) {
     values.compact_sort();
     values.dedup();
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn soul_kernel_status_cache() -> &'static Mutex<Option<CachedSoulKernelStatus>> {
-    SOUL_KERNEL_STATUS_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn runtime_bundle_status_cache() -> &'static Mutex<Option<SoulKernelRuntimeBundleStatus>> {
-    RUNTIME_BUNDLE_STATUS_CACHE.get_or_init(|| Mutex::new(None))
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn cached_platform_soul_kernel_status() -> Option<SoulKernelStatus> {
-    let guard = soul_kernel_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let cached = guard.as_ref()?;
-    (cached.cached_at.elapsed() <= SOUL_KERNEL_STATUS_CACHE_TTL).then(|| cached.status.clone())
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn cached_runtime_bundle_status(subject_id: &str) -> Option<SoulKernelRuntimeBundleStatus> {
-    runtime_bundle_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
-        .filter(|status| status.subject_id == subject_id.trim())
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn update_runtime_bundle_status_cache(status: &SoulKernelRuntimeBundleStatus) {
-    let mut guard = runtime_bundle_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    *guard = Some(status.clone());
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn update_platform_soul_kernel_status_cache(status: &SoulKernelStatus) {
-    let mut guard = soul_kernel_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    *guard = Some(CachedSoulKernelStatus {
-        cached_at: Instant::now(),
-        status: status.clone(),
-    });
-    update_runtime_bundle_status_cache(&status.runtime_bundle);
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn clear_platform_soul_kernel_status_cache() {
-    let mut guard = soul_kernel_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    *guard = None;
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-fn clear_runtime_bundle_status_cache() {
-    let mut guard = runtime_bundle_status_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    *guard = None;
-}
-
-#[cfg(any(target_arch = "xtensa", target_arch = "riscv32"))]
-pub(crate) fn invalidate_platform_soul_kernel_status_cache() {
-    clear_platform_soul_kernel_status_cache();
-    clear_runtime_bundle_status_cache();
 }
 
 #[cfg(test)]

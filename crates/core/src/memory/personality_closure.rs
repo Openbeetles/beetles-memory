@@ -893,7 +893,7 @@ mod tests {
     fn runtime_gate_turns_conservative_when_closure_is_not_ready() {
         let mut inspection = PersonalityGovernanceInspection {
             subject_id: "board".to_string(),
-            relationship_scope_id: "rel:qq:chat".to_string(),
+            relationship_scope_id: "rel:chat_channel:chat".to_string(),
             core_revision_governance: CoreRevisionGovernanceDigest::default(),
             relationship_audit: Some(RelationshipConstitutionAudit::default()),
             closure: PersonalityClosureReport {

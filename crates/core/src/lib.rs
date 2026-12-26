@@ -24,10 +24,10 @@ pub mod reasoning;
 pub mod reminder;
 pub mod resource;
 pub mod runtime;
-pub mod state;
 pub mod task;
 pub mod task_execution;
-pub mod tools;
+#[cfg(test)]
+mod tools;
 pub mod util;
 
 pub use budget::{

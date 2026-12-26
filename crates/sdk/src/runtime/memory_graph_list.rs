@@ -58,10 +58,6 @@ fn safe_read_error(error: Error) -> Error {
             source: None,
             stage,
         },
-        Error::Nvs { .. } => Error::Nvs {
-            source: None,
-            stage,
-        },
         Error::Other { .. } => Error::config_code(stage, "graph_read_failed"),
         error => error,
     }

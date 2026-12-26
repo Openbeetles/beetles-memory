@@ -981,7 +981,7 @@ fn select_active_chat_ids_is_bound_to_requested_subject_in_both_directions() {
 fn select_personality_governance_targets_falls_back_to_anchor_when_rankers_skip_relation() {
     let continuity = SelfContinuity {
         last_user_chat_id: "chat-a".to_string(),
-        last_user_channel: "qq".to_string(),
+        last_user_channel: "chat_channel".to_string(),
         updated_at: 950,
         ..SelfContinuity::default()
     };
@@ -1015,14 +1015,14 @@ fn select_personality_governance_targets_falls_back_to_anchor_when_rankers_skip_
 fn select_personality_governance_targets_prefers_ranked_exact_relation_before_anchor() {
     let continuity = SelfContinuity {
         last_user_chat_id: "chat-a".to_string(),
-        last_user_channel: "qq".to_string(),
+        last_user_channel: "chat_channel".to_string(),
         updated_at: 950,
         ..SelfContinuity::default()
     };
     let portfolio = RelationshipPortfolio {
         entries: vec![crate::memory::RelationshipPortfolioEntry {
-            scope_id: "rel:qq:chat-a".to_string(),
-            channel: "qq".to_string(),
+            scope_id: "rel:chat_channel:chat-a".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "chat-a".to_string(),
             governance_state: crate::memory::RelationshipGovernanceState::Repair,
             inheritance_mode: crate::memory::RelationshipInheritanceMode::Guarded,
@@ -1041,7 +1041,7 @@ fn select_personality_governance_targets_prefers_ranked_exact_relation_before_an
         select_personality_governance_targets(Some(&continuity), Some(&portfolio), None, 1_000, 1);
 
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].scope_id, "rel:qq:chat-a");
+    assert_eq!(selected[0].scope_id, "rel:chat_channel:chat-a");
     assert!(selected[0].reason.contains("preferred_relation"));
 }
 
@@ -1049,14 +1049,14 @@ fn select_personality_governance_targets_prefers_ranked_exact_relation_before_an
 fn select_personality_governance_targets_deduplicates_portfolio_and_topology_hits() {
     let continuity = SelfContinuity {
         last_user_chat_id: "chat-a".to_string(),
-        last_user_channel: "qq".to_string(),
+        last_user_channel: "chat_channel".to_string(),
         updated_at: 980,
         ..SelfContinuity::default()
     };
     let portfolio = RelationshipPortfolio {
         entries: vec![crate::memory::RelationshipPortfolioEntry {
-            scope_id: "rel:qq:chat-a".to_string(),
-            channel: "qq".to_string(),
+            scope_id: "rel:chat_channel:chat-a".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "chat-a".to_string(),
             governance_state: crate::memory::RelationshipGovernanceState::Repair,
             inheritance_mode: crate::memory::RelationshipInheritanceMode::Guarded,
@@ -1072,8 +1072,8 @@ fn select_personality_governance_targets_deduplicates_portfolio_and_topology_hit
     };
     let topology = RelationshipTopology {
         entries: vec![crate::memory::RelationshipTopologyEntry {
-            scope_id: "rel:qq:chat-a".to_string(),
-            channel: "qq".to_string(),
+            scope_id: "rel:chat_channel:chat-a".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "chat-a".to_string(),
             last_active_at: 980,
             last_user_turn_at: 980,
@@ -1092,6 +1092,6 @@ fn select_personality_governance_targets_deduplicates_portfolio_and_topology_hit
     );
 
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].scope_id, "rel:qq:chat-a");
+    assert_eq!(selected[0].scope_id, "rel:chat_channel:chat-a");
     assert!(selected[0].reason.contains("repair"));
 }

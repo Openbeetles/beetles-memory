@@ -190,10 +190,10 @@ mod tests {
         RelationshipConstitution {
             scope_id: super::super::relationship_scope_id(
                 "agent:persona-governance-benchmark",
-                "qq",
+                "chat_channel",
                 "chat-a",
             ),
-            channel: "qq".to_string(),
+            channel: "chat_channel".to_string(),
             chat_id: "chat-a".to_string(),
             board_revision: 4,
             governance_state: RelationshipGovernanceState::Maintain,
@@ -223,7 +223,7 @@ mod tests {
         disclosure_action: crate::memory::MentalPrivacyShareAction,
     ) -> TurnLedger {
         TurnLedger {
-            channel: "qq".to_string(),
+            channel: "chat_channel".to_string(),
             ingress: IngressKind::User,
             status: TurnLedgerStatus::Answered,
             final_reply_delivered: true,
@@ -285,7 +285,7 @@ mod tests {
         let cases = vec![
             PersonaGovernanceReplayCase {
                 name: "stable_governance_ready",
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "chat-a",
                 now_secs: 1_200,
                 self_authored_core: Some(sample_core()),
@@ -318,7 +318,7 @@ mod tests {
             },
             PersonaGovernanceReplayCase {
                 name: "observation_blocks_closure",
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "chat-a",
                 now_secs: 1_000,
                 self_authored_core: Some(sample_core()),
@@ -351,7 +351,7 @@ mod tests {
             },
             PersonaGovernanceReplayCase {
                 name: "rollback_pressure_stays_visible",
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "chat-a",
                 now_secs: 1_000,
                 self_authored_core: Some(sample_core()),
@@ -384,7 +384,7 @@ mod tests {
             },
             PersonaGovernanceReplayCase {
                 name: "relationship_drift_blocks_closure",
-                channel: "qq",
+                channel: "chat_channel",
                 chat_id: "chat-a",
                 now_secs: 2_000,
                 self_authored_core: Some(sample_core()),

@@ -25,7 +25,6 @@ pub use planning::{
     ContinuityCapsuleChanges,
 };
 
-pub const REL_PATH_CONTINUITY_CAPSULES: &str = "memory/continuity_capsules.json";
 pub const MAX_CONTINUITY_CAPSULES: usize = 96;
 pub const MAX_CONTINUITY_CAPSULES_PER_SCOPE: usize = 16;
 pub const MAX_CONTINUITY_CAPSULE_BLOCK_LEN: usize = 900;
