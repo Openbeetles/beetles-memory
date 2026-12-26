@@ -565,4 +565,33 @@ mod tests {
         assert!(json::from_str::<serde_json::Value>(&deep_arr).is_err());
         assert!(json::from_slice::<serde_json::Value>(deep_arr.as_bytes()).is_err());
     }
+
+    #[test]
+    fn compact_json_primitive_and_option_map_keys_round_trip_with_serde_json_parity() {
+        fn assert_key_parity<K>(entries: &[(K, u32)])
+        where
+            K: Ord + Clone + core::fmt::Debug + Serialize + serde::de::DeserializeOwned,
+        {
+            let map: std::collections::BTreeMap<K, u32> = entries.iter().cloned().collect();
+            let compact_bytes = json::to_vec(&map).expect("compact serialize map");
+            let std_bytes = serde_json::to_vec(&map).expect("serde_json serialize map");
+            assert_eq!(compact_bytes, std_bytes);
+            let parsed: std::collections::BTreeMap<K, u32> =
+                json::from_slice(&compact_bytes).expect("compact deserialize map");
+            assert_eq!(parsed, map);
+        }
+
+        assert_key_parity(&[(false, 1), (true, 2)]);
+        assert_key_parity(&[(i8::MIN, 1), (0_i8, 2), (i8::MAX, 3)]);
+        assert_key_parity(&[(i16::MIN, 1), (i16::MAX, 2)]);
+        assert_key_parity(&[(i32::MIN, 1), (i32::MAX, 2)]);
+        assert_key_parity(&[(i64::MIN, 1), (i64::MAX, 2)]);
+        assert_key_parity(&[(i128::MIN, 1), (-1_i128, 2), (0_i128, 3), (i128::MAX, 4)]);
+        assert_key_parity(&[(0_u8, 1), (u8::MAX, 2)]);
+        assert_key_parity(&[(0_u16, 1), (u16::MAX, 2)]);
+        assert_key_parity(&[(0_u32, 1), (u32::MAX, 2)]);
+        assert_key_parity(&[(0_u64, 1), (u64::MAX, 2)]);
+        assert_key_parity(&[(0_u128, 1), (u128::MAX, 2)]);
+        assert_key_parity(&[(Some(7_u32), 1), (Some(42_u32), 2)]);
+    }
 }

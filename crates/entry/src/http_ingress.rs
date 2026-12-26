@@ -620,10 +620,13 @@ fn parse_http_head_bytes(
         .ok_or_else(|| EntryHttpIngressError::invalid_request("invalid HTTP method"))?;
     let target = request_parts
         .next()
-        .filter(|value| {
-            !value.is_empty() && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-        })
-        .ok_or_else(|| EntryHttpIngressError::invalid_request("invalid HTTP request target"))?;
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| EntryHttpIngressError::invalid_request("missing HTTP request target"))?;
+    if !target.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+        return Err(EntryHttpIngressError::invalid_request(
+            "invalid HTTP request target",
+        ));
+    }
     if request_parts.next() != Some("HTTP/1.1") || request_parts.next().is_some() {
         return Err(EntryHttpIngressError::invalid_request(
             "request line must use exact HTTP/1.1 framing",

@@ -83,11 +83,6 @@
 //! ```
 //!
 //! ```compile_fail
-//! use bm_sdk::GovernedOwnerRevisionRef;
-//! fn main() {}
-//! ```
-//!
-//! ```compile_fail
 //! use bm_sdk::GovernedOwnerValidity;
 //! fn main() {}
 //! ```

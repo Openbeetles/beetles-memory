@@ -88,6 +88,31 @@ fn push_i64(buf: &mut Vec<u8>, v: i64) {
 }
 
 #[inline(never)]
+fn push_u128(buf: &mut Vec<u8>, mut v: u128) {
+    let mut tmp = [0u8; 40];
+    let mut pos = tmp.len();
+    loop {
+        pos -= 1;
+        tmp[pos] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    buf.extend_from_slice(&tmp[pos..]);
+}
+
+#[inline(never)]
+fn push_i128(buf: &mut Vec<u8>, v: i128) {
+    if v < 0 {
+        buf.push(b'-');
+        push_u128(buf, v.wrapping_neg() as u128);
+    } else {
+        push_u128(buf, v as u128);
+    }
+}
+
+#[inline(never)]
 fn push_f64(buf: &mut Vec<u8>, v: f64) -> serde_json::Result<()> {
     if v.is_nan() || v.is_infinite() {
         buf.extend_from_slice(b"null");
@@ -551,6 +576,12 @@ impl<'a> ser::Serializer for CompactMapKeySerializer<'a> {
         self.0.push(b'"');
         Ok(())
     }
+    fn serialize_i128(self, v: i128) -> serde_json::Result<()> {
+        self.0.push(b'"');
+        push_i128(self.0, v);
+        self.0.push(b'"');
+        Ok(())
+    }
     fn serialize_u8(self, v: u8) -> serde_json::Result<()> {
         self.serialize_u64(v as u64)
     }
@@ -563,6 +594,12 @@ impl<'a> ser::Serializer for CompactMapKeySerializer<'a> {
     fn serialize_u64(self, v: u64) -> serde_json::Result<()> {
         self.0.push(b'"');
         push_u64(self.0, v);
+        self.0.push(b'"');
+        Ok(())
+    }
+    fn serialize_u128(self, v: u128) -> serde_json::Result<()> {
+        self.0.push(b'"');
+        push_u128(self.0, v);
         self.0.push(b'"');
         Ok(())
     }

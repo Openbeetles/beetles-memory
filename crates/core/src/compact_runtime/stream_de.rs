@@ -474,18 +474,45 @@ impl<'de> de::Deserializer<'de> for StreamKeyDeserializer<'de> {
     ) -> serde_json::Result<V::Value> {
         visitor.visit_newtype_struct(self)
     }
-    fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
-        visitor.visit_u64(self.0.parse().map_err(|_| de_err("invalid u64 key"))?)
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_bool(self.0.parse().map_err(|_| de_err("invalid bool key"))?)
+    }
+    fn deserialize_i8<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_i8(self.0.parse().map_err(|_| de_err("invalid i8 key"))?)
+    }
+    fn deserialize_i16<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_i16(self.0.parse().map_err(|_| de_err("invalid i16 key"))?)
+    }
+    fn deserialize_i32<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_i32(self.0.parse().map_err(|_| de_err("invalid i32 key"))?)
     }
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
         visitor.visit_i64(self.0.parse().map_err(|_| de_err("invalid i64 key"))?)
     }
+    fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_i128(self.0.parse().map_err(|_| de_err("invalid i128 key"))?)
+    }
+    fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_u8(self.0.parse().map_err(|_| de_err("invalid u8 key"))?)
+    }
+    fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_u16(self.0.parse().map_err(|_| de_err("invalid u16 key"))?)
+    }
     fn deserialize_u32<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
         visitor.visit_u32(self.0.parse().map_err(|_| de_err("invalid u32 key"))?)
     }
+    fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_u64(self.0.parse().map_err(|_| de_err("invalid u64 key"))?)
+    }
+    fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_u128(self.0.parse().map_err(|_| de_err("invalid u128 key"))?)
+    }
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> serde_json::Result<V::Value> {
+        visitor.visit_some(self)
+    }
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i128 u8 u16 u128 f32 f64 char str string bytes byte_buf
-        option unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
+        f32 f64 char str string bytes byte_buf
+        unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
     }
 }
 

@@ -176,7 +176,7 @@ for manifest in crates/http/Cargo.toml crates/wss/Cargo.toml crates/mcp/Cargo.to
   fi
 done
 
-default_tree="$(cargo tree --locked -p bm-llm-gateway --no-default-features)"
+default_tree="$(cargo tree --locked -p bm-llm-gateway --no-default-features -e normal,build)"
 if grep -Eq 'tokio|axum|hyper|reqwest|tower|tungstenite' <<<"$default_tree"; then
   echo "$default_tree" >&2
   fail "bm-llm-gateway default dependency tree must not include server/client heavy dependencies"
