@@ -22,6 +22,7 @@ mod source_dependents;
 pub use source_dependents::*;
 mod production;
 pub use production::*;
+mod transitions;
 
 use crate::error::{Error, Result};
 use crate::memory::{GovernedMemoryOwnerPlane, GovernedOwnerRevisionRef};

@@ -2740,3 +2740,152 @@ fn pfi2_subject_tool_reduction_preserves_real_chat_identity_and_stale_decisions(
     )
     .is_err());
 }
+
+#[test]
+fn v04_v05_procedural_job_in_place_fsm_clamps_non_receipt_and_keeps_receipt_exact() {
+    use bm_core::memory::*;
+
+    let identity = ProceduralFeedbackIdentityV1::new(
+        "space-a",
+        "agent-a",
+        "sdk.direct",
+        "chat-a",
+        "conversation-v04",
+        "turn-v04",
+    )
+    .expect("identity");
+    let created = 1_800_000_000_u64;
+    let pending =
+        ProceduralFeedbackJobV2::pending(identity, 1, digest('1'), digest('2'), 3, 2, created)
+            .expect("pending job");
+
+    // V-05: claim keeps strict `now >= self.updated_at` guard (never silently clamps).
+    assert!(pending
+        .claim("worker-a", created + 60, created - 10)
+        .is_err());
+
+    let leased = pending
+        .claim("worker-a", created + 60, created)
+        .expect("claim at created");
+
+    // V-04: apply_retry clamps clock rollback to `created` while using exponential backoff.
+    let mut retrying = leased.clone();
+    retrying
+        .apply_retry(
+            "worker-a",
+            1,
+            ProceduralFeedbackErrorClassV1::StoreUnavailable,
+            created - 100,
+        )
+        .expect("retry under clock rollback");
+    assert_eq!(retrying.status, ProceduralFeedbackJobStatusV1::RetryWaiting);
+    assert_eq!(retrying.updated_at, created);
+    assert_eq!(retrying.next_attempt_at, Some((created - 100) + 5));
+    retrying.validate().unwrap();
+
+    // V-04: apply_terminate clamps clock rollback (`AuthorityDenied` on Feedback -> Cancelled).
+    let mut terminated = leased.clone();
+    terminated
+        .apply_terminate(
+            "worker-a",
+            1,
+            ProceduralFeedbackErrorClassV1::AuthorityDenied,
+            0,
+        )
+        .expect("terminate under zero clock");
+    assert_eq!(terminated.status, ProceduralFeedbackJobStatusV1::Cancelled);
+    assert_eq!(terminated.updated_at, created);
+    assert_eq!(terminated.terminal_at, Some(created));
+    terminated.validate().unwrap();
+
+    // V-04: apply_cancel on Reconcile job with checkpoint.updated_at > now_secs clamps safely.
+    let scope = ProceduralSubjectScopeV1 {
+        memory_space_id: "space-a".into(),
+        mounted_subject_id: "agent-a".into(),
+    };
+    let prod_scope = ProceduralProducerScopeV1 {
+        memory_space_id: "space-a".into(),
+        mounted_subject_id: "agent-a".into(),
+        channel_id: "sdk.direct".into(),
+        chat_id: "chat-a".into(),
+    };
+    let root = ProceduralSubjectValidityRootV1::initialize(scope.clone(), prod_scope, 2).unwrap();
+    let source = ProceduralReconciliationWorkV1 {
+        scope,
+        target_epoch: 2,
+        trigger: ProceduralReconciliationTriggerV1::SourceChange {
+            transaction_id: "tx-v04-reconcile".into(),
+            operation: None,
+            changes: vec![pfi2_source_deletion()],
+        },
+    };
+    let root = root.begin(&source, 2).unwrap();
+    let mut rec_job = ProceduralFeedbackJobV2::pending_work(
+        ProceduralLearningWorkV1::Reconcile {
+            source: source.clone(),
+        },
+        5,
+        created,
+    )
+    .expect("reconcile job");
+    let mut rec_leased = rec_job
+        .claim("worker-a", created + 60, created + 5)
+        .expect("claim reconcile");
+    let mut checkpoint = ProceduralReconciliationCheckpointV1::begin(
+        &source,
+        &root,
+        ProceduralReconciliationManifestPinsV1 {
+            agent_tool: ProceduralReconciliationManifestPinV1::Absent,
+            runtime_skill: ProceduralReconciliationManifestPinV1::Absent,
+        },
+        created + 10,
+    )
+    .expect("checkpoint");
+    checkpoint.page_number = 1;
+    checkpoint.cursor = ProceduralReconciliationCursorV1::RuntimeSkill { after: None };
+    checkpoint.content_digest = checkpoint.canonical_digest().unwrap();
+    let page_auth =
+        ProceduralReconciliationPageAuthorityV1::for_claim(&rec_leased, "agent-a").unwrap();
+    let continued = rec_leased
+        .continue_reconciliation(
+            checkpoint,
+            page_auth,
+            "worker-a",
+            rec_leased.lease_epoch,
+            created + 10,
+        )
+        .expect("continue reconciliation");
+    // V-05: continue_reconciliation rejects clock rollback (now < updated_at).
+    let next_claimed = continued
+        .claim("worker-a", created + 90, created + 10)
+        .unwrap();
+    let mut rollback_cp = continued.checkpoint.clone().unwrap();
+    rollback_cp.page_number = 2;
+    rollback_cp.updated_at = created + 1;
+    rollback_cp.content_digest = rollback_cp.canonical_digest().unwrap();
+    let next_auth =
+        ProceduralReconciliationPageAuthorityV1::for_claim(&next_claimed, "agent-a").unwrap();
+    assert!(next_claimed
+        .continue_reconciliation(
+            rollback_cp,
+            next_auth,
+            "worker-a",
+            next_claimed.lease_epoch,
+            created + 1,
+        )
+        .is_err());
+
+    rec_job = continued;
+    assert!(rec_job
+        .apply_cancel(0, "procedural_reconciliation_supersede")
+        .expect("cancel reconcile under zero clock"));
+    assert_eq!(rec_job.status, ProceduralFeedbackJobStatusV1::Cancelled);
+    assert_eq!(rec_job.updated_at, created + 10);
+    assert_eq!(rec_job.terminal_at, Some(created + 10));
+    rec_job.validate().unwrap();
+    // Idempotent second cancel returns Ok(false).
+    assert!(!rec_job
+        .apply_cancel(0, "procedural_reconciliation_supersede")
+        .expect("idempotent cancel"));
+    rec_leased.apply_cancel(0, "test").unwrap();
+}

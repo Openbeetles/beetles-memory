@@ -185,3 +185,236 @@ fn governance_scope_index_is_exact_bounded_and_active_only() {
     }
     assert!(index.validate().is_err());
 }
+
+fn attempt_authority(
+    binding_id: &str,
+    model_id: &str,
+) -> bm_core::memory::PostTurnGovernanceAttemptAuthorityV3 {
+    bm_core::memory::PostTurnGovernanceAttemptAuthorityV3 {
+        binding_id: binding_id.to_string(),
+        binding_revision: 1,
+        model_id: model_id.to_string(),
+        privacy_authority: PostTurnGovernancePrivacyAuthorityV1 {
+            policy_schema_version: 1,
+            exact_policy_digest:
+                "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                    .to_string(),
+        },
+        transcript_lifecycle_revision: 1,
+        disclosure_authority_digest:
+            "sha256:4444444444444444444444444444444444444444444444444444444444444444".to_string(),
+    }
+}
+
+#[test]
+fn v01_governance_job_transitions_clamp_clock_rollback_and_preserve_validate() {
+    use bm_core::memory::{
+        PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
+        PostTurnGovernanceExecutionBlockAuthorityV1, PostTurnGovernanceMethodApplicationV1,
+        PostTurnGovernanceReceiptV4,
+    };
+
+    let created = 1_800_000_000_u64;
+    let rolled_back = created - 500;
+    let auth = attempt_authority("binding-a", "model-a");
+
+    // 1. Unbound -> claim under rolled-back clock -> renew -> retry -> claim -> complete
+    let mut job = governance_job("conv-v01-a");
+    job.apply_claim("worker-a", rolled_back + 60, auth.clone(), rolled_back)
+        .expect("claim under clock rollback");
+    assert_eq!(job.updated_at, created);
+    assert_eq!(job.next_attempt_at, None);
+    job.validate().unwrap();
+
+    // Renew with non-extending deadline preserves stage "post_turn_governance_renew".
+    let err = job
+        .apply_renew_lease("worker-a", 1, rolled_back + 60, rolled_back)
+        .expect_err("non-extending renew must fail");
+    assert_eq!(err.stage(), "post_turn_governance_renew");
+    job.apply_renew_lease("worker-a", 1, rolled_back + 120, rolled_back)
+        .expect("renew under clock rollback");
+    assert_eq!(job.updated_at, created);
+
+    // Retry under zero clock still clamps updated_at to created and uses exponential backoff (5s).
+    let exhausted = job
+        .apply_retry(
+            "worker-a",
+            1,
+            PostTurnGovernanceErrorClassV2::ServiceUnavailable,
+            PostTurnGovernanceFailureStage::ResponseBodyRead,
+            PostTurnGovernanceFailureCode::ResponseBodyReadFailed,
+            0,
+        )
+        .expect("retry under zero clock");
+    assert!(!exhausted);
+    assert_eq!(job.updated_at, created);
+    assert_eq!(job.next_attempt_at, Some(5));
+    assert_eq!(job.blocking_reason.as_deref(), Some("retry_backoff"));
+
+    // Re-claim at t=10 (still < created), then complete under rolled-back clock -> clears stale errors.
+    job.apply_claim("worker-a", 100, auth.clone(), 10)
+        .expect("second claim");
+    let receipt = PostTurnGovernanceReceiptV4::new(
+        &job.job_id,
+        "tx-v01-complete",
+        "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        10,
+        PostTurnGovernanceDecisionSummaryV1 {
+            accepted_count: 0,
+            rejected_count: 0,
+            deferred_count: 0,
+            disposition: PostTurnGovernanceDecisionDispositionV1::NoCandidates,
+            plane_count: 0,
+            plane_digest: "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+                .to_string(),
+        },
+        PostTurnGovernanceMethodApplicationV1::None,
+    )
+    .expect("receipt");
+    job.apply_complete("worker-a", 2, receipt, 10)
+        .expect("complete under clock rollback");
+    assert_eq!(job.status, PostTurnGovernanceJobStatusV2::Succeeded);
+    assert_eq!(job.updated_at, created);
+    assert_eq!(job.terminal_at, Some(created));
+    assert_eq!(job.next_attempt_at, None);
+    assert_eq!(job.last_error_class, None);
+    assert_eq!(job.blocking_reason, None);
+    job.validate().unwrap();
+
+    // 2. Block (idempotent ignoring blocked_at) -> credential resume -> permission block -> permission resume -> dead_letter
+    let mut job2 = governance_job("conv-v01-b");
+    let cred_id = "sha256:8888888888888888888888888888888888888888888888888888888888888888";
+    let cred_block_1 = PostTurnGovernanceExecutionBlockAuthorityV1 {
+        binding_id: Some("binding-a".to_string()),
+        binding_revision: Some(1),
+        credential_ref_safe_id: Some(cred_id.to_string()),
+        typed_block_reason: PostTurnGovernanceExecutionBlockReasonV1::CredentialMissing,
+        credential_generation: Some(1),
+        provider_permission_generation: None,
+        blocked_at: 100,
+    };
+    let cred_block_2 = PostTurnGovernanceExecutionBlockAuthorityV1 {
+        blocked_at: 200,
+        ..cred_block_1.clone()
+    };
+    assert!(job2
+        .apply_block(
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+            cred_block_1.typed_block_reason.as_str(),
+            Some(cred_block_1),
+            0,
+        )
+        .expect("first block"));
+    assert_eq!(job2.updated_at, created);
+    assert!(!job2
+        .apply_block(
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+            cred_block_2.typed_block_reason.as_str(),
+            Some(cred_block_2),
+            0,
+        )
+        .expect("idempotent block ignoring blocked_at"));
+    job2.apply_resume_for_credential(cred_id, 2, 0)
+        .expect("credential resume under zero clock");
+    assert_eq!(job2.status, PostTurnGovernanceJobStatusV2::Pending);
+    assert_eq!(job2.updated_at, created);
+
+    let perm_block = PostTurnGovernanceExecutionBlockAuthorityV1 {
+        binding_id: Some("binding-a".to_string()),
+        binding_revision: Some(1),
+        credential_ref_safe_id: None,
+        typed_block_reason: PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied,
+        credential_generation: None,
+        provider_permission_generation: Some(2),
+        blocked_at: 100,
+    };
+    assert!(job2
+        .apply_block(
+            PostTurnGovernanceJobStatusV2::BlockedPolicy,
+            perm_block.typed_block_reason.as_str(),
+            Some(perm_block),
+            0,
+        )
+        .expect("policy block"));
+    assert!(job2
+        .apply_resume_for_provider_permission("binding-a", 1, 2, 0)
+        .is_err());
+    job2.apply_resume_for_provider_permission("binding-a", 1, 3, 0)
+        .expect("permission resume");
+    assert_eq!(job2.last_provider_permission_recovery_generation, Some(3));
+    assert_eq!(job2.updated_at, created);
+
+    job2.apply_claim("worker-b", 50, auth, 10)
+        .expect("claim before dead_letter");
+    job2.apply_dead_letter(
+        "worker-b",
+        1,
+        PostTurnGovernanceErrorClassV2::SchemaViolation,
+        PostTurnGovernanceFailureStage::ModelResponseDecode,
+        PostTurnGovernanceFailureCode::InputContractRejected,
+        "malformed",
+        0,
+    )
+    .expect("dead_letter under zero clock");
+    assert_eq!(job2.status, PostTurnGovernanceJobStatusV2::DeadLetter);
+    assert_eq!(job2.updated_at, created);
+    assert_eq!(job2.terminal_at, Some(created));
+    job2.validate().unwrap();
+}
+
+#[test]
+fn v02_governance_job_attempt_authority_pinning_matches_transition_contract() {
+    let auth_a = attempt_authority("binding-a", "model-a");
+    let auth_b = attempt_authority("binding-a", "model-b");
+
+    // Retry retains attempt_authority and rejects swapping to auth_b on next claim.
+    let mut job = governance_job("conv-v02-retry");
+    job.apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    job.apply_retry(
+        "w1",
+        1,
+        PostTurnGovernanceErrorClassV2::ServiceUnavailable,
+        PostTurnGovernanceFailureStage::ResponseBodyRead,
+        PostTurnGovernanceFailureCode::ResponseBodyReadFailed,
+        1_800_000_010,
+    )
+    .unwrap();
+    assert_eq!(job.attempt_authority.as_ref(), Some(&auth_a));
+    assert!(job
+        .apply_claim("w2", 1_800_000_090, auth_b.clone(), 1_800_000_020)
+        .is_err());
+
+    // Yield and shutdown_release clear attempt_authority and refund attempt_count.
+    let mut yield_job = governance_job("conv-v02-yield");
+    yield_job
+        .apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    yield_job
+        .apply_yield("w1", 1, 15, 1_800_000_005)
+        .expect("yield");
+    assert_eq!(yield_job.attempt_authority, None);
+    assert_eq!(yield_job.attempt_count, 0);
+
+    let mut shutdown_job = governance_job("conv-v02-shutdown");
+    shutdown_job
+        .apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    assert!(shutdown_job
+        .apply_shutdown_release("w1", 1, 1_800_000_005)
+        .expect("shutdown release"));
+    assert_eq!(shutdown_job.attempt_authority, None);
+    assert_eq!(shutdown_job.attempt_count, 0);
+
+    // Cancel clears attempt_authority.
+    let mut cancel_job = governance_job("conv-v02-cancel");
+    cancel_job
+        .apply_claim("w1", 1_800_000_060, auth_a, 1_800_000_000)
+        .unwrap();
+    assert!(cancel_job
+        .apply_cancel("source_withdrawn", 0)
+        .expect("cancel under zero clock"));
+    assert_eq!(cancel_job.attempt_authority, None);
+    assert_eq!(cancel_job.terminal_at, Some(1_800_000_000));
+}
