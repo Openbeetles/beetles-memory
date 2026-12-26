@@ -87,7 +87,10 @@ for profile in \
   for manifest in \
     crates/adapter/Cargo.toml \
     crates/entry/Cargo.toml \
+    crates/http/Cargo.toml \
     crates/wss/Cargo.toml \
+    crates/mcp/Cargo.toml \
+    crates/a2a/Cargo.toml \
     crates/llm-gateway/Cargo.toml; do
     if ! rg -n "^${profile}[[:space:]]*=" "$manifest" >/dev/null; then
       fail "$manifest must expose the host-native dev-full profile closure: $profile"
@@ -96,8 +99,8 @@ for profile in \
 done
 
 if rg -n 'bm-sdk/profile-desktop-(macos|windows)-dev-full' \
-  crates/entry/Cargo.toml crates/wss/Cargo.toml; then
-  fail "Entry and WSS desktop dev-full profiles must forward through bm-adapter"
+  crates/entry/Cargo.toml crates/http/Cargo.toml crates/wss/Cargo.toml crates/mcp/Cargo.toml crates/a2a/Cargo.toml; then
+  fail "Entry and protocol shell desktop dev-full profiles must forward through bm-adapter"
 fi
 
 assert_default_tree_is_production() {
@@ -145,7 +148,38 @@ assert_gateway_profile_forwards_through_entry() {
   fi
 }
 
-for package in bm-entry bm-llm-gateway bm-wss bm-adapter; do
+assert_protocol_shell_excludes_entry_without_runtime_feature() {
+  local package="$1"
+  local feature="$2"
+  local tree
+  tree="$(cargo tree -p "$package" --no-default-features --features "$feature" --edges normal,build,features)"
+  if grep -Fq 'bm-entry' <<<"$tree"; then
+    echo "$tree" >&2
+    fail "$package/$feature must not pull bm-entry without a runtime transport feature"
+  fi
+}
+
+assert_protocol_shell_forwards_entry_when_activated() {
+  local package="$1"
+  local runtime_feature="$2"
+  local profile_feature="$3"
+  local expect_harness="$4"
+  local tree
+  tree="$(cargo tree -p "$package" --no-default-features --features "${runtime_feature},${profile_feature}" \
+    --edges features -i bm-entry)"
+  if ! grep -F "bm-entry feature \"$profile_feature\"" <<<"$tree" >/dev/null; then
+    echo "$tree" >&2
+    fail "$package (${runtime_feature},${profile_feature}) must forward bm-entry/$profile_feature"
+  fi
+  if [[ "$expect_harness" == "true" ]]; then
+    if ! grep -F 'bm-entry feature "nonproduction-replay-harness"' <<<"$tree" >/dev/null; then
+      echo "$tree" >&2
+      fail "$package (${runtime_feature},${profile_feature}) must forward bm-entry/nonproduction-replay-harness"
+    fi
+  fi
+}
+
+for package in bm-entry bm-llm-gateway bm-http bm-wss bm-mcp bm-a2a bm-adapter; do
   assert_default_tree_is_production "$package"
 done
 
@@ -153,14 +187,32 @@ for feature in \
   profile-server-linux-dev-full \
   profile-desktop-macos-dev-full \
   profile-desktop-windows-dev-full; do
-  for package in bm-adapter bm-entry bm-wss bm-llm-gateway; do
+  for package in bm-sdk bm-adapter bm-entry bm-http bm-wss bm-mcp bm-a2a bm-llm-gateway; do
     assert_dev_full_forwards_sdk_harness "$package" "$feature"
   done
-  for package in bm-entry bm-wss; do
+  for package in bm-entry bm-http bm-wss bm-mcp bm-a2a; do
     assert_profile_forwards_through_adapter "$package" "$feature"
   done
   assert_gateway_profile_forwards_through_entry "$feature"
+  assert_protocol_shell_forwards_entry_when_activated bm-http server-std "$feature" true
+  assert_protocol_shell_forwards_entry_when_activated bm-wss server-std "$feature" true
+  assert_protocol_shell_forwards_entry_when_activated bm-wss client-compact "$feature" true
+  assert_protocol_shell_forwards_entry_when_activated bm-mcp server-stdio "$feature" true
+  assert_protocol_shell_forwards_entry_when_activated bm-a2a bridge-http "$feature" true
 done
+
+for package in bm-http bm-wss bm-mcp bm-a2a; do
+  assert_protocol_shell_excludes_entry_without_runtime_feature "$package" profile-esp-standalone-memory
+  assert_protocol_shell_excludes_entry_without_runtime_feature "$package" profile-server-linux-dev-full
+done
+
+assert_protocol_shell_forwards_entry_when_activated bm-wss client-compact profile-esp-standalone-memory false
+wss_esp_client_tree="$(cargo tree -p bm-wss --no-default-features \
+  --features client-compact,profile-esp-standalone-memory --edges normal,build,features)"
+if grep -Eq 'reqwest|rusqlite|nonproduction-replay-harness' <<<"$wss_esp_client_tree"; then
+  echo "$wss_esp_client_tree" >&2
+  fail "bm-wss (client-compact,profile-esp-standalone-memory) must stay free of reqwest, rusqlite, and replay harness"
+fi
 
 assert_gateway_profile_forwards_through_entry profile-desktop-macos-standalone-memory
 

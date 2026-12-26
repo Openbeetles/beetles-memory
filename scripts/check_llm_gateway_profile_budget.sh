@@ -30,8 +30,11 @@ linux_desktop_profile_forwarding=(
   "crates/http/Cargo.toml|bm-adapter/profile-desktop-linux-embedded-sdk"
   "crates/http/Cargo.toml|bm-entry?/profile-desktop-linux-embedded-sdk"
   "crates/wss/Cargo.toml|bm-adapter/profile-desktop-linux-embedded-sdk"
+  "crates/wss/Cargo.toml|bm-entry?/profile-desktop-linux-embedded-sdk"
   "crates/mcp/Cargo.toml|bm-adapter/profile-desktop-linux-embedded-sdk"
+  "crates/mcp/Cargo.toml|bm-entry?/profile-desktop-linux-embedded-sdk"
   "crates/a2a/Cargo.toml|bm-adapter/profile-desktop-linux-embedded-sdk"
+  "crates/a2a/Cargo.toml|bm-entry?/profile-desktop-linux-embedded-sdk"
 )
 
 for row in "${linux_desktop_profile_forwarding[@]}"; do
@@ -46,6 +49,8 @@ assert_no_heavy_deps "bm-llm-gateway default" "$(cargo tree --locked -p bm-llm-g
 assert_no_heavy_deps "bm-llm-gateway server memory gateway profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-memory-gateway)"
 assert_no_heavy_deps "bm-llm-gateway macOS standalone profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-standalone-memory)"
 assert_no_heavy_deps "bm-llm-gateway server dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-dev-full)"
+assert_no_heavy_deps "bm-llm-gateway macOS dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-dev-full)"
+assert_no_heavy_deps "bm-llm-gateway Windows dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-windows-dev-full)"
 
 if rg -n 'profile-esp-|profile-desktop-(macos|linux|windows)-embedded-sdk|profile-linux-device-' crates/llm-gateway/Cargo.toml >/tmp/bm-llm-gateway-profile-hit.$$; then
   cat /tmp/bm-llm-gateway-profile-hit.$$ >&2

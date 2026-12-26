@@ -193,11 +193,13 @@ done
 if ! rg -n 'name = "bm-llm-gateway"' crates/llm-gateway/Cargo.toml >/dev/null; then
   fail "bm-llm-gateway binary manifest entry is missing"
 fi
-if ! rg -n 'required-features = \["server-async", "client-reqwest"\]' crates/llm-gateway/Cargo.toml >/dev/null; then
-  fail "bm-llm-gateway binary must be gated behind server-async and client-reqwest"
+if ! rg -n 'required-features = \["server-async", "client-reqwest-no-tls-provider"\]' crates/llm-gateway/Cargo.toml >/dev/null; then
+  fail "bm-llm-gateway binary must be gated behind server-async and client-reqwest-no-tls-provider"
 fi
 if contract_rg_match '/v1/chat/completions|/api/chat|/api/generate' crates/http/src; then
   fail "model protocol routes must not be added to bm-http"
 fi
+
+bash scripts/check_llm_gateway_profile_budget.sh
 
 echo "check_llm_gateway_contract: ok"

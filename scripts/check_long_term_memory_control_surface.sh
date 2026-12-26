@@ -68,7 +68,7 @@ require_fixed "/memory/long-term/list" docs/en/deployment.md docs/zh-CN/deployme
 require_fixed "memory_long_term_list" docs/en/deployment.md docs/zh-CN/deployment.md crates/mcp/src/lib.rs
 require_fixed "command.long_term.list" docs/en/deployment.md docs/zh-CN/deployment.md crates/wss/src/lib.rs
 require_fixed "memory_long_term_list_request" docs/en/deployment.md docs/zh-CN/deployment.md crates/a2a/src/lib.rs
-require_regex "shadow memory|shadow memory|shadow memory|shadow memory|shadow memory" docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md
+require_fixed "shadow memory" docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md
 require_regex "runtime skill.*not|运行时 Skill.*不是|Runtime Skill.*not" docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md
 require_regex "Transcript lifecycle.*not automatically|Transcript lifecycle.*不会自动|transcript lifecycle.*does not automatically" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 

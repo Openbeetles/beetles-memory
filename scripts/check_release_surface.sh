@@ -670,7 +670,8 @@ cargo test --locked -p bm-llm-gateway --no-default-features \
 cargo clippy --locked -p bm-llm-gateway --all-targets --no-default-features \
   --features client-reqwest,nonproduction-replay-harness -- -D warnings
 
-bash scripts/emit_platform_capability_snapshots.sh --check
+BM_CAPABILITY_SNAPSHOTS_CHECKED=0 bash scripts/emit_platform_capability_snapshots.sh --check
+export BM_CAPABILITY_SNAPSHOTS_CHECKED=1
 bash scripts/check_entry_runtime_contract.sh
 bash scripts/check_deployment_runtime_contract.sh
 bash scripts/check_profile_matrix.sh
@@ -738,6 +739,7 @@ publish_dry_run() {
     bm-wss|bm-mcp|bm-a2a)
       extra+=(--config 'patch.crates-io.bm-core.path="crates/core"')
       extra+=(--config 'patch.crates-io.bm-sdk.path="crates/sdk"')
+      extra+=(--config 'patch.crates-io.bm-replay.path="crates/replay"')
       extra+=(--config 'patch.crates-io.bm-adapter.path="crates/adapter"')
       extra+=(--config 'patch.crates-io.bm-entry.path="crates/entry"')
       ;;

@@ -91,7 +91,7 @@ for required in \
   'pub fn serve_a2a_http_accepted_stream' \
   'pub fn handle_in_process_request' \
   'pub fn handle_mcp_streamable_http_in_process_request'; do
-  rg -F -q "$required" crates/http/src/lib.rs crates/mcp/src/lib.rs crates/wss/src/lib.rs crates/a2a/src/lib.rs || {
+  rg -F -q "$required" crates/http/src crates/mcp/src/lib.rs crates/wss/src/lib.rs crates/a2a/src/lib.rs || {
     echo "FAIL: explicit transport trust boundary is missing: $required" >&2
     exit 1
   }
@@ -124,25 +124,25 @@ if rg -n 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_s
   exit 1
 fi
 
-if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-standalone-memory | rg -n 'rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-standalone-memory -e normal,build | rg -n 'rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
   echo "FAIL: ESP standalone entry must not pull sqlite or server-heavy network deps" >&2
   cat /tmp/bm-deployment-contract-hit >&2
   exit 1
 fi
 
-if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-embedded-sdk | rg -n 'rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-embedded-sdk -e normal,build | rg -n 'rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
   echo "FAIL: ESP embedded SDK entry must not pull sqlite or server-heavy network deps" >&2
   cat /tmp/bm-deployment-contract-hit >&2
   exit 1
 fi
 
-if cargo tree --locked -p bm-http --no-default-features --features profile-esp-standalone-memory | rg -n 'bm-ollama-transparent|rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-http --no-default-features --features profile-esp-standalone-memory -e normal,build | rg -n 'bm-ollama-transparent|rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
   echo "FAIL: ESP standalone HTTP contract must not pull desktop, sqlite, or server-heavy deps" >&2
   cat /tmp/bm-deployment-contract-hit >&2
   exit 1
 fi
 
-if cargo tree --locked -p bm-http --no-default-features --features profile-esp-embedded-sdk | rg -n 'bm-ollama-transparent|rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-http --no-default-features --features profile-esp-embedded-sdk -e normal,build | rg -n 'bm-ollama-transparent|rusqlite|axum|tokio|hyper|tungstenite' >/tmp/bm-deployment-contract-hit 2>/dev/null; then
   echo "FAIL: ESP embedded SDK HTTP contract must not pull desktop, sqlite, or server-heavy deps" >&2
   cat /tmp/bm-deployment-contract-hit >&2
   exit 1

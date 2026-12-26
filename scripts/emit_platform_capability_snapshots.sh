@@ -16,6 +16,11 @@ Usage:
 EOF
 }
 
+if [[ "$#" -ne 1 ]]; then
+  usage
+  exit 2
+fi
+
 mode="${1:-}"
 case "$mode" in
   --check|--write) ;;
@@ -28,6 +33,11 @@ case "$mode" in
     exit 2
     ;;
 esac
+
+if [[ "$mode" == "--check" && "${BM_CAPABILITY_SNAPSHOTS_CHECKED:-0}" == "1" ]]; then
+  echo "SKIP: platform capability snapshots already verified in this gate run"
+  exit 0
+fi
 
 profiles=(
   profile-esp-standalone-memory

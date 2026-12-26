@@ -45,13 +45,13 @@ if rg -n 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_s
   exit 1
 fi
 
-if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-standalone-memory | rg -n 'rusqlite|axum|tokio' >/tmp/bm-entry-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-standalone-memory -e normal,build | rg -n 'rusqlite|axum|tokio' >/tmp/bm-entry-contract-hit 2>/dev/null; then
   echo "FAIL: ESP standalone entry must not pull sqlite or server-heavy network deps" >&2
   cat /tmp/bm-entry-contract-hit >&2
   exit 1
 fi
 
-if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-embedded-sdk | rg -n 'rusqlite|axum|tokio' >/tmp/bm-entry-contract-hit 2>/dev/null; then
+if cargo tree --locked -p bm-entry --no-default-features --features profile-esp-embedded-sdk -e normal,build | rg -n 'rusqlite|axum|tokio' >/tmp/bm-entry-contract-hit 2>/dev/null; then
   echo "FAIL: ESP embedded SDK entry must not pull sqlite or server-heavy network deps" >&2
   cat /tmp/bm-entry-contract-hit >&2
   exit 1
