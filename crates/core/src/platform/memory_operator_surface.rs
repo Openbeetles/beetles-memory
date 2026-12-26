@@ -58,7 +58,8 @@ pub struct MemoryOperatorSurfaceSummary {
     pub trace: Box<MemoryOperatorTraceView>,
     pub diff: Box<MemoryOperatorDiffView>,
     pub repair: MemoryOperatorRepairView,
-    pub forge: Box<MemoryOperatorForgeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<Box<MemoryOperatorForgeView>>,
     pub policy_view: Box<MemoryOperatorPolicyView>,
 }
 
@@ -287,8 +288,7 @@ pub fn build_memory_operator_surface_with_capabilities(
         latest_turn_soul_feedback,
     ) = build_policy_view(platform, subject_id, now_secs, personality_targets.first())?;
     let forge_summary =
-        crate::load_idle_memory_forge_operator_summary(platform.state_fs().as_ref())?
-            .unwrap_or_default();
+        crate::load_idle_memory_forge_operator_summary(platform.state_fs().as_ref())?;
     let topology_entry = relationship_topology.as_ref().and_then(|topology| {
         policy_target.as_ref().and_then(|target| {
             topology
@@ -571,15 +571,17 @@ pub fn build_memory_operator_surface_with_capabilities(
                 .map(convert_relationship_target)
                 .collect(),
         },
-        forge: Box::new(MemoryOperatorForgeView {
-            last_run_at: forge_summary.last_run_at,
-            total_candidates: forge_summary.total_candidates,
-            attack_findings: forge_summary.attack_findings,
-            distillation_candidates: forge_summary.distillation_candidates,
-            adjudication_state: forge_summary.adjudication_state,
-            last_chat_id: forge_summary.last_chat_id,
-            last_source_channel: forge_summary.last_source_channel,
-            primary_finding: forge_summary.primary_finding,
+        forge: forge_summary.map(|forge_summary| {
+            Box::new(MemoryOperatorForgeView {
+                last_run_at: forge_summary.last_run_at,
+                total_candidates: forge_summary.total_candidates,
+                attack_findings: forge_summary.attack_findings,
+                distillation_candidates: forge_summary.distillation_candidates,
+                adjudication_state: forge_summary.adjudication_state,
+                last_chat_id: forge_summary.last_chat_id,
+                last_source_channel: forge_summary.last_source_channel,
+                primary_finding: forge_summary.primary_finding,
+            })
         }),
         policy_view: Box::new(MemoryOperatorPolicyView {
             target: policy_target,
@@ -675,16 +677,20 @@ pub fn render_memory_operator_surface_text(surface: &MemoryOperatorSurfaceSummar
             surface.trace.active_chat_targets.join(", ")
         ));
     }
-    out.push_str(&format!(
-        "  memory_operator_forge_last_run_at: {}\n  memory_operator_forge_candidates: {}\n  memory_operator_forge_attack_findings: {}\n  memory_operator_forge_distillation_candidates: {}\n  memory_operator_forge_adjudication: {:?}\n",
-        surface.forge.last_run_at,
-        surface.forge.total_candidates,
-        surface.forge.attack_findings,
-        surface.forge.distillation_candidates,
-        surface.forge.adjudication_state,
-    ));
-    if let Some(finding) = surface.forge.primary_finding.as_deref() {
-        out.push_str(&format!("  memory_operator_forge_finding: {}\n", finding));
+    if let Some(forge) = surface.forge.as_deref() {
+        out.push_str(&format!(
+            "  memory_operator_forge_last_run_at: {}\n  memory_operator_forge_candidates: {}\n  memory_operator_forge_attack_findings: {}\n  memory_operator_forge_distillation_candidates: {}\n  memory_operator_forge_adjudication: {:?}\n",
+            forge.last_run_at,
+            forge.total_candidates,
+            forge.attack_findings,
+            forge.distillation_candidates,
+            forge.adjudication_state,
+        ));
+        if let Some(finding) = forge.primary_finding.as_deref() {
+            out.push_str(&format!("  memory_operator_forge_finding: {}\n", finding));
+        }
+    } else {
+        out.push_str("  memory_operator_forge: N/A\n");
     }
     out
 }

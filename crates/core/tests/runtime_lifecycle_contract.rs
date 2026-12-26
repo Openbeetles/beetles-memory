@@ -1,13 +1,15 @@
 use bm_core::feature_gate::ProfileId;
 use bm_core::orchestrator::PressureLevel;
 use bm_core::platform::{
-    MemoryOperatorInspectView, MemoryOperatorRepairView, MemoryOperatorSurfaceSummary,
+    render_memory_operator_surface_text, MemoryOperatorForgeView, MemoryOperatorInspectView,
+    MemoryOperatorRepairView, MemoryOperatorSurfaceSummary, StateFs,
 };
 use bm_core::runtime::{
     build_runtime_lifecycle_diagnosis, RuntimeLifecycleDisposition, RuntimeLifecycleEngine,
     RuntimeLifecycleEventKind, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
     RuntimeLifecycleTrigger,
 };
+use bm_core::{load_idle_memory_forge_operator_summary, IdleMemoryForgeAdjudicationState};
 
 #[test]
 fn runtime_lifecycle_enum_names_are_stable_snake_case() {
@@ -160,4 +162,55 @@ fn lifecycle_diagnosis_explains_repair_and_safe_actions() {
         .safe_actions_available
         .iter()
         .any(|action| action == "inspect_continuity_snapshot"));
+    assert!(
+        !diagnosis
+            .safe_actions_available
+            .iter()
+            .any(|action| action == "inspect_memory_forge"),
+        "inspect_memory_forge must not be advertised when forge is unavailable"
+    );
+}
+
+#[test]
+fn memory_operator_forge_defaults_to_honest_unavailable_without_fake_idle() {
+    struct EmptyStateFs;
+    impl StateFs for EmptyStateFs {
+        fn read(&self, _rel_path: &str) -> bm_core::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn write(&self, _rel_path: &str, _data: &[u8]) -> bm_core::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _rel_path: &str) -> bm_core::Result<()> {
+            Ok(())
+        }
+        fn list_dir(&self, _rel_path: &str) -> bm_core::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+
+    assert_eq!(
+        IdleMemoryForgeAdjudicationState::default(),
+        IdleMemoryForgeAdjudicationState::Unavailable
+    );
+    assert_eq!(
+        load_idle_memory_forge_operator_summary(&EmptyStateFs).unwrap(),
+        None
+    );
+
+    let default_surface = MemoryOperatorSurfaceSummary::default();
+    assert!(default_surface.forge.is_none());
+    let default_text = render_memory_operator_surface_text(&default_surface);
+    assert!(default_text.contains("  memory_operator_forge: N/A\n"));
+    assert!(!default_text.contains("memory_operator_forge_adjudication"));
+
+    let mut populated_surface = MemoryOperatorSurfaceSummary::default();
+    populated_surface.forge = Some(Box::new(MemoryOperatorForgeView::default()));
+    let populated_text = render_memory_operator_surface_text(&populated_surface);
+    assert!(populated_text.contains("memory_operator_forge_adjudication: Unavailable"));
+    let populated_diagnosis = build_runtime_lifecycle_diagnosis(&populated_surface);
+    assert!(populated_diagnosis
+        .safe_actions_available
+        .iter()
+        .any(|action| action == "inspect_memory_forge"));
 }

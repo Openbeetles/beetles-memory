@@ -129,11 +129,12 @@ pub struct IdleMemoryForgeOperatorSummary {
 #[serde(rename_all = "snake_case")]
 pub enum IdleMemoryForgeAdjudicationState {
     #[default]
+    Unavailable,
     Idle,
 }
 
 pub fn load_idle_memory_forge_operator_summary(
     _state_fs: &dyn crate::platform::StateFs,
 ) -> Result<Option<IdleMemoryForgeOperatorSummary>> {
-    Ok(Some(IdleMemoryForgeOperatorSummary::default()))
+    Ok(None)
 }

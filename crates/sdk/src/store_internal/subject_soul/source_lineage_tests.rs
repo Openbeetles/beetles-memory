@@ -347,4 +347,302 @@ mod source_lineage_owner_tests {
         )
         .is_err());
     }
+
+    fn settled_turn_header_fixture(
+        turn_id: &str,
+        first_item_seq: u64,
+        last_item_seq: u64,
+        item_count: u64,
+    ) -> bm_core::memory::TranscriptTurnHeader {
+        bm_core::memory::TranscriptTurnHeader {
+            key: bm_core::memory::ConversationKey::new("space:lineage", "chat", "conversation:a")
+                .unwrap(),
+            mounted_subject_id: "agent:lineage".to_string(),
+            turn_id: turn_id.to_string(),
+            turn_seq: 1,
+            first_item_seq,
+            last_item_seq,
+            item_count,
+            turn_phase: bm_core::memory::TurnPhase::Settled(
+                bm_core::memory::TurnTerminalStatus::Completed,
+            ),
+            lifecycle_state: bm_core::memory::TranscriptLifecycleState::Active,
+            redaction_state: bm_core::memory::TranscriptRedactionState::RawAvailable,
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            open_tool_call_ids: Vec::new(),
+            open_seen_tool_call_ids: Vec::new(),
+            open_tool_result_digests: Vec::new(),
+            actor: bm_core::memory::ActorAttribution::for_subject("agent:lineage"),
+            source: bm_core::memory::MemoryTurnSource {
+                ingress: bm_core::memory::IngressKind::User,
+                channel: "chat".to_string(),
+                provider: Some("native".to_string()),
+                protocol: bm_core::memory::MemoryTurnProtocol::Native,
+                endpoint: None,
+                model_alias: None,
+                model_resolved: None,
+                request_id: None,
+                client_conversation_hint: None,
+            },
+            source_scope: None,
+            mounted_relationship_id: None,
+            learning_ceiling: bm_core::memory::authorization::LearningControls::STANDARD,
+            factual_admission_revision: 1,
+            canonical_turn_digest: Some(format!("sha256:{}", "a".repeat(64))),
+            external_content_used: false,
+            external_content_manifest: None,
+            perception_source_uses: Vec::new(),
+            execution_observation: None,
+            host_refs: Vec::new(),
+            learning_evidence: None,
+            selection_receipt_id: None,
+            created_at: 100,
+            updated_at: 100,
+            settled_at: Some(100),
+            settled_summary: None,
+        }
+    }
+
+    fn persona_doc_for_turn(
+        header: &bm_core::memory::TranscriptTurnHeader,
+    ) -> SubjectSoulOwnedDocumentV1 {
+        let owner = SubjectSoulOwnerV1 {
+            memory_space_id: "space:lineage".into(),
+            subject_id: "agent:lineage".into(),
+            soul_id: "soul:lineage".into(),
+        };
+        let source = bm_core::memory::SubjectSoulSourceRefV1::Transcript(
+            bm_core::memory::SubjectSoulTranscriptSourceRefV1 {
+                memory_space_id: header.key.memory_space_id.clone(),
+                subject_id: header.mounted_subject_id.clone(),
+                channel_id: header.key.channel_id.clone(),
+                conversation_id: header.key.conversation_id.clone(),
+                turn_id: header.turn_id.clone(),
+                sequence: header.turn_seq,
+                canonical_turn_digest: header.canonical_turn_digest.clone().unwrap(),
+                transcript_content_digest: format!("sha256:{}", "b".repeat(64)),
+            },
+        );
+        let persona_ns = bm_core::memory::SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence
+            .canonical_namespace();
+        SubjectSoulOwnedDocumentV1::new(
+            &owner,
+            1,
+            None,
+            &bm_core::memory::SubjectSoulManifestAddressV1 {
+                namespace: persona_ns.into(),
+                physical_key: crate::store_internal::schema::soul_layer::key(
+                    &owner,
+                    persona_ns,
+                    &header.turn_id,
+                )
+                .unwrap(),
+            },
+            &serde_json::json!({"turn_id": header.turn_id}),
+        )
+        .unwrap()
+        .with_source_lineage(vec![source])
+        .unwrap()
+    }
+
+    #[test]
+    fn non_persona_settled_turn_expands_zero_items_and_malicious_range_hits_budget_without_oom() {
+        use crate::store_internal::unified_transcript::{
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        };
+        let header_80 = settled_turn_header_fixture("turn:80", 1, 80, 80);
+        let turn_key_80 = header_80.storage_key();
+        let request = StoreTransactionRequest::new(
+            "tx:v01:non_persona",
+            Vec::new(),
+            vec![StoreEngineMutation::PutJson {
+                namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+                key: turn_key_80.clone(),
+                value: bm_core::compact_runtime::json::to_value(&header_80).unwrap(),
+            }],
+            None,
+        );
+        let mut touched = BackendTransactionState::default();
+        let mut item_reads = 0usize;
+        expand_owner_transaction_dependencies(
+            &request,
+            super::super::super::StoreCapacityBudget::full(),
+            &mut touched,
+            |_, _, _, _| Ok(Vec::new()),
+            |namespace, _, _| {
+                if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                    item_reads += 1;
+                }
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(item_reads, 0, "non-persona tx must read 0 transcript items");
+
+        let malicious_header = settled_turn_header_fixture("turn:oom", 1, u64::MAX, 1);
+        let persona_doc = persona_doc_for_turn(&malicious_header);
+        let malicious_request = StoreTransactionRequest::new(
+            "tx:v01:oom_guard",
+            Vec::new(),
+            vec![
+                StoreEngineMutation::PutJson {
+                    namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+                    key: malicious_header.storage_key(),
+                    value: bm_core::compact_runtime::json::to_value(&malicious_header).unwrap(),
+                },
+                StoreEngineMutation::PutJson {
+                    namespace: persona_doc.namespace.clone(),
+                    key: persona_doc.physical_key.clone(),
+                    value: bm_core::compact_runtime::json::to_value(&persona_doc).unwrap(),
+                },
+            ],
+            None,
+        );
+        let mut tight_capacity = super::super::super::StoreCapacityBudget::full();
+        tight_capacity.kv_max_entries = 16;
+        let mut touched = BackendTransactionState::default();
+        let err = expand_owner_transaction_dependencies(
+            &malicious_request,
+            tight_capacity,
+            &mut touched,
+            |_, _, _, _| Ok(Vec::new()),
+            |_, _, _| Ok(None),
+        )
+        .expect_err("unbounded last_item_seq must fail closed at kv_max_entries");
+        assert!(
+            err.to_string().contains("budget"),
+            "expected budget rejection, got: {err}"
+        );
+    }
+
+    #[test]
+    fn persona_turn_items_expand_only_when_post_image_has_persona_evidence() {
+        use crate::store_internal::unified_transcript::{
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        };
+        let header = settled_turn_header_fixture("turn:persona", 1, 3, 3);
+        let turn_key = header.storage_key();
+        let persona_doc = persona_doc_for_turn(&header);
+        let expected_item_keys: BTreeSet<String> = (1..=3)
+            .map(|seq| {
+                bm_core::memory::TranscriptItemRecord::storage_key_for(
+                    &header.key,
+                    &header.mounted_subject_id,
+                    seq,
+                )
+            })
+            .collect();
+
+        // Case 1: PutJson TurnPersonaEvidence expands exactly seq 1..=3.
+        let put_req = StoreTransactionRequest::new(
+            "tx:v02:put_persona",
+            Vec::new(),
+            vec![StoreEngineMutation::PutJson {
+                namespace: persona_doc.namespace.clone(),
+                key: persona_doc.physical_key.clone(),
+                value: bm_core::compact_runtime::json::to_value(&persona_doc).unwrap(),
+            }],
+            None,
+        );
+        let mut touched = BackendTransactionState::default();
+        touched.json.insert(
+            (
+                CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+                turn_key.clone(),
+            ),
+            bm_core::compact_runtime::json::to_value(&header).unwrap(),
+        );
+        let mut read_items = BTreeSet::new();
+        expand_owner_transaction_dependencies(
+            &put_req,
+            super::super::super::StoreCapacityBudget::full(),
+            &mut touched,
+            |_, _, _, _| Ok(Vec::new()),
+            |namespace, key, _| {
+                if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                    read_items.insert(key.to_string());
+                }
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(read_items, expected_item_keys);
+
+        // Case 2: Existing TurnPersonaEvidence + PutJson TranscriptTurnHeader expands seq 1..=3.
+        let header_update_req = StoreTransactionRequest::new(
+            "tx:v02:update_turn",
+            Vec::new(),
+            vec![StoreEngineMutation::PutJson {
+                namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+                key: turn_key.clone(),
+                value: bm_core::compact_runtime::json::to_value(&header).unwrap(),
+            }],
+            None,
+        );
+        let mut touched = BackendTransactionState::default();
+        touched.json.insert(
+            (
+                persona_doc.namespace.clone(),
+                persona_doc.physical_key.clone(),
+            ),
+            bm_core::compact_runtime::json::to_value(&persona_doc).unwrap(),
+        );
+        let mut read_items = BTreeSet::new();
+        expand_owner_transaction_dependencies(
+            &header_update_req,
+            super::super::super::StoreCapacityBudget::full(),
+            &mut touched,
+            |_, _, _, _| Ok(Vec::new()),
+            |namespace, key, _| {
+                if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                    read_items.insert(key.to_string());
+                }
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert_eq!(read_items, expected_item_keys);
+
+        // Case 3: DeleteJson TurnPersonaEvidence withdraws persona doc -> 0 item reads.
+        let delete_req = StoreTransactionRequest::new(
+            "tx:v02:delete_persona",
+            Vec::new(),
+            vec![StoreEngineMutation::DeleteJson {
+                namespace: persona_doc.namespace.clone(),
+                key: persona_doc.physical_key.clone(),
+            }],
+            None,
+        );
+        let mut touched = BackendTransactionState::default();
+        touched.json.insert(
+            (
+                persona_doc.namespace.clone(),
+                persona_doc.physical_key.clone(),
+            ),
+            bm_core::compact_runtime::json::to_value(&persona_doc).unwrap(),
+        );
+        touched.json.insert(
+            (CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(), turn_key),
+            bm_core::compact_runtime::json::to_value(&header).unwrap(),
+        );
+        let mut read_items = BTreeSet::new();
+        expand_owner_transaction_dependencies(
+            &delete_req,
+            super::super::super::StoreCapacityBudget::full(),
+            &mut touched,
+            |_, _, _, _| Ok(Vec::new()),
+            |namespace, key, _| {
+                if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                    read_items.insert(key.to_string());
+                }
+                Ok(None)
+            },
+        )
+        .unwrap();
+        assert!(
+            read_items.is_empty(),
+            "deleting TurnPersonaEvidence must not expand transcript items"
+        );
+    }
 }

@@ -1049,19 +1049,6 @@ pub(crate) fn subject_soul_transaction_dependencies(
                     admission.owner.soul_id.clone(),
                 ));
             }
-            if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
-                for seq in header.first_item_seq..=header.last_item_seq {
-                    emit((
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-                            .into(),
-                        bm_core::memory::TranscriptItemRecord::storage_key_for(
-                            &header.key,
-                            &header.mounted_subject_id,
-                            seq,
-                        ),
-                    ))?;
-                }
-            }
         }
     }
     if let Some((space, subject, soul)) = owner {
@@ -1070,81 +1057,6 @@ pub(crate) fn subject_soul_transaction_dependencies(
         emit((SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.into(), root))?;
     }
     Ok(())
-}
-
-pub(super) fn subject_soul_persona_item_addresses(
-    json: &BTreeMap<(String, String), Value>,
-) -> Result<Vec<(String, String)>> {
-    let mut addresses = BTreeSet::new();
-    let persona_ns = bm_core::memory::SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence
-        .canonical_namespace();
-    for ((namespace, _), value) in json {
-        if namespace != persona_ns {
-            continue;
-        }
-        let document: SubjectSoulOwnedDocumentV1 = decode_value(value)?;
-        for source in &document.source_lineage {
-            if !matches!(
-                source,
-                bm_core::memory::SubjectSoulSourceRefV1::Transcript(_)
-            ) {
-                continue;
-            }
-            let turn_addr = subject_soul_source_address(source)?;
-            let Some(turn_val) = json.get(&turn_addr) else {
-                continue;
-            };
-            let header: bm_core::memory::TranscriptTurnHeader = decode_value(turn_val)?;
-            if header.turn_phase.is_settled()
-                && header.item_count > 0
-                && header.first_item_seq <= header.last_item_seq
-            {
-                for seq in header.first_item_seq..=header.last_item_seq {
-                    let addr = (
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-                            .into(),
-                        bm_core::memory::TranscriptItemRecord::storage_key_for(
-                            &header.key,
-                            &header.mounted_subject_id,
-                            seq,
-                        ),
-                    );
-                    if !json.contains_key(&addr) {
-                        addresses.insert(addr);
-                    }
-                }
-            }
-        }
-    }
-    Ok(addresses.into_iter().collect())
-}
-
-pub(crate) fn project_turn_from_json_map(
-    json: &BTreeMap<(String, String), Value>,
-    header: &bm_core::memory::TranscriptTurnHeader,
-) -> Result<bm_core::memory::TranscriptTurnRecord> {
-    let mut items = Vec::new();
-    if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
-        for seq in header.first_item_seq..=header.last_item_seq {
-            let key = bm_core::memory::TranscriptItemRecord::storage_key_for(
-                &header.key,
-                &header.mounted_subject_id,
-                seq,
-            );
-            if let Some(val) = json.get(&(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-                    .to_string(),
-                key,
-            )) {
-                let item: bm_core::memory::TranscriptItemRecord = decode_value(val)?;
-                if item.turn_id == header.turn_id {
-                    items.push(item);
-                }
-            }
-        }
-    }
-    bm_core::memory::project_settled_turn_record(header, &items, |_| Ok(None))
-        .map_err(|error| closure_error(error.to_string()))
 }
 
 pub(super) fn subject_soul_source_addresses(

@@ -809,3 +809,80 @@ fn runtime_lifecycle_recover_respects_profile_and_policy_capability() {
     assert_eq!(error.stage(), "memory_runtime_operation");
     assert!(!disabled_runtime.capabilities().lifecycle.recover.visible);
 }
+
+#[test]
+fn audio_profile_status_fact_uses_generic_hygiene_without_forced_stale_override() {
+    let platform = support::open_memory_store(
+        StoreBackendConfig::in_memory(support::host_test_profile()).expect("config"),
+    )
+    .expect("store");
+    let runtime = test_runtime(platform, support::host_test_profile());
+
+    let write = runtime
+        .write(MemoryWriteRequest::LongTermExtraction {
+            extraction: ParsedLongTermMemoryExtraction {
+                upserts: vec![bm_sdk::LongTermMemoryDraft {
+                    kind: bm_sdk::LongTermMemoryKind::Fact,
+                    topic: "audio_profile_status".to_string(),
+                    content: "Audio profile duplex status is active for this host.".to_string(),
+                    keywords: vec![
+                        "audio".to_string(),
+                        "profile".to_string(),
+                        "status".to_string(),
+                    ],
+                    privacy: MemoryPrivacyClass::SharedWithSubject,
+                    source_chat_id: Some("chat-1".to_string()),
+                    source_type: None,
+                    source_scope: None,
+                    subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                    provenance: LongTermMemoryProvenance::new(
+                        MemoryEvidenceAuthority::ProgramMemoryCanonical,
+                    ),
+                    confidence: Some(bm_core::memory::LongTermMemoryConfidence::High),
+                    freshness: Some(bm_core::memory::LongTermMemoryFreshness::Dynamic),
+                    stale_hint: Some(bm_core::memory::LongTermMemoryStaleHint::ReviewBeforeUse),
+                    supporting_citations: vec!["host capability report".to_string()],
+                    canonical_entities: Vec::new(),
+                    evidence_count: Some(1),
+                    observed_at: Some(bm_core::util::current_unix_secs()),
+                    source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
+                }],
+                deletes: Vec::new(),
+                skill_writes: Vec::new(),
+            },
+        })
+        .expect("write audio_profile_status");
+    assert!(write.accepted);
+
+    let inspection = runtime
+        .inspect(MemoryInspectionRequest {
+            query: "audio_profile_status".to_string(),
+            system_max_len: 4096,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .expect("inspect");
+    let obs = inspection
+        .working
+        .shared_factual_plane
+        .observations
+        .iter()
+        .find(|item| item.topic == "audio_profile_status")
+        .expect("audio_profile_status observation present");
+    assert_eq!(
+        obs.reconcile_action,
+        bm_core::memory::SharedFactualReconcileAction::Hold,
+        "generic host fact must not be forced Stale by removed Beetle audio override"
+    );
+    assert!(!obs.summary.contains("runtime="));
+    assert!(
+        !inspection
+            .operator_action_report
+            .diagnosis
+            .safe_actions_available
+            .iter()
+            .any(|action| action == "inspect_memory_forge"),
+        "unavailable forge must not advertise inspect_memory_forge"
+    );
+}

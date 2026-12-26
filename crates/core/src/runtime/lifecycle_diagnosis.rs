@@ -97,11 +97,13 @@ pub fn build_runtime_lifecycle_diagnosis(
         "inspect_memory_status".to_string(),
         "inspect_personality_governance".to_string(),
         "inspect_runtime_governance_gate".to_string(),
-        "inspect_memory_forge".to_string(),
         "inspect_soul_growth_promotion_gate".to_string(),
         "inspect_soul_feedback_projection".to_string(),
         "inspect_humanization_spine".to_string(),
     ];
+    if surface.forge.is_some() {
+        safe_actions_available.push("inspect_memory_forge".to_string());
+    }
     if surface.inspect.continuity_snapshot_supported {
         safe_actions_available.push("inspect_continuity_snapshot".to_string());
     } else {

@@ -1795,19 +1795,22 @@ pub(crate) use self::verified_store_read::RelationshipSourceVerifiedStoreRead;
 pub(crate) use self::verified_store_read::SubjectSoulStoreMutationOutcome;
 #[allow(unused_imports)]
 use self::verified_store_read::TerminatedSubjectSoulSelector;
+mod persona_items;
+#[allow(unused_imports)]
+pub(crate) use self::persona_items::emit_subject_soul_persona_item_addresses_for_tx;
+#[allow(unused_imports)]
+pub(crate) use self::persona_items::project_turn_from_json_map;
+#[allow(unused_imports)]
+use self::persona_items::subject_soul_persona_item_addresses;
 mod terminated_and_rel_read;
 #[allow(unused_imports)]
 use self::terminated_and_rel_read::decode_required_read;
 #[allow(unused_imports)]
 pub(crate) use self::terminated_and_rel_read::plan_transcript_subject_soul_withdrawal;
 #[allow(unused_imports)]
-pub(crate) use self::terminated_and_rel_read::project_turn_from_json_map;
-#[allow(unused_imports)]
 use self::terminated_and_rel_read::read_optional_current_relationship_source_in_session;
 #[allow(unused_imports)]
 use self::terminated_and_rel_read::read_terminated_subject_soul_in_session;
-#[allow(unused_imports)]
-use self::terminated_and_rel_read::subject_soul_persona_item_addresses;
 #[allow(unused_imports)]
 use self::terminated_and_rel_read::subject_soul_source_address;
 #[allow(unused_imports)]
