@@ -57,7 +57,7 @@ const P8_POST_IMAGE_VALIDATOR_INPUTS: [&str; 9] = [
     "crates/store-contract-tests/src",
     "crates/store-contract-tests/tests",
 ];
-const P8_VERIFIER_SOURCE_INPUTS: [&str; 24] = [
+const P8_VERIFIER_SOURCE_INPUTS: [&str; 25] = [
     "Cargo.toml",
     "build.rs",
     "build_support.rs",
@@ -65,6 +65,7 @@ const P8_VERIFIER_SOURCE_INPUTS: [&str; 24] = [
     "src/bounded_process.rs",
     "src/bounded_process/linux_cgroup_v2.rs",
     "src/retained_artifact_fs.rs",
+    "src/retained_artifact_fs",
     "src/p8_artifact_dir.rs",
     "src/p8_gate_parent.rs",
     "src/p8_process_authority.rs",

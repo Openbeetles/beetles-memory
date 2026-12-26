@@ -11,9 +11,7 @@ use std::{
     process::Command,
 };
 
-use sha2::{Digest, Sha256};
-
-use crate::retained_artifact_fs::RetainedArtifactDirectory;
+use crate::retained_artifact_fs::{HashingReader, RetainedArtifactDirectory, StreamContentDigest};
 
 pub(crate) const PEER_CHANNEL_MAX_MESSAGE_BYTES: usize = 64 * 1024;
 pub(crate) const PEER_CHANNEL_MAX_FILES: usize = 20;
@@ -30,6 +28,15 @@ use std::{
 pub(crate) struct SealedContentIdentity {
     byte_len: u64,
     sha256: String,
+}
+
+impl From<StreamContentDigest> for SealedContentIdentity {
+    fn from(digest: StreamContentDigest) -> Self {
+        Self {
+            byte_len: digest.byte_len,
+            sha256: digest.sha256,
+        }
+    }
 }
 
 impl SealedContentIdentity {
@@ -306,7 +313,7 @@ impl RetainedExecutable {
             .ok_or_else(|| invalid_data("retained executable copy limit overflow"))?;
         let mut reader = HashingReader::new((&mut self.file).take(limit));
         io::copy(&mut reader, destination)?;
-        let identity = reader.finish();
+        let identity: SealedContentIdentity = reader.finish().into();
         self.file.rewind()?;
         if identity.byte_len != self.admitted_len {
             return Err(invalid_data(
@@ -1148,7 +1155,7 @@ impl ClaimedSealedExecution {
         })?;
         let mut reader = HashingReader::new((&mut self.file).take(limit));
         io::copy(&mut reader, destination).map_err(SealedObservationFailure::Io)?;
-        let copied = reader.finish();
+        let copied: SealedContentIdentity = reader.finish().into();
         self.file.rewind().map_err(SealedObservationFailure::Io)?;
         if copied != self.identity || copied.sha256 != self.expected_sha256 {
             return Err(SealedObservationFailure::IdentityMismatch);
@@ -1169,7 +1176,7 @@ impl ClaimedSealedExecution {
             .ok_or_else(|| invalid_data("sealed executable copy limit overflow"))?;
         let mut reader = HashingReader::new((&mut self.file).take(limit));
         io::copy(&mut reader, destination)?;
-        let copied = reader.finish();
+        let copied: SealedContentIdentity = reader.finish().into();
         self.file.rewind()?;
         if copied != self.identity || copied.sha256 != self.expected_sha256 {
             return Err(invalid_data(
@@ -1187,7 +1194,7 @@ fn hash_exact_file(file: &mut File, expected_len: u64) -> io::Result<SealedConte
     file.rewind()?;
     let mut reader = HashingReader::new((&mut *file).take(limit));
     io::copy(&mut reader, &mut io::sink())?;
-    let identity = reader.finish();
+    let identity: SealedContentIdentity = reader.finish().into();
     file.rewind()?;
     if identity.byte_len != expected_len {
         return Err(invalid_data(
@@ -1195,44 +1202,6 @@ fn hash_exact_file(file: &mut File, expected_len: u64) -> io::Result<SealedConte
         ));
     }
     Ok(identity)
-}
-
-struct HashingReader<R> {
-    inner: R,
-    hasher: Sha256,
-    byte_len: u64,
-}
-
-impl<R> HashingReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            hasher: Sha256::new(),
-            byte_len: 0,
-        }
-    }
-
-    fn finish(self) -> SealedContentIdentity {
-        SealedContentIdentity {
-            byte_len: self.byte_len,
-            sha256: format!("{:x}", self.hasher.finalize()),
-        }
-    }
-}
-
-impl<R: Read> Read for HashingReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.read(buffer)?;
-        self.byte_len = self
-            .byte_len
-            .checked_add(
-                u64::try_from(read)
-                    .map_err(|_| invalid_data("sealed executable length overflow"))?,
-            )
-            .ok_or_else(|| invalid_data("sealed executable length overflow"))?;
-        self.hasher.update(&buffer[..read]);
-        Ok(read)
-    }
 }
 
 fn invalid_input(message: &'static str) -> io::Error {
@@ -1444,7 +1413,7 @@ mod linux {
             .ok_or_else(|| invalid_data("sealed executable copy limit overflow"))?;
         let mut reader = HashingReader::new(source.take(limit));
         io::copy(&mut reader, &mut target)?;
-        let identity = reader.finish();
+        let identity: SealedContentIdentity = reader.finish().into();
         if identity.byte_len != retained.admitted_len {
             return Err(invalid_data(
                 "retained executable length changed while sealing",

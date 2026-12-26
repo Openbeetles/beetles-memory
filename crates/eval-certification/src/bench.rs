@@ -22,6 +22,7 @@ use crate::p7_process::{
     P7ProcessTermination,
 };
 use crate::p7_secure_fs::P7RetainedDirectoryOwner;
+use crate::retained_artifact_fs::HashingReader;
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -106,7 +107,7 @@ pub const P7_REQUIRED_RELEASE_GATE_IDS: [&str; 14] = [
     "runner-full-wall-fake",
     "runner-max-rss-fake",
 ];
-const P7_PRODUCER_SEMANTIC_AGENT_MEMORY_INPUTS: [&str; 14] = [
+const P7_PRODUCER_SEMANTIC_AGENT_MEMORY_INPUTS: [&str; 16] = [
     "Cargo.toml",
     "Cargo.lock",
     "crates/core/Cargo.toml",
@@ -119,7 +120,9 @@ const P7_PRODUCER_SEMANTIC_AGENT_MEMORY_INPUTS: [&str; 14] = [
     "crates/eval-certification/src/bench.rs",
     "crates/eval-certification/src/p7_process.rs",
     "crates/eval-certification/src/p7_secure_fs.rs",
+    "crates/eval-certification/src/p7_secure_fs",
     "crates/eval-certification/src/retained_artifact_fs.rs",
+    "crates/eval-certification/src/retained_artifact_fs",
     "crates/eval-certification/src/sealed_execution.rs",
 ];
 const P7_PRODUCER_SEMANTIC_RUNNER_INPUTS: [&str; 5] = [
@@ -913,13 +916,14 @@ impl P7ArtifactReadSession {
             .checked_add(1)
             .ok_or_else(|| p7_provenance_error("P7 artifact read limit overflow"))?;
         let mut limited = (&mut file).take(read_limit);
-        let mut reader = P7HashingReader::new(&mut limited);
+        let mut reader = HashingReader::new(&mut limited);
         let material = consume(&mut reader, admitted_len)?;
         std::io::copy(&mut reader, &mut std::io::sink()).map_err(|source| Error::Io {
             source,
             stage: "p7_stream_artifact_growth_probe",
         })?;
-        let (actual_sha256, bytes_read) = reader.finish();
+        let digest = reader.finish();
+        let (actual_sha256, bytes_read) = (digest.sha256, digest.byte_len);
         if bytes_read > admitted_len {
             return Err(p7_provenance_error(
                 "P7 artifact grew beyond its admitted length during verification",
@@ -6829,42 +6833,8 @@ fn p7_longmemeval_expected_question(
     })
 }
 
-struct P7HashingReader<R> {
-    inner: R,
-    hasher: Sha256,
-    bytes_read: u64,
-}
-
-impl<R> P7HashingReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            hasher: Sha256::new(),
-            bytes_read: 0,
-        }
-    }
-
-    fn finish(self) -> (String, u64) {
-        (format!("{:x}", self.hasher.finalize()), self.bytes_read)
-    }
-}
-
-impl<R: Read> Read for P7HashingReader<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.inner.read(buffer)?;
-        self.hasher.update(&buffer[..read]);
-        self.bytes_read = self.bytes_read.checked_add(read as u64).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "P7 artifact bytes-read overflow",
-            )
-        })?;
-        Ok(read)
-    }
-}
-
 struct P7JsonArrayObjectStream<R> {
-    reader: BufReader<P7HashingReader<R>>,
+    reader: BufReader<HashingReader<R>>,
     started: bool,
     finished: bool,
     max_object_bytes: usize,
@@ -6877,7 +6847,7 @@ impl<R: Read> P7JsonArrayObjectStream<R> {
 
     fn with_object_limit(file: R, max_object_bytes: usize) -> Self {
         Self {
-            reader: BufReader::new(P7HashingReader::new(file)),
+            reader: BufReader::new(HashingReader::new(file)),
             started: false,
             finished: false,
             max_object_bytes,
@@ -6981,7 +6951,8 @@ impl<R: Read> P7JsonArrayObjectStream<R> {
                 return Err(p7_provenance_error("input dataset has trailing content"));
             }
         }
-        Ok(self.reader.into_inner().finish())
+        let digest = self.reader.into_inner().finish();
+        Ok((digest.sha256, digest.byte_len))
     }
 
     fn read_byte(&mut self, byte: &mut [u8; 1]) -> Result<usize> {
@@ -7145,7 +7116,7 @@ fn validate_p7_detail_file(
             "producer detail schema is not supported by this verifier",
         ));
     }
-    let mut reader = BufReader::new(P7HashingReader::new(file));
+    let mut reader = BufReader::new(HashingReader::new(file));
     let mut aggregate = P7DetailAggregate {
         samples: context.expected_samples,
         ..P7DetailAggregate::default()
@@ -7190,7 +7161,8 @@ fn validate_p7_detail_file(
     if row_index != context.expected_questions.len() {
         return Err(p7_provenance_error("detail row count mismatch"));
     }
-    let (actual_sha256, streamed_bytes_read) = reader.into_inner().finish();
+    let digest = reader.into_inner().finish();
+    let (actual_sha256, streamed_bytes_read) = (digest.sha256, digest.byte_len);
     if actual_sha256 != expected_sha256 {
         return Err(p7_provenance_error("shard detail digest mismatch"));
     }
@@ -13208,8 +13180,10 @@ mod p7_operator_unit_tests {
         let runner_root = root.join("runner");
         fs::create_dir_all(sdk_root.join("crates/core/src")).expect("core source owner");
         fs::create_dir_all(sdk_root.join("crates/sdk/src")).expect("SDK runtime source owner");
-        fs::create_dir_all(sdk_root.join("crates/eval-certification/src"))
-            .expect("SDK source owner");
+        fs::create_dir_all(sdk_root.join("crates/eval-certification/src/p7_secure_fs"))
+            .expect("P7 secure fs submodule owner");
+        fs::create_dir_all(sdk_root.join("crates/eval-certification/src/retained_artifact_fs"))
+            .expect("retained artifact fs submodule owner");
         fs::create_dir_all(
             sdk_root.join("crates/eval-certification/src/bin/bm-w4-external-noisy-wall"),
         )
@@ -13266,8 +13240,16 @@ mod p7_operator_unit_tests {
                 b"pub fn secure_fs() {}\n".as_slice(),
             ),
             (
+                sdk_root.join("crates/eval-certification/src/p7_secure_fs/transactions.rs"),
+                b"pub fn secure_fs_transactions() {}\n".as_slice(),
+            ),
+            (
                 sdk_root.join("crates/eval-certification/src/retained_artifact_fs.rs"),
                 b"pub fn retained_artifact_fs() {}\n".as_slice(),
+            ),
+            (
+                sdk_root.join("crates/eval-certification/src/retained_artifact_fs/unix.rs"),
+                b"pub fn retained_artifact_fs_unix() {}\n".as_slice(),
             ),
             (
                 sdk_root.join("crates/eval-certification/src/sealed_execution.rs"),
@@ -13505,6 +13487,14 @@ mod p7_operator_unit_tests {
             (
                 "crates/eval-certification/src/retained_artifact_fs.rs",
                 b"pub fn retained_artifact_fs_v2() {}\n".as_slice(),
+            ),
+            (
+                "crates/eval-certification/src/retained_artifact_fs/unix.rs",
+                b"pub fn retained_artifact_fs_unix_v2() {}\n".as_slice(),
+            ),
+            (
+                "crates/eval-certification/src/p7_secure_fs/transactions.rs",
+                b"pub fn secure_fs_transactions_v2() {}\n".as_slice(),
             ),
             (
                 "crates/eval-certification/src/sealed_execution.rs",

@@ -2159,6 +2159,14 @@ fn p7_operator_scripts_preserve_immutable_cohort_artifacts() {
     let secure_fs =
         fs::read_to_string(repo_root.join("crates/eval-certification/src/p7_secure_fs.rs"))
             .expect("retained cohort filesystem owner");
+    let secure_fs_transactions = fs::read_to_string(
+        repo_root.join("crates/eval-certification/src/p7_secure_fs/transactions.rs"),
+    )
+    .expect("retained cohort transaction owner");
+    let retained_fs_unix = fs::read_to_string(
+        repo_root.join("crates/eval-certification/src/retained_artifact_fs/unix.rs"),
+    )
+    .expect("generation-neutral Unix retained artifact filesystem");
     let sealed_execution =
         fs::read_to_string(repo_root.join("crates/eval-certification/src/sealed_execution.rs"))
             .expect("generation-neutral sealed execution owner");
@@ -2292,18 +2300,23 @@ fn p7_operator_scripts_preserve_immutable_cohort_artifacts() {
     assert!(sealed_execution.contains("static CLAIMED_DOMAINS"));
     assert!(sealed_execution.contains("F_DUPFD_CLOEXEC"));
     assert!(sealed_execution.contains("F_GET_SEALS"));
-    assert!(secure_fs.contains("open_or_create_p7_runner_authority_probe_store_with_authority"));
-    assert!(secure_fs.contains("pub(crate) struct P7CohortArtifactOwner"));
+    assert!(secure_fs_transactions
+        .contains("open_or_create_p7_runner_authority_probe_store_with_authority"));
+    assert!(secure_fs_transactions.contains("pub(crate) struct P7CohortArtifactOwner"));
     assert!(!replay_lib.contains("P7CohortArtifactOwner,"));
     assert!(replay_bench.contains("p7_release_gate_attestation_v2"));
     assert!(replay_bench.contains("p7_content_addressed_release_metadata_v2"));
     assert!(replay_bench.contains("p7_release_gate_source_sha256_v3"));
-    for required in ["openat", "linkat", "O_NOFOLLOW", "publish_immutable_bytes"] {
+    for required in ["openat", "linkat", "O_NOFOLLOW"] {
         assert!(
-            secure_fs.contains(required),
-            "retained cohort publisher is missing {required}"
+            retained_fs_unix.contains(required),
+            "generation-neutral Unix retained filesystem is missing {required}"
         );
     }
+    assert!(
+        secure_fs_transactions.contains("publish_immutable_bytes"),
+        "retained cohort publisher is missing publish_immutable_bytes"
+    );
     assert!(!operator_cli.contains("fs::write(&report_path"));
     assert!(operator.contains("BM_P7_VERIFY_MAX_RSS"));
     assert!(operator.contains("--verify-max-rss"));

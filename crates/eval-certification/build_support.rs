@@ -26,7 +26,7 @@ pub(crate) const P7_SDK_BUILD_INPUTS: [&str; 6] = [
 pub(crate) const P7_OPERATOR_BUILD_FINGERPRINT_CONTRACT: &str =
     "p7_operator_build_inputs_sha256_v1";
 #[allow(dead_code)]
-pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 15] = [
+pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 17] = [
     "Cargo.toml",
     "Cargo.lock",
     "crates/eval-certification/Cargo.toml",
@@ -38,7 +38,9 @@ pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 15] = [
     "crates/eval-certification/src/lib.rs",
     "crates/eval-certification/src/p7_process.rs",
     "crates/eval-certification/src/p7_secure_fs.rs",
+    "crates/eval-certification/src/p7_secure_fs",
     "crates/eval-certification/src/retained_artifact_fs.rs",
+    "crates/eval-certification/src/retained_artifact_fs",
     "crates/eval-certification/src/sealed_execution.rs",
     "crates/eval-certification/src/bin/bm-p7-retained-launch.rs",
     "crates/eval-certification/src/bin/bm-w4-external-noisy-wall.rs",

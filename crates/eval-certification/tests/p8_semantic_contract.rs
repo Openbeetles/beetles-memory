@@ -442,7 +442,13 @@ fn p8_operator_fold_is_independent_from_producer_fold() {
     let operator_binary = include_str!("../src/bin/bm-p8-semantic-operator.rs");
     let process_authority = include_str!("../src/p8_process_authority.rs");
     let artifact_directory = include_str!("../src/p8_artifact_dir.rs");
-    let retained_filesystem = include_str!("../src/retained_artifact_fs.rs");
+    let retained_filesystem = concat!(
+        include_str!("../src/retained_artifact_fs.rs"),
+        "\n",
+        include_str!("../src/retained_artifact_fs/unix.rs"),
+        "\n",
+        include_str!("../src/retained_artifact_fs/windows.rs"),
+    );
     let gate_parent = include_str!("../src/p8_gate_parent.rs");
     let gate_binary = include_str!("../src/bin/bm-p8-semantic-gate-parent.rs");
     let semantic_source = include_str!("../src/p8_semantic.rs");
@@ -491,9 +497,10 @@ fn p8_operator_fold_is_independent_from_producer_fold() {
         .and_then(|source| source.split("];").next())
         .expect("P8 verifier source inputs");
     assert!(p8_source_inputs.contains("retained_artifact_fs.rs"));
+    assert!(p8_source_inputs.contains("\"src/retained_artifact_fs\""));
     assert!(p8_source_inputs.contains("\"src/lib.rs\""));
     assert!(p8_source_inputs.contains("\"src/p8_quality\""));
-    assert!(!p8_source_inputs.contains("p7_secure_fs.rs"));
+    assert!(!p8_source_inputs.contains("p7_secure_fs"));
     let verifier_identity_source = semantic_source
         .split("impl P8VerifierIdentityV1")
         .nth(1)

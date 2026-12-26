@@ -327,10 +327,10 @@ require_in_all "preflight-report.json" dev-docs/specs/memory/governed-memory-fac
 require_in_all "p7_operator_routes_verifier_publisher_through_retained_launcher" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/tests/p7_external_noisy_wall.rs
 require_in_all "p7_linux_real_publisher_and_verifier_use_sealed_execution_authority" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/tests/p7_external_noisy_wall.rs
 require_in_all "p7_sealed_execution_identity_binds_memfd_bytes_to_release_manifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/bench.rs
-require_in_all "p7_retained_launcher_replaces_reserved_execution_authority_environment" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs.rs
-require_in_all "p7_inherited_execution_authority_rejects_partial_seals_and_wrong_sha" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs.rs
+require_in_all "p7_retained_launcher_replaces_reserved_execution_authority_environment" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs/linux_authority_tests.rs
+require_in_all "p7_inherited_execution_authority_rejects_partial_seals_and_wrong_sha" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs/linux_authority_tests.rs
 require_in_all "check_p7_linux_execution_authority.sh" dev-docs/specs/memory/governed-memory-facet-index-plan.md scripts/check_p7_linux_execution_authority.sh
-require_in_all "p7_inherited_execution_authority_rejects_direct_path_and_foreign_fd" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs.rs
+require_in_all "p7_inherited_execution_authority_rejects_direct_path_and_foreign_fd" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/p7_secure_fs/linux_authority_tests.rs
 require_in_all "p7_direct_publisher_fails_before_external_write_without_execution_broker" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/tests/p7_external_noisy_wall.rs
 require_in_all "F_GET_SEALS" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/eval-certification/src/sealed_execution.rs
 require_in_file "ClaimedSealedExecution::claim_typed(P7_SEALED_EXECUTION_DOMAIN)" crates/eval-certification/src/p7_secure_fs.rs
