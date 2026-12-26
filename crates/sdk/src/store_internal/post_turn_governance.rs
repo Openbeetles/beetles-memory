@@ -123,7 +123,10 @@ pub(crate) fn governance_recovery_operation_was_committed(
         .is_some())
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 pub(crate) fn reconcile_governance_intents(
     platform: &StorePlatform,
     scope: StoreEventScope,

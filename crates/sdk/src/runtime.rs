@@ -304,7 +304,10 @@ use crate::ops::{
     SubjectSoulSdkError, SubjectSoulSdkOperation, SubjectSoulSdkResult,
 };
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 use crate::store_internal::post_turn_governance::reconcile_governance_intents;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_internal::post_turn_governance::renew_governance_job_lease;
@@ -320,7 +323,10 @@ use crate::store_internal::post_turn_governance::{
     GovernanceIntentEnsureOutcome,
 };
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 #[allow(unused_imports)]
 use crate::store_internal::procedural_feedback::reconcile_procedural_feedback_intents;
 #[allow(unused_imports)]
@@ -1983,9 +1989,12 @@ pub use self::operator_surface_helpers::MemoryRuntimeBuilder;
 mod recall_immutable_session_tests;
 #[cfg(test)]
 mod runtime_unit_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite-store"))]
 use crate::MemoryGovernanceJobResumeReport;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 use crate::{
     MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,
     MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
@@ -1994,5 +2003,8 @@ use crate::{
 use crate::{
     MemoryGovernanceJobRenewReport, MemoryGovernanceJobRenewRequest, MemoryGovernanceJobRetryReport,
 };
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 use bm_core::memory::TranscriptTurnCursor;

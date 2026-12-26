@@ -718,7 +718,10 @@ impl MemoryRuntime {
         self.active_governance_jobs_internal(request)
     }
 
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    #[cfg(any(
+        all(test, feature = "sqlite-store"),
+        feature = "nonproduction-replay-harness"
+    ))]
     pub(crate) fn active_governance_jobs_internal(
         &self,
         request: MemoryGovernanceActiveJobsRequest,
@@ -887,7 +890,7 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceJobBlockReport { job })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite-store"))]
     pub(crate) fn resume_governance_job(
         &self,
         request: MemoryGovernanceJobResumeRequest,
@@ -1330,7 +1333,10 @@ impl MemoryRuntime {
         self.reconcile_governance_intents_internal(request)
     }
 
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    #[cfg(any(
+        all(test, feature = "sqlite-store"),
+        feature = "nonproduction-replay-harness"
+    ))]
     pub(crate) fn reconcile_governance_intents_internal(
         &self,
         request: MemoryGovernanceReconcileRequest,

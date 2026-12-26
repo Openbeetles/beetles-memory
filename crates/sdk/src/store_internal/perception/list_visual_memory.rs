@@ -133,7 +133,7 @@ impl StorePlatform {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "nonproduction-replay-harness"))]
 mod tests {
     use super::*;
     use crate::store_internal::perception::{

@@ -1,7 +1,7 @@
 #![allow(unused_imports)]
 use super::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite-store"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MemoryGovernanceJobResumeReport {
     pub(crate) job: PostTurnGovernanceJob,
@@ -52,13 +52,19 @@ pub(crate) struct MemoryGovernanceJobFailReport {
     pub(crate) job: PostTurnGovernanceJob,
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceReconcileRequest {
     pub limit: usize,
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceReconcileReport {
     pub inspected: usize,

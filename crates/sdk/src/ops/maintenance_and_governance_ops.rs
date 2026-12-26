@@ -111,13 +111,19 @@ pub struct MemoryGovernanceJobStatusReport {
     pub job: PostTurnGovernanceJob,
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceActiveJobsRequest {
     pub limit: usize,
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceActiveJobsReport {
     pub jobs: Vec<PostTurnGovernanceJob>,

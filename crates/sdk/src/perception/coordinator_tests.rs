@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+#[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_internal::perception::{
     perception_source_fence_key, perception_turn_taint_key,
     PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE, PERCEPTION_SOURCE_FENCE_NAMESPACE,
@@ -319,6 +320,7 @@ fn v09_arc_media_sharing_and_include_media_bytes_flag_preserve_source_ref() {
     );
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 #[test]
 fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     let runtime = build_visual_runtime();

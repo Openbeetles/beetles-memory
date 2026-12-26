@@ -643,11 +643,15 @@ pub(crate) use ops::{
     MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite-store"))]
 #[allow(unused_imports)]
 pub(crate) use ops::MemoryGovernanceJobResumeReport;
 
-#[cfg(all(test, not(feature = "nonproduction-replay-harness")))]
+#[cfg(all(
+    test,
+    feature = "sqlite-store",
+    not(feature = "nonproduction-replay-harness")
+))]
 #[allow(unused_imports)]
 pub(crate) use ops::{
     MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,

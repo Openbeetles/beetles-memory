@@ -123,7 +123,7 @@ pub(crate) use self::governance_and_soul_ops::MemoryGovernanceJobFailRequest;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRenewReport;
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRenewRequest;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite-store"))]
 pub(crate) use self::governance_and_soul_ops::MemoryGovernanceJobResumeReport;
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRetryReport;
@@ -132,9 +132,15 @@ pub use self::governance_and_soul_ops::MemoryGovernanceJobRunReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRunRequest;
 pub use self::governance_and_soul_ops::MemoryGovernanceProviderPermissionChangedReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceProviderPermissionChangedRequest;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 pub use self::governance_and_soul_ops::MemoryGovernanceReconcileReport;
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    all(test, feature = "sqlite-store"),
+    feature = "nonproduction-replay-harness"
+))]
 pub use self::governance_and_soul_ops::MemoryGovernanceReconcileRequest;
 pub use self::governance_and_soul_ops::MemoryInspectionReport;
 pub use self::governance_and_soul_ops::MemoryInspectionRequest;

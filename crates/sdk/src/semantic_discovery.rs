@@ -1,6 +1,9 @@
 #[cfg(all(
     not(feature = "target-esp"),
-    any(test, feature = "nonproduction-replay-harness")
+    any(
+        all(test, feature = "sqlite-store"),
+        feature = "nonproduction-replay-harness"
+    )
 ))]
 use std::cmp::Ordering;
 #[cfg(not(feature = "target-esp"))]
@@ -49,7 +52,10 @@ fn priority(
 
 #[cfg(all(
     not(feature = "target-esp"),
-    any(test, feature = "nonproduction-replay-harness")
+    any(
+        all(test, feature = "sqlite-store"),
+        feature = "nonproduction-replay-harness"
+    )
 ))]
 pub(crate) fn active_job_order(
     left: &PostTurnGovernanceJob,
