@@ -26,13 +26,14 @@ pub(crate) const P7_SDK_BUILD_INPUTS: [&str; 6] = [
 pub(crate) const P7_OPERATOR_BUILD_FINGERPRINT_CONTRACT: &str =
     "p7_operator_build_inputs_sha256_v1";
 #[allow(dead_code)]
-pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 17] = [
+pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 18] = [
     "Cargo.toml",
     "Cargo.lock",
     "crates/eval-certification/Cargo.toml",
     "crates/eval-certification/build.rs",
     "crates/eval-certification/build_support.rs",
     "crates/eval-certification/src/bench.rs",
+    "crates/eval-certification/src/bench",
     "crates/eval-certification/src/bounded_process.rs",
     "crates/eval-certification/src/bounded_process",
     "crates/eval-certification/src/lib.rs",

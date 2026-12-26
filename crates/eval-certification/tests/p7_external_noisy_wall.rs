@@ -2139,6 +2139,30 @@ fn p7_linux_real_publisher_and_verifier_use_sealed_execution_authority() {
     let _ = fs::remove_dir_all(root);
 }
 
+fn read_bench_production_sources(repo_root: &std::path::Path) -> String {
+    let mut combined = fs::read_to_string(repo_root.join("crates/eval-certification/src/bench.rs"))
+        .expect("replay benchmark facade");
+    let mut submodule_paths = fs::read_dir(repo_root.join("crates/eval-certification/src/bench"))
+        .expect("replay benchmark submodules")
+        .map(|entry| entry.expect("benchmark submodule entry").path())
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name != "p7_operator_unit_tests.rs")
+        })
+        .collect::<Vec<_>>();
+    submodule_paths.sort();
+    for path in submodule_paths {
+        combined.push('\n');
+        combined.push_str(
+            &fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
+        );
+    }
+    combined
+}
+
 #[test]
 fn p7_operator_scripts_preserve_immutable_cohort_artifacts() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2152,8 +2176,7 @@ fn p7_operator_scripts_preserve_immutable_cohort_artifacts() {
         repo_root.join("crates/eval-certification/src/bin/bm-w4-external-noisy-wall.rs"),
     )
     .expect("operator CLI");
-    let replay_bench = fs::read_to_string(repo_root.join("crates/eval-certification/src/bench.rs"))
-        .expect("replay benchmark verifier");
+    let replay_bench = read_bench_production_sources(repo_root);
     let replay_lib = fs::read_to_string(repo_root.join("crates/eval-certification/src/lib.rs"))
         .expect("replay public contract");
     let secure_fs =
@@ -2437,8 +2460,7 @@ fn external_benchmark_dataset_fetcher_pins_the_trusted_input_bytes() {
     let fetcher =
         fs::read_to_string(repo_root.join("scripts/fetch_external_benchmark_datasets.sh"))
             .expect("external benchmark dataset fetcher");
-    let replay_bench = fs::read_to_string(repo_root.join("crates/eval-certification/src/bench.rs"))
-        .expect("trusted benchmark dataset owner");
+    let replay_bench = read_bench_production_sources(repo_root);
 
     for (file_name, sha256) in [
         (
