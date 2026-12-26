@@ -804,7 +804,7 @@ impl P8HarnessSourceInputManifestV1 {
         {
             return Err(P8QualityContractFailure::TrustedSourceMissing);
         }
-        let replay_root = source_root.join("crates/replay");
+        let replay_root = source_root.join("crates/eval-certification");
         let mut files: Vec<std::path::PathBuf> = Vec::new();
         for selector in generated_common_source::SOURCE_SELECTORS {
             crate::build_support::collect_regular_files(&replay_root.join(selector), &mut files)

@@ -1,4 +1,4 @@
-use bm_replay::{exec_p7_retained_executable, run_p7_retained_executable};
+use bm_eval_certification::{exec_p7_retained_executable, run_p7_retained_executable};
 use std::{path::PathBuf, process::ExitCode};
 
 fn main() -> ExitCode {

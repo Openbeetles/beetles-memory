@@ -57,7 +57,7 @@ fn p8_source_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
-        .expect("bm-replay workspace source root")
+        .expect("bm-eval-certification workspace source root")
         .to_path_buf()
 }
 
@@ -514,6 +514,7 @@ fn p8_operator_fold_is_independent_from_producer_fold() {
         assert!(sdk_workspace_inputs.contains(required));
     }
     assert!(!sdk_workspace_inputs.contains("crates/replay"));
+    assert!(!sdk_workspace_inputs.contains("crates/eval-certification"));
     assert!(build_source.contains(
         "let workspace_semantic_inputs = p8_fingerprint_inputs(root, &P7_SDK_BUILD_INPUTS)"
     ));

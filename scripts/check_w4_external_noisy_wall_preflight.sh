@@ -17,7 +17,7 @@ case "$target_root" in
   /*) ;;
   *) target_root="$PWD/$target_root" ;;
 esac
-cargo build --release --locked -p bm-replay \
+cargo build --release --locked -p bm-eval-certification \
   --no-default-features \
   --bin bm-w4-external-noisy-wall --bin bm-p7-retained-launch
 bench_root="$(realpath -- "${BM_W4_EXTERNAL_BENCH_ROOT}")"

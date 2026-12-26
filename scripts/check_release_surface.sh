@@ -122,6 +122,7 @@ version_manifests=(
   "crates/store-contract-tests/Cargo.toml"
   "crates/sdk/Cargo.toml"
   "crates/replay/Cargo.toml"
+  "crates/eval-certification/Cargo.toml"
   "crates/evolve/Cargo.toml"
   "crates/adapter/Cargo.toml"
   "crates/entry/Cargo.toml"
@@ -198,6 +199,11 @@ done
 
 rg -F -q 'publish = false' apps/desktop/src-tauri/Cargo.toml || {
   echo "bm-desktop must remain outside the crates.io publish set" >&2
+  exit 1
+}
+
+rg -F -q 'publish = false' crates/eval-certification/Cargo.toml || {
+  echo "bm-eval-certification must remain outside the crates.io publish set" >&2
   exit 1
 }
 

@@ -697,6 +697,7 @@ fn validate_workspace_members_classification(members: &[String]) -> Result<(), S
         "apps/desktop/src-tauri",
         "crates/store-contract-tests",
         "crates/replay",
+        "crates/eval-certification",
         "crates/evolve",
         "crates/ollama-transparent",
     ]
@@ -788,6 +789,7 @@ fn validate_workspace_profile_forwarding_matrix(root: &Path) -> Result<(), Strin
     for zero_profile_crate in [
         "crates/store-contract-tests",
         "crates/replay",
+        "crates/eval-certification",
         "crates/evolve",
         "crates/ollama-transparent",
     ] {

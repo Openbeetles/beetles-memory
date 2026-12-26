@@ -1824,7 +1824,7 @@ impl P8VerifierIdentityV1 {
             std::env::consts::OS,
             std::env::consts::ARCH,
             cfg!(debug_assertions),
-            cfg!(feature = "sqlite-store"),
+            false,
             env!("BM_P8_OPERATOR_BUILD_FINGERPRINT"),
             env!("BM_P8_OPERATOR_BUILD_PROFILE"),
             env!("BM_P8_OPERATOR_BUILD_FEATURES"),

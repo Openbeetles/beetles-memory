@@ -2,6 +2,7 @@ mod build_support;
 
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     error::Error,
     fs,
@@ -29,7 +30,7 @@ const PACKAGED_BUILD_FINGERPRINT_CONTRACT: &str = "p7_packaged_unattested_inputs
 const WORKSPACE_BUILD_SOURCE_ATTESTATION: &str = "workspace_source";
 const PACKAGED_BUILD_SOURCE_ATTESTATION: &str = "packaged_unattested";
 const WORKSPACE_OPERATOR_FROZEN_IDENTITY_RELATIVE_PATH: &str =
-    "crates/replay/src/bin/bm-w4-external-noisy-wall/p7_frozen_runner_identity.rs";
+    "crates/eval-certification/src/bin/bm-w4-external-noisy-wall/p7_frozen_runner_identity.rs";
 const CRATE_OPERATOR_FROZEN_IDENTITY_RELATIVE_PATH: &str =
     "src/bin/bm-w4-external-noisy-wall/p7_frozen_runner_identity.rs";
 const P8_FROZEN_QUALITY_POLICY_RELATIVE_PATH: &str =
@@ -90,15 +91,17 @@ const FROZEN_ANCHOR_GENERATOR_CONTRACT: &str = "p7_frozen_anchor_generator_recei
 const P8_FROZEN_POLICY_GENERATOR_CONTRACT: &str = "p8_frozen_quality_policy_generator_receipt_v1";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let mut cache = StableFileCache::new();
+    let mut rerun_paths = BTreeSet::new();
     let cargo_manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let candidate_repo_root = cargo_manifest_dir
         .parent()
         .and_then(Path::parent)
-        .ok_or("bm-replay must remain under <repo>/crates/replay")?;
+        .ok_or("bm-eval-certification must remain under <repo>/crates/eval-certification")?;
     let workspace_checkout = candidate_repo_root.join("Cargo.lock").is_file()
         && candidate_repo_root.join("crates/core/src").is_dir()
         && candidate_repo_root.join("crates/sdk/src").is_dir()
-        && candidate_repo_root.join("crates/replay") == cargo_manifest_dir;
+        && candidate_repo_root.join("crates/eval-certification") == cargo_manifest_dir;
     // Cargo may stage a packaged crate below the macOS `/var` compatibility
     // alias while filesystem canonicalization returns `/private/var`. Resolve
     // that Cargo-owned package root once; child inputs still reject symlinks
@@ -111,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let candidate_repo_root = manifest_dir
         .parent()
         .and_then(Path::parent)
-        .ok_or("bm-replay must remain under <repo>/crates/replay")?;
+        .ok_or("bm-eval-certification must remain under <repo>/crates/eval-certification")?;
     let (root, sdk_inputs, operator_inputs, sdk_contract, operator_contract, anchor, attestation) =
         if workspace_checkout {
             let sdk_inputs = p7_fingerprint_inputs(candidate_repo_root, &P7_SDK_BUILD_INPUTS)?;
@@ -139,28 +142,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             )
         };
     if workspace_checkout {
-        emit_rerun_if_changed(root, &P7_SDK_BUILD_INPUTS);
-        emit_rerun_if_changed(root, &P7_OPERATOR_BUILD_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P7_SDK_BUILD_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P7_OPERATOR_BUILD_INPUTS);
     } else {
-        emit_rerun_if_changed(root, &PACKAGED_BUILD_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &PACKAGED_BUILD_INPUTS);
     }
     println!(
         "cargo:rustc-env=BM_P7_TRUSTED_SDK_BUILD_FINGERPRINT={}",
-        fingerprint_files(root, &sdk_inputs, sdk_contract)?
+        fingerprint_files(&mut cache, root, &sdk_inputs, sdk_contract)?
     );
-    let operator_fingerprint = fingerprint_files(root, &operator_inputs, operator_contract)?;
+    let operator_fingerprint =
+        fingerprint_files(&mut cache, root, &operator_inputs, operator_contract)?;
     println!(
         "cargo:rustc-env=BM_P7_OPERATOR_BUILD_FINGERPRINT={}",
         operator_fingerprint
     );
     let p8_source_inputs = p8_fingerprint_inputs(&manifest_dir, &P8_VERIFIER_SOURCE_INPUTS)?;
-    emit_rerun_if_changed(&manifest_dir, &P8_VERIFIER_SOURCE_INPUTS);
+    record_rerun_if_changed(&mut rerun_paths, &manifest_dir, &P8_VERIFIER_SOURCE_INPUTS);
     let p8_source_fingerprint = fingerprint_files(
+        &mut cache,
         &manifest_dir,
         &p8_source_inputs,
         P8_VERIFIER_SOURCE_FINGERPRINT_CONTRACT,
     )?;
     generate_p8_common_source_inventory(
+        &mut cache,
         &manifest_dir,
         &p8_source_inputs,
         workspace_checkout && cfg!(unix),
@@ -169,11 +175,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     println!("cargo:rustc-env=BM_P8_VERIFIER_SOURCE_FINGERPRINT={p8_source_fingerprint}");
     let root_manifest_fingerprint = fingerprint_files(
+        &mut cache,
         root,
         &[root.join("Cargo.toml")],
         P8_ROOT_MANIFEST_FINGERPRINT_CONTRACT,
     )?;
     let lock_fingerprint = fingerprint_files(
+        &mut cache,
         root,
         &[root.join("Cargo.lock")],
         P8_LOCK_FINGERPRINT_CONTRACT,
@@ -194,17 +202,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         let core_inputs = p8_fingerprint_inputs(root, &P8_CORE_VALIDATOR_INPUTS)?;
         let sdk_validator_inputs = p8_fingerprint_inputs(root, &P8_SDK_VALIDATOR_INPUTS)?;
         let post_image_inputs = p8_fingerprint_inputs(root, &P8_POST_IMAGE_VALIDATOR_INPUTS)?;
-        emit_rerun_if_changed(root, &P8_CORE_VALIDATOR_INPUTS);
-        emit_rerun_if_changed(root, &P8_SDK_VALIDATOR_INPUTS);
-        emit_rerun_if_changed(root, &P8_POST_IMAGE_VALIDATOR_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P8_CORE_VALIDATOR_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P8_SDK_VALIDATOR_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P8_POST_IMAGE_VALIDATOR_INPUTS);
         (
-            fingerprint_files(root, &core_inputs, P8_CORE_VALIDATOR_FINGERPRINT_CONTRACT)?,
             fingerprint_files(
+                &mut cache,
+                root,
+                &core_inputs,
+                P8_CORE_VALIDATOR_FINGERPRINT_CONTRACT,
+            )?,
+            fingerprint_files(
+                &mut cache,
                 root,
                 &sdk_validator_inputs,
                 P8_SDK_VALIDATOR_FINGERPRINT_CONTRACT,
             )?,
             fingerprint_files(
+                &mut cache,
                 root,
                 &post_image_inputs,
                 P8_POST_IMAGE_VALIDATOR_FINGERPRINT_CONTRACT,
@@ -232,8 +247,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let p8_operator_fingerprint = if workspace_checkout {
         let workspace_semantic_inputs = p8_fingerprint_inputs(root, &P7_SDK_BUILD_INPUTS)?;
-        emit_rerun_if_changed(root, &P7_SDK_BUILD_INPUTS);
+        record_rerun_if_changed(&mut rerun_paths, root, &P7_SDK_BUILD_INPUTS);
         let workspace_semantic_fingerprint = fingerprint_files(
+            &mut cache,
             root,
             &workspace_semantic_inputs,
             P8_WORKSPACE_SEMANTIC_FINGERPRINT_CONTRACT,
@@ -252,11 +268,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         "cargo:rustc-env=BM_P8_OPERATOR_BUILD_FINGERPRINT={}",
         p8_operator_fingerprint
     );
-    generate_frozen_anchor_receipt(&anchor, &operator_fingerprint)?;
+    generate_frozen_anchor_receipt(&mut cache, &mut rerun_paths, &anchor, &operator_fingerprint)?;
     generate_p8_frozen_policy_receipt(
+        &mut cache,
+        &mut rerun_paths,
         &manifest_dir.join(P8_FROZEN_QUALITY_POLICY_RELATIVE_PATH),
         &p8_operator_fingerprint,
     )?;
+    for path in &rerun_paths {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     println!("cargo:rustc-env=BM_P7_BUILD_SOURCE_ATTESTATION={attestation}");
     println!(
         "cargo:rustc-env=BM_P7_OPERATOR_BUILD_PROFILE={}",
@@ -315,9 +336,25 @@ fn p7_fingerprint_inputs(root: &Path, relatives: &[&str]) -> Result<Vec<PathBuf>
     Ok(files)
 }
 
-fn emit_rerun_if_changed(root: &Path, relatives: &[&str]) {
+struct StableFileCache(BTreeMap<PathBuf, Vec<u8>>);
+
+impl StableFileCache {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn read(&mut self, path: &Path) -> Result<&[u8], Box<dyn Error>> {
+        if !self.0.contains_key(path) {
+            let bytes = read_regular_file_stable(path)?;
+            self.0.insert(path.to_path_buf(), bytes);
+        }
+        Ok(self.0.get(path).expect("cached stable file bytes"))
+    }
+}
+
+fn record_rerun_if_changed(rerun_paths: &mut BTreeSet<PathBuf>, root: &Path, relatives: &[&str]) {
     for relative in relatives {
-        println!("cargo:rerun-if-changed={}", root.join(relative).display());
+        rerun_paths.insert(root.join(relative));
     }
 }
 
@@ -337,41 +374,49 @@ fn p8_fingerprint_inputs(root: &Path, relatives: &[&str]) -> Result<Vec<PathBuf>
 }
 
 fn generate_frozen_anchor_receipt(
+    cache: &mut StableFileCache,
+    rerun_paths: &mut BTreeSet<PathBuf>,
     anchor_path: &Path,
     generator_fingerprint: &str,
 ) -> Result<(), Box<dyn Error>> {
     let (anchor_sha256, receipt_sha256) = generate_anchor_receipt(
+        cache,
         anchor_path,
         generator_fingerprint,
         FROZEN_ANCHOR_GENERATOR_CONTRACT,
     )?;
+    rerun_paths.insert(anchor_path.to_path_buf());
     println!("cargo:rustc-env=BM_P7_FROZEN_ANCHOR_SHA256={anchor_sha256}");
     println!("cargo:rustc-env=BM_P7_FROZEN_ANCHOR_GENERATOR_RECEIPT_SHA256={receipt_sha256}");
     Ok(())
 }
 
 fn generate_p8_frozen_policy_receipt(
+    cache: &mut StableFileCache,
+    rerun_paths: &mut BTreeSet<PathBuf>,
     anchor_path: &Path,
     generator_fingerprint: &str,
 ) -> Result<(), Box<dyn Error>> {
     let (anchor_sha256, receipt_sha256) = generate_anchor_receipt(
+        cache,
         anchor_path,
         generator_fingerprint,
         P8_FROZEN_POLICY_GENERATOR_CONTRACT,
     )?;
-    println!("cargo:rerun-if-changed={}", anchor_path.display());
+    rerun_paths.insert(anchor_path.to_path_buf());
     println!("cargo:rustc-env=BM_P8_FROZEN_POLICY_SHA256={anchor_sha256}");
     println!("cargo:rustc-env=BM_P8_FROZEN_POLICY_GENERATOR_RECEIPT_SHA256={receipt_sha256}");
     Ok(())
 }
 
 fn generate_anchor_receipt(
+    cache: &mut StableFileCache,
     anchor_path: &Path,
     generator_fingerprint: &str,
     generator_contract: &str,
 ) -> Result<(String, String), Box<dyn Error>> {
-    let anchor = read_regular_file_stable(anchor_path)?;
-    let anchor_sha256 = format!("{:x}", Sha256::digest(&anchor));
+    let anchor = cache.read(anchor_path)?;
+    let anchor_sha256 = format!("{:x}", Sha256::digest(anchor));
     let mut receipt = Sha256::new();
     hash_fingerprint_field(&mut receipt, generator_contract.as_bytes())?;
     hash_fingerprint_field(&mut receipt, generator_fingerprint.as_bytes())?;
@@ -381,6 +426,7 @@ fn generate_anchor_receipt(
 }
 
 fn fingerprint_files(
+    cache: &mut StableFileCache,
     root: &Path,
     files: &[PathBuf],
     contract: &str,
@@ -391,7 +437,7 @@ fn fingerprint_files(
     for file in files {
         let relative = file.strip_prefix(root)?;
         hash_fingerprint_field(&mut hasher, relative.to_string_lossy().as_bytes())?;
-        hash_fingerprint_field(&mut hasher, &read_regular_file_stable(file)?)?;
+        hash_fingerprint_field(&mut hasher, cache.read(file)?)?;
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
@@ -422,9 +468,10 @@ fn resolve_build_executable(value: &std::ffi::OsStr) -> Result<PathBuf, Box<dyn 
 
 fn fingerprint_toolchain() -> Result<(String, PathBuf), Box<dyn Error>> {
     let rustc = resolve_build_executable(
-        &env::var_os("RUSTC").ok_or("RUSTC is unavailable to bm-replay build")?,
+        &env::var_os("RUSTC").ok_or("RUSTC is unavailable to bm-eval-certification build")?,
     )?;
-    let cargo = env::var_os("CARGO").ok_or("CARGO is unavailable to bm-replay build")?;
+    let cargo =
+        env::var_os("CARGO").ok_or("CARGO is unavailable to bm-eval-certification build")?;
     let rustc_output = Command::new(&rustc).arg("-Vv").output()?;
     let cargo_output = Command::new(cargo).arg("-Vv").output()?;
     if !rustc_output.status.success()
@@ -443,6 +490,7 @@ fn fingerprint_toolchain() -> Result<(String, PathBuf), Box<dyn Error>> {
 }
 
 fn generate_p8_common_source_inventory(
+    cache: &mut StableFileCache,
     manifest_dir: &Path,
     files: &[PathBuf],
     workspace_attested: bool,
@@ -493,9 +541,9 @@ fn generate_p8_common_source_inventory(
             return Err("P8 frozen policy anchor entered common source inventory".into());
         }
         let role = p8_common_source_component(&relative);
-        let bytes = read_regular_file_stable(file)?;
+        let bytes = cache.read(file)?;
         let byte_len = u64::try_from(bytes.len())?;
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let sha256 = format!("{:x}", Sha256::digest(bytes));
         generated.push_str(&format!(
             "    ({role:?}, {relative:?}, {byte_len}, {sha256:?}),\n"
         ));

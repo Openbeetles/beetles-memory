@@ -66,7 +66,7 @@ for symbol in \
 done
 
 if rg -n 'SimulatedProfileResourceProbe|simulated_profile_probe|open_simulated_(store_platform|memory_store)' \
-  crates/sdk crates/store-contract-tests crates/replay; then
+  crates/sdk crates/store-contract-tests crates/replay crates/eval-certification; then
   fail "Store/SDK/runtime authority tests must use attested probes, not simulated resource snapshots"
 fi
 
@@ -107,7 +107,7 @@ assert_default_tree_is_production() {
   local package="$1"
   local tree
   tree="$(cargo tree -p "$package" --no-default-features --edges normal,build,features)"
-  if grep -Eq 'nonproduction-replay-harness|bm-replay' <<<"$tree"; then
+  if grep -Eq 'nonproduction-replay-harness|bm-replay|bm-eval-certification' <<<"$tree"; then
     echo "$tree" >&2
     fail "$package default dependency graph must remain production-only"
   fi

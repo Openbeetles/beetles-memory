@@ -106,7 +106,7 @@ impl P8EngineeringGateIdV1 {
                 "cargo",
                 "test",
                 "-p",
-                "bm-replay",
+                "bm-eval-certification",
                 "--lib",
                 "--locked",
                 "--no-default-features",
@@ -114,7 +114,7 @@ impl P8EngineeringGateIdV1 {
             Self::Clippy => &[
                 "cargo-clippy",
                 "-p",
-                "bm-replay",
+                "bm-eval-certification",
                 "--all-targets",
                 "--locked",
                 "--no-default-features",

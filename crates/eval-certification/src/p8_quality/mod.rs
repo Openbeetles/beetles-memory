@@ -1,7 +1,7 @@
 //! P8.5 quality contracts.
 //!
 //! This private module is the sole owner of quality schemas and decisions. It deliberately does
-//! not expose raw constructors through the `bm-replay` public surface.
+//! not expose raw constructors through the `bm-eval-certification` public surface.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -66,6 +66,8 @@ fn fixed_role_stdout_cannot_mint_production_gate_or_publication_evidence() {
     let trusted_execution = include_str!("../src/p8_quality/trusted_execution.rs");
     let publisher_entry = include_str!("../src/bin/bm-p8-quality-source-publisher.rs");
     let supervisor_entry = include_str!("../src/bin/bm-p8-quality-supervisor.rs");
+    let runner_entry = include_str!("../src/bin/bm-p8-quality-runner.rs");
+    let operator_entry = include_str!("../src/bin/bm-p8-quality-operator.rs");
 
     assert!(!source_release.contains("from_supervisor_output"));
     assert!(!source_release.contains("SealedSupervisor"));
@@ -74,6 +76,17 @@ fn fixed_role_stdout_cannot_mint_production_gate_or_publication_evidence() {
     assert!(!supervisor_entry.contains("source_publisher.rs"));
     assert!(!publisher_entry.contains("commit_harness_release"));
     assert!(!supervisor_entry.contains("commit_harness_release"));
+    for (bin_name, bin_source) in [
+        ("bm-p8-quality-source-publisher.rs", publisher_entry),
+        ("bm-p8-quality-supervisor.rs", supervisor_entry),
+        ("bm-p8-quality-runner.rs", runner_entry),
+        ("bm-p8-quality-operator.rs", operator_entry),
+    ] {
+        assert!(
+            !bin_source.contains("#[path = \"../"),
+            "P8 quality binary {bin_name} must not duplicate library modules via #[path]"
+        );
+    }
 }
 
 #[test]
@@ -100,7 +113,7 @@ fn fixture_runner_and_operator_binaries_reach_only_fixture_scoped_session_entrie
 fn parent_owned_trusted_entry_is_reachable_and_returns_typed_na_before_path_access() {
     use std::{path::PathBuf, time::Duration};
 
-    use bm_replay::p8_quality::{
+    use bm_eval_certification::p8_quality::{
         run_trusted_supervisor_parent_session, P8TrustedSupervisorParentPlan,
         P8TrustedSupervisorParentResult,
     };

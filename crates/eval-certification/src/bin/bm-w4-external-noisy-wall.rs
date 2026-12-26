@@ -1,4 +1,4 @@
-use bm_replay::{
+use bm_eval_certification::{
     attach_p7_soul_regression_gate, attach_p7_verifier_performance,
     attest_p7_current_verifier_execution, bind_p7_verifier_identity,
     evaluate_w4_external_noisy_wall, finalize_w4_external_noisy_release_report,
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, String> {
     let mode = parse_args(std::env::args().skip(1))?;
     if let OperatorMode::PublishVerifierRelease { benchmark_root } = mode {
-        let report = bm_replay::publish_p7_verifier_release(&benchmark_root)
+        let report = bm_eval_certification::publish_p7_verifier_release(&benchmark_root)
             .map_err(|error| format!("P7 verifier release publication failed: {error:?}"))?;
         println!("{}", report.executable_canonical_path.display());
         return Ok(ExitCode::SUCCESS);
@@ -65,7 +65,9 @@ fn run() -> Result<ExitCode, String> {
             let sdk_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .and_then(std::path::Path::parent)
-                .ok_or_else(|| "bm-replay is not under the SDK workspace root".to_string())?;
+                .ok_or_else(|| {
+                    "bm-eval-certification is not under the SDK workspace root".to_string()
+                })?;
             let report =
                 preflight_p7_runner_release_with_frozen(&benchmark_root, sdk_root, frozen, &run_id)
                     .map_err(|error| format!("P7 runner preflight failed: {error:?}"))?;
@@ -140,13 +142,13 @@ fn publish_orchestrated_preflight(
     benchmark_root: &std::path::Path,
     run_id: &str,
     execution_authority: &mut P7VerifierExecutionAuthority,
-) -> Result<bm_replay::P7RunnerPreflightReport, String> {
+) -> Result<bm_eval_certification::P7RunnerPreflightReport, String> {
     let frozen =
         P7_FROZEN_RUNNER_IDENTITY.ok_or_else(|| "P7 runner identity is not frozen".to_string())?;
     let sdk_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
-        .ok_or_else(|| "bm-replay is not under the SDK workspace root".to_string())?;
+        .ok_or_else(|| "bm-eval-certification is not under the SDK workspace root".to_string())?;
     let report = preflight_p7_runner_release_with_frozen(benchmark_root, sdk_root, frozen, run_id)
         .map_err(|error| format!("P7 runner preflight failed: {error:?}"))?;
     let mut body = serde_json::to_vec_pretty(&report)
@@ -210,7 +212,7 @@ fn run_orchestrated_maximum_rss(
             run_id.clone(),
         ],
     )?;
-    bm_replay::verify_p7_cohort_admission(&benchmark_root, &run_id)
+    bm_eval_certification::verify_p7_cohort_admission(&benchmark_root, &run_id)
         .map_err(|error| format!("P7 cohort admission verification failed: {error:?}"))?;
     println!(
         "{}",
@@ -227,8 +229,9 @@ fn run_orchestrated_full_wall(
     execution_authority
         .verify_retained()
         .map_err(|error| format!("P7 verifier release changed: {error:?}"))?;
-    let (admission, _) = bm_replay::verify_p7_cohort_admission(&benchmark_root, &run_id)
-        .map_err(|error| format!("P7 full wall requires governed admission: {error:?}"))?;
+    let (admission, _) =
+        bm_eval_certification::verify_p7_cohort_admission(&benchmark_root, &run_id)
+            .map_err(|error| format!("P7 full wall requires governed admission: {error:?}"))?;
     let runner = benchmark_root
         .join("runner/releases")
         .join(&admission.release.executable_sha256)
@@ -445,7 +448,7 @@ fn run_wall(
     let sdk_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
-        .ok_or_else(|| "bm-replay is not under the SDK workspace root".to_string())?;
+        .ok_or_else(|| "bm-eval-certification is not under the SDK workspace root".to_string())?;
     attach_p7_soul_regression_gate(
         &mut evaluated,
         run_p7_soul_regression_gate(sdk_root)

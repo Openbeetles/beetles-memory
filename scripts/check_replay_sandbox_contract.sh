@@ -9,9 +9,9 @@ assert_tree_excludes() {
   local needle="$3"
   local tree
   if [[ -n "$feature_set" ]]; then
-    tree="$(cargo tree --locked -p "$package" --no-default-features --features "$feature_set")"
+    tree="$(cargo tree --locked -e normal,build -p "$package" --no-default-features --features "$feature_set")"
   else
-    tree="$(cargo tree --locked -p "$package" --no-default-features)"
+    tree="$(cargo tree --locked -e normal,build -p "$package" --no-default-features)"
   fi
   if grep -q "$needle" <<<"$tree"; then
     echo "$package feature set unexpectedly includes $needle: ${feature_set:-<none>}" >&2
@@ -25,9 +25,9 @@ assert_tree_includes() {
   local needle="$3"
   local tree
   if [[ -n "$feature_set" ]]; then
-    tree="$(cargo tree --locked -p "$package" --no-default-features --features "$feature_set")"
+    tree="$(cargo tree --locked -e normal,build -p "$package" --no-default-features --features "$feature_set")"
   else
-    tree="$(cargo tree --locked -p "$package" --no-default-features)"
+    tree="$(cargo tree --locked -e normal,build -p "$package" --no-default-features)"
   fi
   if ! grep -q "$needle" <<<"$tree"; then
     echo "$package feature set should include $needle: ${feature_set:-<none>}" >&2
@@ -46,3 +46,15 @@ cargo test --locked -p bm-evolve --all-features
 
 assert_tree_excludes bm-replay "" "rusqlite"
 assert_tree_includes bm-replay "sqlite-store" "rusqlite"
+assert_tree_excludes bm-replay "" "bm-eval-certification"
+assert_tree_excludes bm-replay "sqlite-store" "bm-eval-certification"
+assert_tree_excludes bm-replay "" "windows-sys"
+
+test ! -e crates/replay/build.rs
+test ! -e crates/replay/build_support.rs
+test ! -d crates/replay/src/bin
+test ! -d crates/replay/fixtures
+if rg -q '^(libc|windows-sys|sha2)\b|\[build-dependencies\]' crates/replay/Cargo.toml; then
+  echo "bm-replay manifest unexpectedly contains heavy certification dependencies" >&2
+  exit 1
+fi

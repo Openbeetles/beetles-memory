@@ -41,6 +41,7 @@ cargo test --locked -p bm-core --test next_gen_contract
 cargo test --locked -p bm-replay --test benchmark_gate
 cargo test --locked -p bm-replay --test memory_benchmark_wall
 cargo test --locked -p bm-replay --all-features
+cargo test --locked -p bm-eval-certification --test p7_external_noisy_wall
 
 test -f fixtures/memory-benchmark-wall/README.md
 test -f fixtures/memory-benchmark-wall/recall-multisession/compact-baseline.json
@@ -133,7 +134,7 @@ needles=(
 )
 
 for needle in "${needles[@]}"; do
-  rg -q "$needle" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/replay scripts fixtures/memory-benchmark-wall
+  rg -q "$needle" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/replay crates/eval-certification scripts fixtures/memory-benchmark-wall
 done
 
 operator_needles=(

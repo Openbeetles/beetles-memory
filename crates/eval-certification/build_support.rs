@@ -26,23 +26,22 @@ pub(crate) const P7_SDK_BUILD_INPUTS: [&str; 6] = [
 pub(crate) const P7_OPERATOR_BUILD_FINGERPRINT_CONTRACT: &str =
     "p7_operator_build_inputs_sha256_v1";
 #[allow(dead_code)]
-pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 16] = [
+pub(crate) const P7_OPERATOR_BUILD_INPUTS: [&str; 15] = [
     "Cargo.toml",
     "Cargo.lock",
-    "crates/replay/Cargo.toml",
-    "crates/replay/build.rs",
-    "crates/replay/build_support.rs",
-    "crates/replay/src/bench.rs",
-    "crates/replay/src/fixture.rs",
-    "crates/replay/src/harness.rs",
-    "crates/replay/src/lib.rs",
-    "crates/replay/src/p7_process.rs",
-    "crates/replay/src/p7_secure_fs.rs",
-    "crates/replay/src/retained_artifact_fs.rs",
-    "crates/replay/src/runner.rs",
-    "crates/replay/src/sealed_execution.rs",
-    "crates/replay/src/bin/bm-p7-retained-launch.rs",
-    "crates/replay/src/bin/bm-w4-external-noisy-wall.rs",
+    "crates/eval-certification/Cargo.toml",
+    "crates/eval-certification/build.rs",
+    "crates/eval-certification/build_support.rs",
+    "crates/eval-certification/src/bench.rs",
+    "crates/eval-certification/src/bounded_process.rs",
+    "crates/eval-certification/src/bounded_process",
+    "crates/eval-certification/src/lib.rs",
+    "crates/eval-certification/src/p7_process.rs",
+    "crates/eval-certification/src/p7_secure_fs.rs",
+    "crates/eval-certification/src/retained_artifact_fs.rs",
+    "crates/eval-certification/src/sealed_execution.rs",
+    "crates/eval-certification/src/bin/bm-p7-retained-launch.rs",
+    "crates/eval-certification/src/bin/bm-w4-external-noisy-wall.rs",
 ];
 
 pub(crate) fn collect_regular_files(

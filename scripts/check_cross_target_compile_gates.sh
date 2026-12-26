@@ -235,11 +235,15 @@ run_replay_gate() (
     cargo)
       command cargo +"$rust_toolchain" check --locked -p bm-replay \
         --target "$target" --all-targets --no-default-features
+      command cargo +"$rust_toolchain" check --locked -p bm-eval-certification \
+        --target "$target" --all-targets --no-default-features
       ;;
     cargo_xwin)
       export XWIN_CROSS_COMPILER=clang-cl
       export XWIN_ARCH=x86_64
       command cargo +"$rust_toolchain" xwin check --locked -p bm-replay \
+        --target "$target" --all-targets --no-default-features
+      command cargo +"$rust_toolchain" xwin check --locked -p bm-eval-certification \
         --target "$target" --all-targets --no-default-features
       ;;
     *)
