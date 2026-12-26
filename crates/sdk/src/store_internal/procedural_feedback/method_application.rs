@@ -655,9 +655,9 @@ pub(super) fn validate_runtime_skill_promotion_sources(
                 StoreMutation::PutJson {
                     namespace, value, ..
                 } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                    bm_core::compact_runtime::json::from_value::<
+                    bm_core::compact_runtime::json::from_value_ref::<
                         AgentToolExperienceRevisionMaterialV4,
-                    >(value.clone())
+                    >(&value)
                     .ok()
                     .filter(|material| &material.owner_ref == experience_owner_ref)
                 }

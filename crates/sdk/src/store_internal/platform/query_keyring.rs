@@ -68,9 +68,7 @@ impl StorePlatform {
         let previous = before
             .as_ref()
             .map(|value| {
-                bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(
-                    value.clone(),
-                )
+                bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(&value)
             })
             .transpose()
             .map_err(|error| {

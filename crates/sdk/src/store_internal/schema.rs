@@ -844,7 +844,7 @@ fn validate_store_json_value(
                     "generic skill metadata only admits order or disabled".to_string(),
                 ));
             }
-            let names = bm_core::compact_runtime::json::from_value::<Vec<String>>(value.clone())
+            let names = bm_core::compact_runtime::json::from_value_ref::<Vec<String>>(&value)
                 .map_err(|error| invalid(error.to_string()))?;
             if names.iter().any(|name| {
                 name.trim().is_empty()
@@ -877,9 +877,9 @@ fn validate_store_json_value(
                 .map_err(|error| invalid(error.to_string()))
         }
         StoreJsonDecoderKind::LongTermVersionMaterial => {
-            let material = bm_core::compact_runtime::json::from_value::<
+            let material = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryVersionMaterial,
-            >(value.clone())
+            >(&value)
             .map_err(|error| invalid(error.to_string()))?;
             if !material.validate_contract().accepted
                 || long_term_version_material_key(
@@ -899,10 +899,11 @@ fn validate_store_json_value(
             Ok(())
         }
         StoreJsonDecoderKind::LongTermHeadManifest => {
-            let head = bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                value.clone(),
-            )
-            .map_err(|error| invalid(error.to_string()))?;
+            let head =
+                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(
+                    &value,
+                )
+                .map_err(|error| invalid(error.to_string()))?;
             if !head.validate_contract().accepted
                 || long_term_version_head_key(
                     &head.memory_space_id,
@@ -920,9 +921,9 @@ fn validate_store_json_value(
             Ok(())
         }
         StoreJsonDecoderKind::LongTermVersionScopeManifest => {
-            let manifest = bm_core::compact_runtime::json::from_value::<
+            let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryVersionScopeManifest,
-            >(value.clone())
+            >(&value)
             .map_err(|error| invalid(error.to_string()))?;
             if manifest.physical_key != key
                 || bm_core::memory::validate_long_term_scope_manifest_root(
@@ -939,10 +940,9 @@ fn validate_store_json_value(
             Ok(())
         }
         StoreJsonDecoderKind::RuntimeSkillOwnerRecord => {
-            let record = bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(
-                value.clone(),
-            )
-            .map_err(|error| invalid(error.to_string()))?;
+            let record =
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+                    .map_err(|error| invalid(error.to_string()))?;
             if !record.validate_contract().accepted || record.physical_key != key {
                 return Err(invalid(
                     "runtime skill owner contract or physical key mismatch".to_string(),
@@ -951,10 +951,9 @@ fn validate_store_json_value(
             Ok(())
         }
         StoreJsonDecoderKind::RuntimeSkillScopeManifest => {
-            let manifest = bm_core::compact_runtime::json::from_value::<RuntimeSkillScopeManifest>(
-                value.clone(),
-            )
-            .map_err(|error| invalid(error.to_string()))?;
+            let manifest =
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+                    .map_err(|error| invalid(error.to_string()))?;
             if validate_runtime_skill_manifest_structure(&manifest, key).is_err() {
                 return Err(invalid(
                     "runtime skill scope manifest structure or physical key mismatch".to_string(),
@@ -1258,7 +1257,7 @@ fn decode_json<T: DeserializeOwned>(
     value: &serde_json::Value,
     invalid: impl Fn(String) -> Error,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value::<T>(value.clone())
+    bm_core::compact_runtime::json::from_value_ref::<T>(&value)
         .map_err(|error| invalid(error.to_string()))
 }
 

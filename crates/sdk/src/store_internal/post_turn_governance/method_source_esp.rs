@@ -44,7 +44,7 @@ pub(crate) fn validate_semantic_method_completion(
         {
             if namespace == bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE {
                 let job: PostTurnGovernanceJob =
-                    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| {
+                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| {
                         Error::conflict_code("semantic_method_completion", "invalid_governance_job")
                     })?;
                 job.validate()?;

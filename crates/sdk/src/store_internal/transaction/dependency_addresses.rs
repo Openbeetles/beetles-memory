@@ -318,57 +318,53 @@ pub(crate) fn json_document_matches_scoped_projection(
     scope: &crate::StoreScopedProjectionScope,
 ) -> bool {
     if namespace == RUNTIME_SKILL_RECORD_NAMESPACE {
-        return bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(
-            value.clone(),
-        )
-        .is_ok_and(|record| {
-            record.memory_space_id == scope.memory_space_id
-                && record.owning_scope == scope.runtime_skill_owning_scope()
-                && record.physical_key == key
-                && canonical_runtime_skill_owner_key(
-                    &record.memory_space_id,
-                    &record.owning_scope,
-                    &record.owner_ref.owner_id,
-                )
-                .is_ok_and(|expected| expected == key)
-        });
+        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+            .is_ok_and(|record| {
+                record.memory_space_id == scope.memory_space_id
+                    && record.owning_scope == scope.runtime_skill_owning_scope()
+                    && record.physical_key == key
+                    && canonical_runtime_skill_owner_key(
+                        &record.memory_space_id,
+                        &record.owning_scope,
+                        &record.owner_ref.owner_id,
+                    )
+                    .is_ok_and(|expected| expected == key)
+            });
     }
     if namespace == RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE {
-        return bm_core::compact_runtime::json::from_value::<RuntimeSkillScopeManifest>(
-            value.clone(),
-        )
-        .is_ok_and(|manifest| {
-            manifest.memory_space_id == scope.memory_space_id
-                && manifest.owning_scope == scope.runtime_skill_owning_scope()
-                && manifest.physical_key == key
-                && runtime_skill_scope_manifest_key(
-                    &manifest.memory_space_id,
-                    &manifest.owning_scope,
-                )
-                .is_ok_and(|expected| expected == key)
-        });
+        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+            .is_ok_and(|manifest| {
+                manifest.memory_space_id == scope.memory_space_id
+                    && manifest.owning_scope == scope.runtime_skill_owning_scope()
+                    && manifest.physical_key == key
+                    && runtime_skill_scope_manifest_key(
+                        &manifest.memory_space_id,
+                        &manifest.owning_scope,
+                    )
+                    .is_ok_and(|expected| expected == key)
+            });
     }
     let Some(mounted_subject_id) = scope.mounted_subject_id() else {
         return false;
     };
     let long_term_owner_id = scope.memory_space_id.as_str();
     match namespace {
-        LONG_TERM_VERSION_MATERIAL_NAMESPACE => bm_core::compact_runtime::json::from_value::<
-            LongTermMemoryVersionMaterial,
-        >(value.clone())
-        .is_ok_and(|material| {
-            material.memory_space_id == scope.memory_space_id
-                && material.factual_owner_id == long_term_owner_id
-                && long_term_version_material_key(
-                    &material.memory_space_id,
-                    &material.factual_owner_id,
-                    &material.owner_ref,
-                    material.owner_revision,
-                )
-                .is_ok_and(|expected| expected == key)
-        }),
+        LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(&value)
+                .is_ok_and(|material| {
+                    material.memory_space_id == scope.memory_space_id
+                        && material.factual_owner_id == long_term_owner_id
+                        && long_term_version_material_key(
+                            &material.memory_space_id,
+                            &material.factual_owner_id,
+                            &material.owner_ref,
+                            material.owner_revision,
+                        )
+                        .is_ok_and(|expected| expected == key)
+                })
+        }
         LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&value)
                 .is_ok_and(|head| {
                     head.memory_space_id == scope.memory_space_id
                         && head.factual_owner_id == long_term_owner_id
@@ -380,19 +376,21 @@ pub(crate) fn json_document_matches_scoped_projection(
                         .is_ok_and(|expected| expected == key)
                 })
         }
-        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => bm_core::compact_runtime::json::from_value::<
-            LongTermMemoryVersionScopeManifest,
-        >(value.clone())
-        .is_ok_and(|manifest| {
-            manifest.memory_space_id == scope.memory_space_id
-                && manifest.factual_owner_id == long_term_owner_id
-                && manifest.physical_key == key
-                && long_term_version_scope_manifest_key(
-                    &manifest.memory_space_id,
-                    &manifest.factual_owner_id,
-                )
-                .is_ok_and(|expected| expected == key)
-        }),
+        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionScopeManifest>(
+                &value,
+            )
+            .is_ok_and(|manifest| {
+                manifest.memory_space_id == scope.memory_space_id
+                    && manifest.factual_owner_id == long_term_owner_id
+                    && manifest.physical_key == key
+                    && long_term_version_scope_manifest_key(
+                        &manifest.memory_space_id,
+                        &manifest.factual_owner_id,
+                    )
+                    .is_ok_and(|expected| expected == key)
+            })
+        }
         "long_term" => false,
         namespace
             if crate::store_internal::schema::is_subject_global_soul_json_namespace(namespace) =>
@@ -411,9 +409,9 @@ pub(crate) fn json_document_matches_scoped_projection(
                     == Some(mounted_subject_id)
         }
         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<
+            bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::SubjectWorkingContinuityV1,
-            >(value.clone())
+            >(&value)
             .is_ok_and(|doc| {
                 doc.validate_contract().is_ok()
                     && doc.memory_space_id == scope.memory_space_id
@@ -424,14 +422,17 @@ pub(crate) fn json_document_matches_scoped_projection(
                     ) == key
             })
         }
-        TRANSCRIPT_CATALOG_HEAD_NAMESPACE => {
-            serde_json::from_value::<bm_core::memory::ConversationCatalogHead>(value.clone())
-                .is_ok_and(|head| head.validate().is_ok()
-                    && head.key.memory_space_id == scope.memory_space_id && head.mounted_subject_id == mounted_subject_id
-                    && catalog_head_key(&head.key, mounted_subject_id) == key)
-        }
+        TRANSCRIPT_CATALOG_HEAD_NAMESPACE => bm_core::compact_runtime::json::from_value_ref::<
+            bm_core::memory::ConversationCatalogHead,
+        >(&value)
+        .is_ok_and(|head| {
+            head.validate().is_ok()
+                && head.key.memory_space_id == scope.memory_space_id
+                && head.mounted_subject_id == mounted_subject_id
+                && catalog_head_key(&head.key, mounted_subject_id) == key
+        }),
         TRANSCRIPT_CATALOG_STATE_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptCatalogState>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptCatalogState>(&value)
                 .is_ok_and(|root| {
                     root.memory_space_id == scope.memory_space_id
                         && root.mounted_subject_id == mounted_subject_id
@@ -443,11 +444,17 @@ pub(crate) fn json_document_matches_scoped_projection(
                 })
         }
         crate::store_internal::message_index::NAMESPACE => {
-            serde_json::from_value::<crate::store_internal::message_index::MessageIndexRow>(value.clone()).is_ok_and(|row|
-                row.locator.key.memory_space_id==scope.memory_space_id && row.locator.mounted_subject_id==mounted_subject_id && row.validate(key).is_ok())
+            bm_core::compact_runtime::json::from_value_ref::<
+                crate::store_internal::message_index::MessageIndexRow,
+            >(&value)
+            .is_ok_and(|row| {
+                row.locator.key.memory_space_id == scope.memory_space_id
+                    && row.locator.mounted_subject_id == mounted_subject_id
+                    && row.validate(key).is_ok()
+            })
         }
         TRANSCRIPT_QUERY_KEYRING_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(&value)
                 .is_ok_and(|keyring| {
                     keyring
                         .validate_for_memory_space(&scope.memory_space_id)
@@ -491,8 +498,7 @@ pub(crate) fn json_document_matches_scoped_projection(
                 && value.get("mounted_subject_id").and_then(Value::as_str)
                     == Some(mounted_subject_id)
         }
-        "conversation_transcript_attr"
-        | "conversation_transcript_derived_ref" => {
+        "conversation_transcript_attr" | "conversation_transcript_derived_ref" => {
             value.get("memory_space_id").and_then(Value::as_str)
                 == Some(scope.memory_space_id.as_str())
                 && (value.get("mounted_subject_id").and_then(Value::as_str)
@@ -1053,30 +1059,27 @@ pub(super) fn scoped_relationship_dependency_addresses(
         match namespace.as_str() {
             "relationship_portfolio" => {
                 let portfolio =
-                    bm_core::compact_runtime::json::from_value::<RelationshipPortfolio>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        Error::config(
-                            "store_scoped_projection",
-                            format!("relationship portfolio: {error}"),
-                        )
-                    })?;
+                    bm_core::compact_runtime::json::from_value_ref::<RelationshipPortfolio>(&value)
+                        .map_err(|error| {
+                            Error::config(
+                                "store_scoped_projection",
+                                format!("relationship portfolio: {error}"),
+                            )
+                        })?;
                 relationship_ids.extend(portfolio.entries.into_iter().filter_map(|entry| {
                     let scope_id = entry.scope_id.trim();
                     (!scope_id.is_empty()).then(|| scope_id.to_string())
                 }));
             }
             "relationship_topology" => {
-                let topology = bm_core::compact_runtime::json::from_value::<RelationshipTopology>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config(
-                        "store_scoped_projection",
-                        format!("relationship topology: {error}"),
-                    )
-                })?;
+                let topology =
+                    bm_core::compact_runtime::json::from_value_ref::<RelationshipTopology>(&value)
+                        .map_err(|error| {
+                            Error::config(
+                                "store_scoped_projection",
+                                format!("relationship topology: {error}"),
+                            )
+                        })?;
                 relationship_ids.extend(topology.entries.into_iter().filter_map(|entry| {
                     let scope_id = entry.scope_id.trim();
                     (!scope_id.is_empty()).then(|| scope_id.to_string())
@@ -1114,9 +1117,9 @@ pub(super) fn scoped_manifest_dependency_addresses(
         match namespace.as_str() {
             LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => {
                 let long_term_owner_id = scope.memory_space_id.as_str();
-                let manifest = bm_core::compact_runtime::json::from_value::<
+                let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionScopeManifest,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -1155,16 +1158,15 @@ pub(super) fn scoped_manifest_dependency_addresses(
             }
             LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
                 let long_term_owner_id = scope.memory_space_id.as_str();
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
+                let head = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryHeadManifest,
+                >(&value)
+                .map_err(|error| {
+                    Error::config(
+                        "store_scoped_projection",
+                        format!("long-term head manifest: {error}"),
                     )
-                    .map_err(|error| {
-                        Error::config(
-                            "store_scoped_projection",
-                            format!("long-term head manifest: {error}"),
-                        )
-                    })?;
+                })?;
                 if head.memory_space_id != scope.memory_space_id
                     || head.factual_owner_id != long_term_owner_id
                     || long_term_version_head_key(
@@ -1211,9 +1213,9 @@ pub(super) fn scoped_manifest_dependency_addresses(
                 }
             }
             RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE => {
-                let manifest = bm_core::compact_runtime::json::from_value::<
+                let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     RuntimeSkillScopeManifest,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -1252,9 +1254,9 @@ pub(super) fn scoped_manifest_dependency_addresses(
                     &mut addresses,
                 )? => {}
             CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE => {
-                let manifest = bm_core::compact_runtime::json::from_value::<
+                let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     ControlPlaneScopeManifest,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",

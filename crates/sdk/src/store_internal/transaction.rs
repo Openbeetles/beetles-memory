@@ -1395,7 +1395,10 @@ pub(crate) fn expand_owner_transaction_dependencies(
     fn enqueue(
         withdrawal: &mut Withdrawal<'_>,
         terminal_lt_refs: &mut BTreeSet<(String, String, GovernedOwnerRevisionRef)>,
-        seen_lt_scopes: &mut Vec<LongTermMemoryVersionScopeManifest>,
+        seen_lt_scope_keys_by_pred: &mut BTreeMap<
+            (String, String, GovernedOwnerRevisionRef),
+            Vec<String>,
+        >,
         namespace: &str,
         value: &Value,
         capacity: StoreCapacityBudget,
@@ -1424,9 +1427,11 @@ pub(crate) fn expand_owner_transaction_dependencies(
             }
             Ok(())
         };
-        for address in
-            super::platform::long_term_source_dependency_addresses(namespace, value, withdrawal)?
-        {
+        let (lt_addresses, decoded_lt_head, decoded_lt_scope) =
+            super::platform::long_term_source_dependency_addresses_with_decoded(
+                namespace, value, withdrawal,
+            )?;
+        for address in lt_addresses {
             emit(address)?;
         }
         for address in
@@ -1439,68 +1444,57 @@ pub(crate) fn expand_owner_transaction_dependencies(
         for address in node.addresses {
             emit(address)?;
         }
-        if namespace == LONG_TERM_HEAD_MANIFEST_NAMESPACE {
-            if let Ok(head) = bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                value.clone(),
-            ) {
-                let predecessors = if withdrawal.current_only() {
-                    head.terminal_transition_ref.clone().into_iter().collect()
-                } else {
-                    super::platform::long_term_head_transition_predecessors(&head)?
-                };
-                for predecessor_ref in predecessors {
-                    let key = (
-                        head.memory_space_id.clone(),
-                        head.factual_owner_id.clone(),
-                        predecessor_ref.clone(),
-                    );
-                    if terminal_lt_refs.insert(key) {
-                        for scope in seen_lt_scopes.iter() {
-                            if scope.memory_space_id == head.memory_space_id
-                                && scope.factual_owner_id == head.factual_owner_id
-                            {
-                                if let Some(binding) = scope
-                                    .transition_bindings
-                                    .iter()
-                                    .find(|item| item.predecessor == predecessor_ref)
-                                {
-                                    emit((
-                                        LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
-                                        binding.control_revision_physical_key.clone(),
-                                    ))?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else if namespace == LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE {
-            if let Ok(scope) = bm_core::compact_runtime::json::from_value::<
-                LongTermMemoryVersionScopeManifest,
-            >(value.clone())
-            {
-                for (space, owner, terminal_ref) in terminal_lt_refs.iter() {
-                    if scope.memory_space_id == *space && scope.factual_owner_id == *owner {
-                        if let Some(binding) = scope
-                            .transition_bindings
-                            .iter()
-                            .find(|item| item.predecessor == *terminal_ref)
-                        {
+        if let Some(head) = decoded_lt_head {
+            let predecessors = if withdrawal.current_only() {
+                head.terminal_transition_ref.clone().into_iter().collect()
+            } else {
+                super::platform::long_term_head_transition_predecessors(&head)?
+            };
+            for predecessor_ref in predecessors {
+                let key = (
+                    head.memory_space_id.clone(),
+                    head.factual_owner_id.clone(),
+                    predecessor_ref,
+                );
+                if terminal_lt_refs.insert(key.clone()) {
+                    if let Some(control_keys) = seen_lt_scope_keys_by_pred.get(&key) {
+                        for control_key in control_keys {
                             emit((
                                 LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
-                                binding.control_revision_physical_key.clone(),
+                                control_key.clone(),
                             ))?;
                         }
                     }
                 }
-                seen_lt_scopes.push(scope);
+            }
+        } else if let Some(scope) = decoded_lt_scope {
+            let mut first_per_pred = BTreeSet::new();
+            for binding in &scope.transition_bindings {
+                if !first_per_pred.insert(&binding.predecessor) {
+                    continue;
+                }
+                let key = (
+                    scope.memory_space_id.clone(),
+                    scope.factual_owner_id.clone(),
+                    binding.predecessor.clone(),
+                );
+                if terminal_lt_refs.contains(&key) {
+                    emit((
+                        LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
+                        binding.control_revision_physical_key.clone(),
+                    ))?;
+                }
+                seen_lt_scope_keys_by_pred
+                    .entry(key)
+                    .or_default()
+                    .push(binding.control_revision_physical_key.clone());
             }
         }
         Ok(())
     }
     let mut withdrawal = Withdrawal::new(request);
     let mut terminal_lt_refs = BTreeSet::new();
-    let mut seen_lt_scopes = Vec::new();
+    let mut seen_lt_scope_keys_by_pred = BTreeMap::new();
     let mut visited = request.read_set().json.clone();
     visited.extend(touched.json.keys().cloned());
     let mut bytes = touched.json.values().try_fold(0usize, |total, value| {
@@ -1518,7 +1512,7 @@ pub(crate) fn expand_owner_transaction_dependencies(
         enqueue(
             &mut withdrawal,
             &mut terminal_lt_refs,
-            &mut seen_lt_scopes,
+            &mut seen_lt_scope_keys_by_pred,
             namespace,
             value,
             capacity,
@@ -1534,7 +1528,7 @@ pub(crate) fn expand_owner_transaction_dependencies(
             enqueue(
                 &mut withdrawal,
                 &mut terminal_lt_refs,
-                &mut seen_lt_scopes,
+                &mut seen_lt_scope_keys_by_pred,
                 namespace,
                 value,
                 capacity,
@@ -1577,7 +1571,7 @@ pub(crate) fn expand_owner_transaction_dependencies(
                 enqueue(
                     &mut withdrawal,
                     &mut terminal_lt_refs,
-                    &mut seen_lt_scopes,
+                    &mut seen_lt_scope_keys_by_pred,
                     namespace,
                     &value,
                     capacity,
@@ -1760,13 +1754,18 @@ pub(crate) fn apply_transaction(
     {
         return Err(Error::config("procedural_selection_authority", "ordinary transactions cannot mutate signing authority"));
     }
+    let precondition_index = PreconditionIndex::new(&request.preconditions);
     for ((namespace, key), value) in &next.json {
         if namespace == super::procedural_selection::NAMESPACE
             && current.json.get(&(namespace.clone(), key.clone())) != Some(value)
-            && (!request.procedural_authority_initialization || current.json.contains_key(&(namespace.clone(), key.clone()))
-                || !request.preconditions.iter().any(|condition| matches!(condition, StoreJsonPrecondition::Absent { namespace: ns, key: k } if ns == namespace && k == key)))
+            && (!request.procedural_authority_initialization
+                || current.json.contains_key(&(namespace.clone(), key.clone()))
+                || !precondition_index.has_absent(namespace, key))
         {
-            return Err(Error::config("procedural_selection_authority", "authority can only be created by Store preparation with absent CAS"));
+            return Err(Error::config(
+                "procedural_selection_authority",
+                "authority can only be created by Store preparation with absent CAS",
+            ));
         }
     }
     if current.json.keys().any(|address| {
@@ -1946,18 +1945,24 @@ pub(crate) fn apply_transaction(
                         "mutation receipt and audit records are append-only and cannot be overwritten",
                     ));
                 }
-                let receipt: MemoryMutationReceipt = bm_core::compact_runtime::json::from_value(
-                    receipt_value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("memory_mutation_operation_pair_invalid", error.to_string())
-                })?;
-                let audit: MemoryMutationAuditRecord = bm_core::compact_runtime::json::from_value(
-                    audit_value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("memory_mutation_operation_pair_invalid", error.to_string())
-                })?;
+                let receipt: MemoryMutationReceipt =
+                    bm_core::compact_runtime::json::from_value_ref(&receipt_value).map_err(
+                        |error| {
+                            Error::config(
+                                "memory_mutation_operation_pair_invalid",
+                                error.to_string(),
+                            )
+                        },
+                    )?;
+                let audit: MemoryMutationAuditRecord =
+                    bm_core::compact_runtime::json::from_value_ref(&audit_value).map_err(
+                        |error| {
+                            Error::config(
+                                "memory_mutation_operation_pair_invalid",
+                                error.to_string(),
+                            )
+                        },
+                    )?;
                 if receipt.identity.storage_key() != key {
                     return Err(Error::config_code(
                         "memory_mutation_operation_pair_invalid",
@@ -2044,7 +2049,7 @@ pub(crate) fn apply_transaction(
                     && current.json.get(&(namespace.clone(), key.clone())) != Some(value)
                 {
                     let revision: bm_core::memory::LongTermMemoryControlRevision =
-                        bm_core::compact_runtime::json::from_value(value.clone()).map_err(
+                        bm_core::compact_runtime::json::from_value_ref(&value).map_err(
                             |error| Error::config("long_term_control_authority", error.to_string()),
                         )?;
                     if matches!(
@@ -2217,7 +2222,6 @@ pub(crate) use self::index_closure::serialized_len;
 use self::index_closure::update_read_digest;
 #[allow(unused_imports)]
 use self::index_closure::validate_blob_preconditions;
-#[allow(unused_imports)]
 pub(crate) use self::index_closure::validate_control_plane_manifest_set;
 #[allow(unused_imports)]
 use self::index_closure::validate_preconditions;
@@ -2225,3 +2229,5 @@ use self::index_closure::validate_preconditions;
 pub(crate) use self::index_closure::validate_scoped_control_plane_documents;
 #[allow(unused_imports)]
 pub(crate) use self::index_closure::validate_scoped_projection_post_image;
+#[allow(unused_imports)]
+pub(crate) use self::index_closure::PreconditionIndex;

@@ -131,13 +131,13 @@ fn receipt_addresses(ns: &str, value: &Value) -> Result<Vec<(String, String)>> {
     let key = match ns {
         schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
             let material: bm_core::memory::ProceduralProducerBindingV1 =
-                serde_json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|_| Error::config_code(STAGE, "invalid_producer"))?;
             Some(material.operation_identity.storage_key())
         }
         schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
             let job: bm_core::memory::ProceduralFeedbackJobV2 =
-                serde_json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|_| Error::config_code(STAGE, "invalid_feedback_job"))?;
             job.receipt.map(|r| r.mutation_receipt_key().to_owned())
         }

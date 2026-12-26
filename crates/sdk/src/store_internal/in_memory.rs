@@ -78,7 +78,7 @@ impl InMemoryStoreEngineState {
             .range((ns.to_owned(), String::new())..)
             .take_while(|((namespace, _), _)| namespace == ns)
             .map(|((_, key), value)| {
-                serde_json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map(|head| (key.clone(), head))
                     .map_err(|err| Error::config("store_catalog_read_session", err.to_string()))
             });
@@ -574,7 +574,7 @@ impl StoreEngine for InMemoryStoreEngine {
             .range((Excluded(start), Unbounded))
             .take_while(|((namespace, _), _)| namespace == NAMESPACE)
             .map(|((_, key), value)| {
-                let row = serde_json::from_value(value.clone())
+                let row = bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| Error::config(STAGE, error.to_string()))?;
                 Ok((key.clone(), row))
             });

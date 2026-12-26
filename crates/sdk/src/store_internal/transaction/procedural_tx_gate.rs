@@ -44,28 +44,29 @@ pub(super) fn validate_procedural_feedback_mutations(
         {
             if namespace == PROCEDURAL_FEEDBACK_JOB_NAMESPACE {
                 let after_job: ProceduralFeedbackJobV2 =
-                    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| {
+                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| {
                         Error::config(
                             "procedural_reconciliation_authority",
                             "invalid durable work",
                         )
                     })?;
                 if matches!(after_job.work, ProceduralLearningWorkV1::Reconcile { .. }) {
-                    let before_job = current
-                        .json
-                        .get(&(namespace.clone(), key.clone()))
-                        .map(|v| {
-                            bm_core::compact_runtime::json::from_value::<ProceduralFeedbackJobV2>(
-                                v.clone(),
-                            )
-                        })
-                        .transpose()
-                        .map_err(|_| {
-                            Error::config(
-                                "procedural_reconciliation_authority",
-                                "invalid previous durable work",
-                            )
-                        })?;
+                    let before_job =
+                        current
+                            .json
+                            .get(&(namespace.clone(), key.clone()))
+                            .map(|v| {
+                                bm_core::compact_runtime::json::from_value_ref::<
+                                    ProceduralFeedbackJobV2,
+                                >(&v)
+                            })
+                            .transpose()
+                            .map_err(|_| {
+                                Error::config(
+                                    "procedural_reconciliation_authority",
+                                    "invalid previous durable work",
+                                )
+                            })?;
                     let publishes_progress =
                         before_job.as_ref().and_then(|j| j.checkpoint.as_ref())
                             != after_job.checkpoint.as_ref()
@@ -132,22 +133,24 @@ pub(super) fn validate_procedural_application_ledgers(
             ));
         }
     }
+    let precondition_index = super::PreconditionIndex::new(&request.preconditions);
     for address in next.json.keys().filter(|address| {
         address.0 == PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
             && !current.json.contains_key(*address)
     }) {
-        if !request.preconditions.iter().any(|condition| matches!(condition, StoreJsonPrecondition::Absent { namespace, key } if namespace == &address.0 && key == &address.1)) {
-            return Err(Error::config("procedural_feedback_application_ledger", "application ledger creation requires absent CAS"));
+        if !precondition_index.has_absent(&address.0, &address.1) {
+            return Err(Error::config(
+                "procedural_feedback_application_ledger",
+                "application ledger creation requires absent CAS",
+            ));
         }
         let ledger: ProceduralFeedbackApplicationLedgerV3 =
-            bm_core::compact_runtime::json::from_value(next.json[address].clone()).map_err(
-                |_| {
-                    Error::config(
-                        "procedural_feedback_application_ledger",
-                        "invalid application ledger",
-                    )
-                },
-            )?;
+            bm_core::compact_runtime::json::from_value_ref(&next.json[address]).map_err(|_| {
+                Error::config(
+                    "procedural_feedback_application_ledger",
+                    "invalid application ledger",
+                )
+            })?;
         let root_key = bm_core::memory::ProceduralSubjectScopeV1 {
             memory_space_id: ledger.identity.memory_space_id.clone(),
             mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
@@ -164,7 +167,7 @@ pub(super) fn validate_procedural_application_ledgers(
             )
         })?;
         let root: bm_core::memory::ProceduralSubjectValidityRootV1 =
-            bm_core::compact_runtime::json::from_value(root_value.clone()).map_err(|_| {
+            bm_core::compact_runtime::json::from_value_ref(root_value).map_err(|_| {
                 Error::config(
                     "procedural_feedback_application_ledger",
                     "invalid application validity root",
@@ -174,10 +177,7 @@ pub(super) fn validate_procedural_application_ledgers(
             || ledger.validity_epoch != root.validity_epoch
             || ledger.validity_reconciliation_job_id.as_deref() != root.completion_job_id()
             || next.json.get(&root_address) != Some(root_value)
-            || !request.preconditions.iter().any(|condition| {
-                matches!(condition, StoreJsonPrecondition::Exact { namespace, key, value }
-                if namespace == &root_address.0 && key == &root_address.1 && value == root_value)
-            })
+            || !precondition_index.has_exact_value(&root_address.0, &root_address.1, root_value)
         {
             return Err(Error::conflict(
                 "procedural_feedback_application_ledger",
@@ -230,7 +230,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let manifest: AgentToolExperienceScopeManifestV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 for binding in manifest.bindings {
                     let expected = agent_tool_experience_head_key(
@@ -258,7 +258,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let head: AgentToolExperienceOwnerHeadV3 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 if head.state == AgentToolExperienceHeadStateV3::Active
                     && namespaces.contains(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
@@ -312,7 +312,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let material: AgentToolExperienceRevisionMaterialV4 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 if namespaces.contains(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE) {
                     addresses.insert((
@@ -355,7 +355,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let ledger: ProceduralFeedbackApplicationLedgerV3 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
                     addresses.insert((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), ledger.job_id));
@@ -382,7 +382,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let index: ProceduralFeedbackScopeIndexV2 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
                     addresses.extend(
@@ -401,7 +401,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let job: ProceduralFeedbackJobV2 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|_| invalid())?;
                 let anchor_namespace = match &job.work {
                     ProceduralLearningWorkV1::Feedback { .. } => {
@@ -440,7 +440,7 @@ pub(crate) fn retained_feedback_transcript_keys(
             continue;
         }
         let job: ProceduralFeedbackJobV2 =
-            bm_core::compact_runtime::json::from_value(document.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&document.value)
                 .map_err(|_| Error::config(stage, "invalid retained procedural job"))?;
         job.validate()?;
         if let ProceduralLearningWorkV1::Feedback { source } = &job.work {

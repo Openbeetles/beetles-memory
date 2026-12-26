@@ -43,16 +43,16 @@ pub(super) fn validate_runtime_skill_owner_post_image(
                 continue;
             }
             if namespace == owner_namespace {
-                if let Ok(record) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(record) = bm_core::compact_runtime::json::from_value_ref::<
                     RuntimeSkillOwnerRecord,
-                >(value.clone())
+                >(&value)
                 {
                     scopes.insert((record.memory_space_id, record.owning_scope));
                 }
             } else if namespace == manifest_namespace {
-                if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     RuntimeSkillScopeManifest,
-                >(value.clone())
+                >(&value)
                 {
                     scopes.insert((manifest.memory_space_id, manifest.owning_scope));
                 }
@@ -108,7 +108,7 @@ pub(super) fn validate_runtime_skill_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == owner_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
                 .map_err(|error| {
                     Error::config(stage, format!("runtime skill owner decode failed: {error}"))
                 })
@@ -142,8 +142,8 @@ pub(super) fn validate_runtime_skill_scope_image(
             "runtime skill owners require their exact scope manifest",
         )
     })?;
-    let manifest = bm_core::compact_runtime::json::from_value::<RuntimeSkillScopeManifest>(
-        manifest_value.clone(),
+    let manifest = bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(
+        &manifest_value,
     )
     .map_err(|error| {
         Error::config(
@@ -172,16 +172,14 @@ pub(crate) fn validate_runtime_skill_store_image(
     let mut scopes = BTreeSet::new();
     for ((namespace, _), value) in &state.json {
         if namespace == owner_namespace {
-            let record = bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(
-                value.clone(),
-            )
-            .map_err(|error| Error::config(stage, error.to_string()))?;
+            let record =
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+                    .map_err(|error| Error::config(stage, error.to_string()))?;
             scopes.insert((record.memory_space_id, record.owning_scope));
         } else if namespace == manifest_namespace {
-            let manifest = bm_core::compact_runtime::json::from_value::<RuntimeSkillScopeManifest>(
-                value.clone(),
-            )
-            .map_err(|error| Error::config(stage, error.to_string()))?;
+            let manifest =
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+                    .map_err(|error| Error::config(stage, error.to_string()))?;
             scopes.insert((manifest.memory_space_id, manifest.owning_scope));
         }
     }
@@ -332,7 +330,7 @@ pub(super) fn decode_transaction_dependency<T: DeserializeOwned>(
     value: &serde_json::Value,
     label: &str,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
         Error::config(
             "memory_write_transaction_dependency_read_set",
             format!("invalid {label}: {error}"),
@@ -390,15 +388,14 @@ pub(super) fn long_term_current_material_in_state(
     )) else {
         return Ok(None);
     };
-    let head = bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-        head_value.clone(),
-    )
-    .map_err(|error| {
-        Error::config(
-            "memory_write_transaction_typed_owner_resolver_failed",
-            format!("invalid long-term head {head_key}: {error}"),
-        )
-    })?;
+    let head =
+        bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&head_value)
+            .map_err(|error| {
+            Error::config(
+                "memory_write_transaction_typed_owner_resolver_failed",
+                format!("invalid long-term head {head_key}: {error}"),
+            )
+        })?;
     if !head.validate_contract().accepted
         || head.memory_space_id != memory_space_id
         || head.factual_owner_id != factual_owner_id
@@ -440,8 +437,8 @@ pub(super) fn long_term_current_material_in_state(
                 format!("long-term current material {material_key} is missing"),
             )
         })?;
-    let material = bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionMaterial>(
-        material_value.clone(),
+    let material = bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(
+        &material_value,
     )
     .map_err(|error| {
         Error::config(
@@ -530,7 +527,7 @@ pub(in super::super) fn batch_json_keys(
 
 pub(crate) fn governance_policy_identity(value: &serde_json::Value) -> Result<String> {
     let policy: MemoryLongTermGovernancePolicy =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
     bm_core::compact_runtime::json::to_string(&(
         &policy.memory_space_id,
@@ -688,9 +685,9 @@ pub(crate) fn validate_control_document_for_scope(
 ) -> Result<()> {
     let logical_key = match namespace {
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
-            let revision = bm_core::compact_runtime::json::from_value::<
+            let revision = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryControlRevision,
-            >(value.clone())
+            >(&value)
             .map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -708,15 +705,14 @@ pub(crate) fn validate_control_document_for_scope(
             revision.revision_id
         }
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
-            let tombstone = bm_core::compact_runtime::json::from_value::<LongTermMemoryTombstone>(
-                value.clone(),
-            )
-            .map_err(|error| {
-                Error::config(
-                    "control_plane_scope_manifest",
-                    format!("control tombstone decode failed: {error}"),
-                )
-            })?;
+            let tombstone =
+                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryTombstone>(&value)
+                    .map_err(|error| {
+                    Error::config(
+                        "control_plane_scope_manifest",
+                        format!("control tombstone decode failed: {error}"),
+                    )
+                })?;
             tombstone.validate_contract().map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -734,16 +730,15 @@ pub(crate) fn validate_control_document_for_scope(
             tombstone.record_id
         }
         LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => {
-            let policy =
-                bm_core::compact_runtime::json::from_value::<MemoryLongTermGovernancePolicy>(
-                    value.clone(),
+            let policy = bm_core::compact_runtime::json::from_value_ref::<
+                MemoryLongTermGovernancePolicy,
+            >(&value)
+            .map_err(|error| {
+                Error::config(
+                    "control_plane_scope_manifest",
+                    format!("governance policy decode failed: {error}"),
                 )
-                .map_err(|error| {
-                    Error::config(
-                        "control_plane_scope_manifest",
-                        format!("governance policy decode failed: {error}"),
-                    )
-                })?;
+            })?;
             if policy.memory_space_id != memory_space_id
                 || policy.selector.memory_space_id.as_deref() != Some(memory_space_id)
             {
@@ -755,16 +750,15 @@ pub(crate) fn validate_control_document_for_scope(
             policy.policy_id
         }
         LONG_TERM_CONTROL_AUDIT_NAMESPACE => {
-            let audit =
-                bm_core::compact_runtime::json::from_value::<LongTermMemoryControlAuditEvent>(
-                    value.clone(),
+            let audit = bm_core::compact_runtime::json::from_value_ref::<
+                LongTermMemoryControlAuditEvent,
+            >(&value)
+            .map_err(|error| {
+                Error::config(
+                    "control_plane_scope_manifest",
+                    format!("control audit decode failed: {error}"),
                 )
-                .map_err(|error| {
-                    Error::config(
-                        "control_plane_scope_manifest",
-                        format!("control audit decode failed: {error}"),
-                    )
-                })?;
+            })?;
             if audit.memory_space_id.as_deref() != Some(memory_space_id)
                 || audit.factual_owner_id != factual_owner_id
                 || audit.effects.iter().any(|effect| match effect {
@@ -937,9 +931,9 @@ pub(super) fn validate_control_audit_closure(
                         "control audit history is append-only",
                     ));
                 };
-                let audit = bm_core::compact_runtime::json::from_value::<
+                let audit = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryControlAuditEvent,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",
@@ -1037,6 +1031,8 @@ pub(super) fn validate_batch_mutation_namespaces(
         let (namespace, key) = precondition.address();
         ensure_batch_json_address(namespace, key)?;
     }
+    let precondition_index =
+        crate::store_internal::transaction::PreconditionIndex::new(preconditions);
     for mutation in &batch.mutations {
         match mutation {
             StoreMutation::PutJson {
@@ -1051,13 +1047,20 @@ pub(super) fn validate_batch_mutation_namespaces(
                     namespace,
                     key,
                     Some(value),
-                    preconditions,
+                    &precondition_index,
                     false,
                 )?;
             }
             StoreMutation::DeleteJson { namespace, key, .. } => {
                 let decoder = ensure_batch_json_address(namespace, key)?;
-                validate_typed_json_mutation(decoder, namespace, key, None, preconditions, true)?;
+                validate_typed_json_mutation(
+                    decoder,
+                    namespace,
+                    key,
+                    None,
+                    &precondition_index,
+                    true,
+                )?;
             }
             StoreMutation::PutBlob {
                 namespace,
@@ -1084,7 +1087,7 @@ pub(super) fn validate_typed_json_mutation(
     namespace: &str,
     key: &str,
     put_value: Option<&serde_json::Value>,
-    preconditions: &[StoreJsonPrecondition],
+    precondition_index: &crate::store_internal::transaction::PreconditionIndex<'_>,
     deleting: bool,
 ) -> Result<()> {
     if !matches!(
@@ -1109,9 +1112,7 @@ pub(super) fn validate_typed_json_mutation(
     ) {
         return Ok(());
     }
-    let precondition = preconditions
-        .iter()
-        .find(|precondition| precondition.exact_address() == Some((namespace, key)));
+    let precondition = precondition_index.get_any(namespace, key);
     let prior_value = match precondition {
         Some(StoreJsonPrecondition::Exact { value, .. }) => Some(value),
         _ => None,

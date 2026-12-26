@@ -39,7 +39,7 @@ impl StorePlatform {
         )?;
         let meta = meta_before
             .as_ref()
-            .map(|raw| bm_core::compact_runtime::json::from_value::<ConversationMeta>(raw.clone()))
+            .map(|raw| bm_core::compact_runtime::json::from_value_ref::<ConversationMeta>(&raw))
             .transpose()
             .map_err(|error| Error::config("conversation_meta", error.to_string()))?;
         let mut final_sequence = head.as_ref().map_or(0, |h| h.last_sequence);
@@ -372,9 +372,9 @@ impl StorePlatform {
                         .engine
                         .get_json_value(GATEWAY_RESPONSE_TURN_MAP_NAMESPACE, &gw_key)?
                     {
-                        if let Ok(rec) = bm_core::compact_runtime::json::from_value::<
+                        if let Ok(rec) = bm_core::compact_runtime::json::from_value_ref::<
                             GatewayResponseTurnMapRecord,
-                        >(raw_gw.clone())
+                        >(&raw_gw)
                         {
                             if rec.mounted_subject_id == mounted_subject_id
                                 && rec.key == request.key
@@ -537,9 +537,9 @@ impl StorePlatform {
                 final_count,
                 final_sequence,
             )?;
-            let next_manifest = bm_core::compact_runtime::json::from_value::<
+            let next_manifest = bm_core::compact_runtime::json::from_value_ref::<
                 ConversationRecallManifest,
-            >(head_plan.2.clone())
+            >(&head_plan.2)
             .map_err(|error| Error::config("conversation_transcript_head", error.to_string()))?;
             let catalog_head =
                 Self::transcript_catalog_head_from_headers(&next_manifest, &headers)?;

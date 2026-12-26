@@ -1020,16 +1020,16 @@ impl StorePlatform {
                         );
                         if let Some(op_kind) = match namespace.as_str() {
                             MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-                                bm_core::compact_runtime::json::from_value::<
+                                bm_core::compact_runtime::json::from_value_ref::<
                                     bm_core::memory::MemoryMutationReceipt,
-                                >(value.clone())
+                                >(&value)
                                 .ok()
                                 .map(|receipt| receipt.identity.operation_kind().canonical_key())
                             }
                             MEMORY_MUTATION_AUDIT_NAMESPACE => {
-                                bm_core::compact_runtime::json::from_value::<
+                                bm_core::compact_runtime::json::from_value_ref::<
                                     bm_core::memory::MemoryMutationAuditRecord,
-                                >(value.clone())
+                                >(&value)
                                 .ok()
                                 .map(|audit| audit.identity.operation_kind().canonical_key())
                             }
@@ -1360,11 +1360,13 @@ impl StorePlatform {
             &preconditions,
             operation_capacity,
         )?);
+        let transaction_id = batch.transaction_id.clone();
+        let mutation_count = batch.mutations.len();
         let mut request = StoreTransactionRequest::new(
-            batch.transaction_id.clone(),
+            transaction_id.clone(),
             preconditions,
             engine_mutations,
-            Some(Box::new(batch.clone())),
+            Some(Box::new(batch)),
         )
         .with_blob_preconditions(blob_preconditions.to_vec())
         .with_governed_long_term_retention_limit(
@@ -1442,10 +1444,10 @@ impl StorePlatform {
             })?;
 
         Ok(StoreMutationBatchReport {
-            transaction_id: batch.transaction_id,
+            transaction_id,
             admitted: true,
             committed: true,
-            mutations: batch.mutations.len(),
+            mutations: mutation_count,
             events: engine_report.appended_events,
             changed_json: engine_report.changed_json,
             changed_blobs: engine_report.changed_blobs,

@@ -439,7 +439,7 @@ fn preserve_local_transcript_sources(
             continue;
         }
         let actual: bm_core::memory::TranscriptTurnHeader =
-            bm_core::compact_runtime::json::from_value(document.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&document.value)
                 .map_err(|_| Error::config(STAGE, "invalid actual transcript source"))?;
         actual.validate_header()?;
         if actual.turn_phase.is_open() {
@@ -447,7 +447,7 @@ fn preserve_local_transcript_sources(
         }
         if let Some(incoming) = incoming_turns.remove(document.key.as_str()) {
             let projected: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(incoming.clone())
+                bm_core::compact_runtime::json::from_value_ref(&incoming)
                     .map_err(|_| Error::config(STAGE, "invalid incoming transcript projection"))?;
             if projected != crate::public_procedural_turn_header_projection(&actual) {
                 return Err(Error::Other {

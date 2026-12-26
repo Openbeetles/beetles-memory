@@ -31,7 +31,7 @@ pub(super) fn protect_turn(old: Value, incoming: &Value) -> Result<String> {
     let actual: TranscriptTurnHeader =
         serde_json::from_value(old).map_err(|e| Error::config(STAGE, e.to_string()))?;
     actual.validate_header()?;
-    let input: TranscriptTurnHeader = serde_json::from_value(incoming.clone())
+    let input: TranscriptTurnHeader = bm_core::compact_runtime::json::from_value_ref(&incoming)
         .map_err(|e| Error::config(STAGE, e.to_string()))?;
     if input != crate::public_procedural_turn_header_projection(&actual) {
         return Err(typed(

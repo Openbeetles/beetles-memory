@@ -372,7 +372,7 @@ pub(crate) fn project_perception_semantic_archive_doc(
     let projected = match namespace {
         PERCEPTION_EPISODE_NAMESPACE => {
             let mut episode: PerceptionEpisodeEvidenceV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             episode.validate_contract()?;
             if episode.key()? != key {
@@ -384,7 +384,7 @@ pub(crate) fn project_perception_semantic_archive_doc(
         }
         PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE => {
             let root: PerceptionSourceDependentsRootV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             root.validate_contract()?;
             if perception_episode_storage_key(
@@ -407,7 +407,7 @@ pub(crate) fn project_perception_semantic_archive_doc(
         }
         PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE => {
             let historical: PerceptionHistoricalAuthorizationV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             historical.validate_contract()?;
             if historical.key()? != key {
@@ -417,7 +417,7 @@ pub(crate) fn project_perception_semantic_archive_doc(
         }
         PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE => {
             let count: PerceptionSourceEpisodeCountV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             count.validate_contract()?;
             if count.key()? != key {
@@ -427,7 +427,7 @@ pub(crate) fn project_perception_semantic_archive_doc(
         }
         PERCEPTION_TURN_TAINT_NAMESPACE => {
             let taint: PerceptionTurnTaintV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             taint.validate_contract()?;
             if taint.key()? != key {
@@ -465,7 +465,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
             continue;
         }
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != *key {
@@ -478,7 +478,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
             == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         {
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if header.turn_phase.is_open() {
                 continue;
@@ -502,7 +502,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
             }
         } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
             let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             for source in &material.governed_content.perception_sources {
                 let key = perception_episode_storage_key(
@@ -529,7 +529,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.clone()))
             .ok_or_else(|| invalid("archive episode lacks source root"))?;
         let old: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&root_value)
                 .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.source != source
@@ -567,7 +567,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
                 == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
             {
                 let header: bm_core::memory::TranscriptTurnHeader =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 if header.turn_phase.is_open() {
                     continue;
@@ -592,7 +592,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
                 }
             } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
                 let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 if material
                     .governed_content
@@ -1161,7 +1161,7 @@ fn policy_snapshot_from_precondition(
         StoreJsonPrecondition::Absent { .. } => Ok((0, None)),
         StoreJsonPrecondition::Exact { value, .. } => {
             let manifest: crate::store_internal::schema::ControlPlaneScopeManifest =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             Ok((manifest.revision, Some(manifest.entries_digest)))
         }
@@ -1183,7 +1183,7 @@ fn policy_snapshot_from_state(
         return Ok((0, None));
     };
     let manifest: crate::store_internal::schema::ControlPlaneScopeManifest =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     if manifest.physical_key != key
         || manifest.memory_space_id != memory_space_id
@@ -1212,7 +1212,7 @@ fn broad_visual_retention_blocked_by_policy(
         return Ok(false);
     };
     let manifest: ControlPlaneScopeManifest =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     for entry in manifest
         .entries
@@ -1225,7 +1225,7 @@ fn broad_visual_retention_blocked_by_policy(
             .ok_or_else(|| invalid("visual policy manifest has unread policy"))?;
         entry.validate_value(value)?;
         let policy: bm_core::memory::MemoryLongTermGovernancePolicy =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         policy.validate_contract()?;
         if !matches!(policy.kind.as_str(), "pause" | "suppress")
@@ -1314,7 +1314,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
         == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
     {
         let header: bm_core::memory::TranscriptTurnHeader =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         if header.turn_phase.is_open() {
             return Ok(Vec::new());
@@ -1348,7 +1348,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
     }
     if namespace == crate::store_internal::schema::CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE {
         let manifest: crate::store_internal::schema::ControlPlaneScopeManifest =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         return Ok(manifest
             .entries
@@ -1361,7 +1361,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
     }
     if namespace == PERCEPTION_EPISODE_NAMESPACE {
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         let identity_key = perception_source_fence_key(
@@ -1395,7 +1395,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
     }
     if namespace == PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE {
         let authorization: PerceptionSourceAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         authorization.validate_contract()?;
         return Ok(vec![
@@ -1418,7 +1418,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
     }
     if namespace == PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE {
         let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         historical.validate_contract()?;
         return Ok(vec![
@@ -1431,7 +1431,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
     }
     if namespace == PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE {
         let ban: PerceptionSourceRetentionBanV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         ban.validate_contract()?;
         return Ok(vec![(
@@ -1443,7 +1443,7 @@ pub(crate) fn perception_transaction_dependency_addresses(
         return Ok(Vec::new());
     }
     let root: PerceptionSourceDependentsRootV1 =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     root.validate_contract()?;
     let mut addresses = vec![(
@@ -1706,7 +1706,7 @@ pub(crate) fn plan_perception_episode_intake(
             .next()
             .ok_or_else(|| invalid("replayed episode is absent"))?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(episode_doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&episode_doc.value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.source_ref()? != *source {
@@ -1730,7 +1730,7 @@ pub(crate) fn plan_perception_episode_intake(
             .next()
             .ok_or_else(|| invalid("replayed episode lacks dependents root"))?;
         let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&root_doc.value)
                 .map_err(|error| invalid(error.to_string()))?;
         root.validate_contract()?;
         if root.source != *source {

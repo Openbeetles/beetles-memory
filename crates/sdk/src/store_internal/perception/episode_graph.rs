@@ -45,7 +45,7 @@ impl<'a> EpisodeDependents<'a> {
             == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         {
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if header.turn_phase.is_open() {
                 return Ok(());
@@ -102,7 +102,7 @@ impl<'a> EpisodeDependents<'a> {
             }
         } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
             let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if material
                 .governed_content

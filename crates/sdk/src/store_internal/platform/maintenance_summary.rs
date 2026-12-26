@@ -132,8 +132,8 @@ impl SessionSummaryStore for MaintenanceSummary {
             .get_json_value(super::compaction::CHECKPOINT, &cp_key)?;
         // Enforce monotonic contiguous prefix folding: never overwrite a newer checkpoint backwards.
         let existing_cp = prev_cp.as_ref().and_then(|raw_prev| {
-            bm_core::compact_runtime::json::from_value::<super::compaction::StoredCheckpoint>(
-                raw_prev.clone(),
+            bm_core::compact_runtime::json::from_value_ref::<super::compaction::StoredCheckpoint>(
+                &raw_prev,
             )
             .ok()
         });

@@ -90,7 +90,7 @@ impl StorePlatform {
                 continue;
             }
             let derived =
-                bm_core::compact_runtime::json::from_value::<DerivedMemoryRef>(value.clone())
+                bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
                     .map_err(|error| {
                         Error::config("conversation_recall_manifest", error.to_string())
                     })?;
@@ -954,12 +954,12 @@ pub(super) fn validate_mutation_operation_closure(
             "one operation transaction requires exactly one receipt and one audit",
         ));
     }
-    let receipt = bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(
-        (*receipt_values[0]).clone(),
+    let receipt = bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(
+        &(*receipt_values[0]),
     )
     .map_err(|error| Error::config("memory_mutation_operation_closure", error.to_string()))?;
-    let audit = bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(
-        (*audit_values[0]).clone(),
+    let audit = bm_core::compact_runtime::json::from_value_ref::<MemoryMutationAuditRecord>(
+        &(*audit_values[0]),
     )
     .map_err(|error| Error::config("memory_mutation_operation_closure", error.to_string()))?;
     let key = operation.identity.storage_key();
@@ -993,32 +993,35 @@ pub(super) fn validate_mutation_operation_closure(
         SubjectSoulDurableOperationResultV1, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
     };
     if composite_result_required_for(receipt.identity.operation_kind()) {
-        let owner = batch
-            .mutations
-            .iter()
-            .find_map(|mutation| match mutation {
-                StoreMutation::PutJson {
-                    namespace,
-                    key: address,
-                    value,
-                    ..
-                } if namespace == SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE && address == &key => {
-                    Some(value)
-                }
-                _ => None,
-            })
-            .map(|value| {
-                bm_core::compact_runtime::json::from_value::<SubjectSoulDurableOperationResultV1>(
-                    value.clone(),
-                )
-            })
-            .transpose()
-            .map_err(|_| {
-                Error::config_code(
-                    "memory_mutation_operation_closure",
-                    "invalid_composite_owner_result",
-                )
-            })?;
+        let owner =
+            batch
+                .mutations
+                .iter()
+                .find_map(|mutation| match mutation {
+                    StoreMutation::PutJson {
+                        namespace,
+                        key: address,
+                        value,
+                        ..
+                    } if namespace == SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE
+                        && address == &key =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+                .map(|value| {
+                    bm_core::compact_runtime::json::from_value_ref::<
+                        SubjectSoulDurableOperationResultV1,
+                    >(&value)
+                })
+                .transpose()
+                .map_err(|_| {
+                    Error::config_code(
+                        "memory_mutation_operation_closure",
+                        "invalid_composite_owner_result",
+                    )
+                })?;
         validate_composite_result(&receipt, owner.as_ref())?;
     }
     Ok(())
@@ -1171,6 +1174,8 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
         }
     }
 
+    let precondition_index =
+        crate::store_internal::transaction::PreconditionIndex::new(preconditions);
     for mutation in &batch.mutations {
         let (projection_key, projection_value) = match mutation {
             StoreMutation::PutJson {
@@ -1187,16 +1192,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
                 if namespace
                     == crate::store_internal::schema::SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE =>
             {
-                let Some(StoreJsonPrecondition::Exact { value, .. }) = preconditions.iter().find(
-                    |precondition| match precondition {
-                        StoreJsonPrecondition::Exact {
-                            namespace: candidate_namespace,
-                            key: candidate_key,
-                            ..
-                        } => candidate_namespace == namespace && candidate_key == key,
-                        _ => false,
-                    },
-                ) else {
+                let Some(value) = precondition_index.get_exact(namespace, key) else {
                     return Err(Error::config(
                         "memory_write_transaction_relationship_projection_four_cas_missing",
                         "relationship projection delete requires its exact prior value",
@@ -1206,9 +1202,9 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
             }
             _ => continue,
         };
-        let projection = bm_core::compact_runtime::json::from_value::<
+        let projection = bm_core::compact_runtime::json::from_value_ref::<
             SubjectSoulRelationshipProjectionV1,
-        >(projection_value.clone())
+        >(projection_value)
         .map_err(|error| {
             Error::config(
                 "memory_write_transaction_relationship_projection_four_cas_invalid",
@@ -1225,11 +1221,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
                 &projection.memory_space_id,
                 &projection.relationship_id,
             )?;
-        let find_cas = |namespace: &str, key: &str| {
-            preconditions
-                .iter()
-                .find(|precondition| precondition.exact_address() == Some((namespace, key)))
-        };
+        let find_cas = |namespace: &str, key: &str| precondition_index.get_any(namespace, key);
         let soul_is_exact = [
             SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
             SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
@@ -1246,9 +1238,9 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
             &relationship_manifest_key,
         ) {
             Some(StoreJsonPrecondition::Exact { value, .. }) => {
-                let prior_manifest = bm_core::compact_runtime::json::from_value::<
+                let prior_manifest = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::RelationshipSourceScopeManifestV1,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_relationship_projection_four_cas_invalid",
@@ -1358,7 +1350,7 @@ fn private_fact_link_in_batch(
         return Ok(false);
     };
     let turn: bm_core::memory::TranscriptTurnHeader =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
@@ -1371,7 +1363,7 @@ fn private_fact_link_in_batch(
             continue;
         }
         let material: LongTermMemoryVersionMaterial =
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
                 Error::config("conversation_recall_manifest", error.to_string())
             })?;
         if material.owner_ref.owner_id == id

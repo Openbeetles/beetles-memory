@@ -65,8 +65,8 @@ pub(in super::super) fn facet_post_image(
                     .json
                     .get(&(MEMORY_FACET_INDEX_NAMESPACE.to_string(), key.clone()))
                     .and_then(|value| {
-                        bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(
-                            value.clone(),
+                        bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexDoc>(
+                            &value,
                         )
                         .ok()
                     })
@@ -81,12 +81,12 @@ pub(in super::super) fn facet_post_image(
                     .json
                     .get(&(MEMORY_FACET_POSTING_NAMESPACE.to_string(), key.clone()));
                 value.is_some_and(|value| {
-                    bm_core::compact_runtime::json::from_value::<MemoryFacetIndexManifest>(
-                        value.clone(),
+                    bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexManifest>(
+                        &value,
                     )
                     .is_ok_and(|manifest| manifest.subject_id == memory_space_id)
-                        || bm_core::compact_runtime::json::from_value::<MemoryFacetPostingDoc>(
-                            value.clone(),
+                        || bm_core::compact_runtime::json::from_value_ref::<MemoryFacetPostingDoc>(
+                            &value,
                         )
                         .is_ok_and(|posting| posting.subject_id == memory_space_id)
                 })
@@ -151,9 +151,9 @@ pub(in super::super) fn facet_post_image(
             } if namespace
                 == crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
             {
-                let material = bm_core::compact_runtime::json::from_value::<
+                let material = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionMaterial,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_post_image_decode_failed",
@@ -165,16 +165,15 @@ pub(in super::super) fn facet_post_image(
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
+                let head = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryHeadManifest,
+                >(&value)
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_post_image_decode_failed",
+                        error.to_string(),
                     )
-                    .map_err(|error| {
-                        Error::config(
-                            "memory_write_transaction_post_image_decode_failed",
-                            error.to_string(),
-                        )
-                    })?;
+                })?;
                 owner_refs.insert(head.owner_ref);
             }
             StoreMutation::DeleteJson { namespace, key, .. }
@@ -182,9 +181,9 @@ pub(in super::super) fn facet_post_image(
                     == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
             {
                 if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
-                    if let Ok(head) = bm_core::compact_runtime::json::from_value::<
+                    if let Ok(head) = bm_core::compact_runtime::json::from_value_ref::<
                         LongTermMemoryHeadManifest,
-                    >(value.clone())
+                    >(&value)
                     {
                         owner_refs.insert(head.owner_ref);
                     }
@@ -193,9 +192,9 @@ pub(in super::super) fn facet_post_image(
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
-                    value.clone(),
-                )
+                let owner = bm_core::compact_runtime::json::from_value_ref::<
+                    GovernedEvidenceDocument,
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_post_image_decode_failed",
@@ -211,9 +210,9 @@ pub(in super::super) fn facet_post_image(
                 if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
             {
                 if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
-                    if let Ok(owner) = bm_core::compact_runtime::json::from_value::<
+                    if let Ok(owner) = bm_core::compact_runtime::json::from_value_ref::<
                         GovernedEvidenceDocument,
-                    >(value.clone())
+                    >(&value)
                     {
                         owner_refs.insert(GovernedMemoryOwnerRef::new(
                             GovernedMemoryOwnerPlane::EvidenceDocument,
@@ -284,6 +283,13 @@ pub(in super::super) fn facet_post_image(
             after: None,
         }
     };
+    let mut facet_owner_after_by_ref: BTreeMap<&GovernedMemoryOwnerRef, &MemoryFacetIndexDoc> =
+        BTreeMap::new();
+    for facet in facet_owners.iter().filter_map(|im| im.after.as_ref()) {
+        facet_owner_after_by_ref
+            .entry(&facet.owner_ref)
+            .or_insert(facet);
+    }
     for owner_ref in owner_refs {
         let physical = source
             .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
@@ -313,11 +319,7 @@ pub(in super::super) fn facet_post_image(
                         .is_some_and(|entry| !entry.content.is_empty()),
                 );
                 if let Some(projected) = projection {
-                    if let Some(facet) = facet_owners
-                        .iter()
-                        .filter_map(|im| im.after.as_ref())
-                        .find(|f| f.owner_ref == owner_ref)
-                    {
+                    if let Some(&facet) = facet_owner_after_by_ref.get(&owner_ref) {
                         let expected = build_long_term_memory_facet_index_doc(
                             &projected,
                             memory_space_id.to_string(),

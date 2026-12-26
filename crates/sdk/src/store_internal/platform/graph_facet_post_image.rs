@@ -139,8 +139,8 @@ pub(super) fn graph_post_image(
     if source_withdrawal {
         for ((namespace, key), value) in &after.json {
             if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE
-                && bm_core::compact_runtime::json::from_value::<MemoryGraphScopeManifest>(
-                    value.clone(),
+                && bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(
+                    &value,
                 )
                 .is_ok_and(|manifest| manifest.memory_space_id == batch.scope.memory_space_id)
             {
@@ -767,6 +767,8 @@ pub(super) fn graph_transaction_scopes(
     preconditions: &[StoreJsonPrecondition],
 ) -> Result<Vec<(String, String, String)>> {
     let mut manifests = Vec::new();
+    let precondition_index =
+        crate::store_internal::transaction::PreconditionIndex::new(preconditions);
     for mutation in &batch.mutations {
         match mutation {
             StoreMutation::PutJson {
@@ -775,25 +777,13 @@ pub(super) fn graph_transaction_scopes(
                 value,
                 ..
             } if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE => {
-                manifests.push((key.clone(), value.clone()));
+                manifests.push((key.clone(), value));
             }
             StoreMutation::DeleteJson { namespace, key, .. }
                 if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE =>
             {
-                let value = preconditions
-                    .iter()
-                    .find_map(|precondition| match precondition {
-                        StoreJsonPrecondition::Exact {
-                            namespace,
-                            key: precondition_key,
-                            value,
-                        } if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE
-                            && precondition_key == key =>
-                        {
-                            Some(value.clone())
-                        }
-                        _ => None,
-                    })
+                let value = precondition_index
+                    .get_exact(MEMORY_GRAPH_MANIFEST_NAMESPACE, key)
                     .ok_or_else(|| {
                         Error::config(
                             "memory_write_transaction_graph_manifest_closure_missing",
@@ -808,15 +798,14 @@ pub(super) fn graph_transaction_scopes(
 
     let mut scopes = BTreeMap::new();
     for (key, value) in manifests {
-        let manifest = bm_core::compact_runtime::json::from_value::<MemoryGraphScopeManifest>(
-            value,
-        )
-        .map_err(|error| {
-            Error::config(
-                "memory_write_transaction_graph_manifest_closure_missing",
-                format!("invalid typed graph manifest: {error}"),
-            )
-        })?;
+        let manifest =
+            bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(value)
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_graph_manifest_closure_missing",
+                        format!("invalid typed graph manifest: {error}"),
+                    )
+                })?;
         let memory_space_id = manifest.memory_space_id.trim();
         let mounted_subject_id = manifest.mounted_subject_id.trim();
         let expected_scope_digest = memory_graph_scope_digest(memory_space_id, mounted_subject_id);
@@ -952,6 +941,8 @@ pub(super) fn validate_governed_owner_facet_closure(
     batch: &StoreMutationBatch,
     preconditions: &[StoreJsonPrecondition],
 ) -> Result<()> {
+    let precondition_index =
+        crate::store_internal::transaction::PreconditionIndex::new(preconditions);
     let mut owner_refs = BTreeSet::new();
     for mutation in &batch.mutations {
         match mutation {
@@ -960,9 +951,9 @@ pub(super) fn validate_governed_owner_facet_closure(
             } if namespace
                 == crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
             {
-                let material = bm_core::compact_runtime::json::from_value::<
+                let material = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionMaterial,
-                >(value.clone())
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_owner_facet_closure_invalid",
@@ -974,56 +965,46 @@ pub(super) fn validate_governed_owner_facet_closure(
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
+                let head = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryHeadManifest,
+                >(value)
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_closure_invalid",
+                        format!("invalid long-term head: {error}"),
                     )
-                    .map_err(|error| {
-                        Error::config(
-                            "memory_write_transaction_owner_facet_closure_invalid",
-                            format!("invalid long-term head: {error}"),
-                        )
-                    })?;
+                })?;
                 owner_refs.insert(head.owner_ref);
             }
             StoreMutation::DeleteJson { namespace, key, .. }
                 if namespace
                     == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
             {
-                let value = preconditions
-                    .iter()
-                    .find_map(|precondition| match precondition {
-                        StoreJsonPrecondition::Exact {
-                            namespace: expected_namespace,
-                            key: expected_key,
-                            value,
-                        } if expected_namespace == namespace && expected_key == key => Some(value),
-                        _ => None,
-                    })
+                let value = precondition_index
+                    .get_exact(namespace, key)
                     .ok_or_else(|| {
                         Error::config(
                             "memory_write_transaction_owner_facet_closure_invalid",
                             "long-term head delete requires an exact typed precondition",
                         )
                     })?;
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
+                let head = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryHeadManifest,
+                >(value)
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_closure_invalid",
+                        format!("invalid prior long-term head: {error}"),
                     )
-                    .map_err(|error| {
-                        Error::config(
-                            "memory_write_transaction_owner_facet_closure_invalid",
-                            format!("invalid prior long-term head: {error}"),
-                        )
-                    })?;
+                })?;
                 owner_refs.insert(head.owner_ref);
             }
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
-                    value.clone(),
-                )
+                let owner = bm_core::compact_runtime::json::from_value_ref::<
+                    GovernedEvidenceDocument,
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_owner_facet_closure_invalid",
@@ -1038,25 +1019,17 @@ pub(super) fn validate_governed_owner_facet_closure(
             StoreMutation::DeleteJson { namespace, key, .. }
                 if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
             {
-                let value = preconditions
-                    .iter()
-                    .find_map(|precondition| match precondition {
-                        StoreJsonPrecondition::Exact {
-                            namespace: expected_namespace,
-                            key: expected_key,
-                            value,
-                        } if expected_namespace == namespace && expected_key == key => Some(value),
-                        _ => None,
-                    })
+                let value = precondition_index
+                    .get_exact(namespace, key)
                     .ok_or_else(|| {
                         Error::config(
                             "memory_write_transaction_owner_facet_closure_invalid",
                             "evidence document delete requires an exact typed precondition",
                         )
                     })?;
-                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
-                    value.clone(),
-                )
+                let owner = bm_core::compact_runtime::json::from_value_ref::<
+                    GovernedEvidenceDocument,
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_owner_facet_closure_invalid",
@@ -1082,31 +1055,20 @@ pub(super) fn validate_governed_owner_facet_closure(
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == MEMORY_FACET_INDEX_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(value.clone())
+                bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexDoc>(value)
                     .ok()
                     .map(|doc| doc.owner_ref)
             }
             StoreMutation::DeleteJson { namespace, key, .. }
                 if namespace == MEMORY_FACET_INDEX_NAMESPACE =>
             {
-                preconditions
-                    .iter()
-                    .find_map(|precondition| match precondition {
-                        StoreJsonPrecondition::Exact {
-                            namespace,
-                            key: precondition_key,
-                            value,
-                        } if namespace == MEMORY_FACET_INDEX_NAMESPACE
-                            && precondition_key == key =>
-                        {
-                            bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(
-                                value.clone(),
-                            )
+                precondition_index
+                    .get_exact(MEMORY_FACET_INDEX_NAMESPACE, key)
+                    .and_then(|value| {
+                        bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexDoc>(value)
                             .ok()
-                            .map(|doc| doc.owner_ref)
-                        }
-                        _ => None,
                     })
+                    .map(|doc| doc.owner_ref)
             }
             _ => None,
         })
@@ -1159,9 +1121,9 @@ pub(super) fn append_thick_long_term_source_dependencies(
         }
         MEMORY_FACET_POSTING_NAMESPACE => {
             if expand_all_facet_postings {
-                if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     MemoryFacetIndexManifest,
-                >(value.clone())
+                >(&value)
                 {
                     reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
                         (
@@ -1216,9 +1178,9 @@ pub(super) fn append_thick_transaction_dependency_reads(
         }
         MEMORY_FACET_POSTING_NAMESPACE => {
             if batch_withdraws_transcript_sources(batch) {
-                if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     MemoryFacetIndexManifest,
-                >(value.clone())
+                >(&value)
                 {
                     for owner in manifest.owner_versions {
                         reads.insert((

@@ -16,7 +16,7 @@ fn repair() -> Error {
     )
 }
 fn parse<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| repair())
+    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| repair())
 }
 fn changed(
     before: &Json,

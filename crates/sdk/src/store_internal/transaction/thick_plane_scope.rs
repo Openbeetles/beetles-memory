@@ -8,173 +8,167 @@ pub(super) fn thick_plane_json_belongs_to_scope(
     mounted_subject_id: &str,
     long_term_owner_id: &str,
 ) -> Option<bool> {
-    let matched =
-        match namespace {
-            super::super::perception::PERCEPTION_EPISODE_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    super::super::perception::PerceptionEpisodeEvidenceV1,
-                >(value.clone())
-                .is_ok_and(|episode| {
-                    episode.memory_space_id == scope.memory_space_id
-                        && episode.subject_id == mounted_subject_id
-                        && episode.key().is_ok_and(|expected| expected == key)
-                })
-            }
-            super::super::perception::PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    bm_core::memory::PerceptionSourceDependentsRootV1,
-                >(value.clone())
-                .is_ok_and(|root| {
-                    root.source.memory_space_id == scope.memory_space_id
-                        && root.source.subject_id == mounted_subject_id
-                        && super::super::perception::perception_episode_storage_key(
-                            &root.source.memory_space_id,
-                            &root.source.subject_id,
-                            &root.source.source,
-                            &root.source.episode_id,
-                        )
-                        .is_ok_and(|expected| expected == key)
-                        && root.validate_contract().is_ok()
-                })
-            }
-            super::super::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    super::super::perception::PerceptionSourceAuthorizationV1,
-                >(value.clone())
-                .is_ok_and(|authorization| {
-                    authorization.memory_space_id == scope.memory_space_id
-                        && authorization.subject_id == mounted_subject_id
-                        && authorization.key().is_ok_and(|expected| expected == key)
-                })
-            }
-            super::super::perception::PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    super::super::perception::PerceptionHistoricalAuthorizationV1,
-                >(value.clone())
-                .is_ok_and(|historical| {
-                    historical.source.memory_space_id == scope.memory_space_id
-                        && historical.source.subject_id == mounted_subject_id
-                        && historical.key().is_ok_and(|expected| expected == key)
-                        && historical.validate_contract().is_ok()
-                })
-            }
-            super::super::perception::PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    super::super::perception::PerceptionSourceEpisodeCountV1,
-                >(value.clone())
-                .is_ok_and(|count| {
-                    count.memory_space_id == scope.memory_space_id
-                        && count.subject_id == mounted_subject_id
-                        && count.key().is_ok_and(|expected| expected == key)
-                })
-            }
-            super::super::perception::PERCEPTION_TURN_TAINT_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    super::super::perception::PerceptionTurnTaintV1,
-                >(value.clone())
-                .is_ok_and(|taint| {
-                    taint.memory_space_id == scope.memory_space_id
-                        && taint.subject_id == mounted_subject_id
-                        && taint.key().is_ok_and(|expected| expected == key)
-                })
-            }
-            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<AgentToolExperienceRevisionMaterialV4>(
-                    value.clone(),
-                )
-                .is_ok_and(|material| {
-                    material.memory_space_id == scope.memory_space_id
-                        && material.owning_scope.mounted_subject_id() == mounted_subject_id
-                        && material.physical_key == key
-                        && material.validate_contract().accepted
-                })
-            }
-            AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => bm_core::compact_runtime::json::from_value::<
-                AgentToolExperienceOwnerHeadV3,
-            >(value.clone())
-            .is_ok_and(|head| {
-                head.memory_space_id == scope.memory_space_id
-                    && head.owning_scope.mounted_subject_id() == mounted_subject_id
-                    && head.physical_key == key
-                    && head.validate_contract().accepted
-            }),
-            AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<AgentToolExperienceScopeManifestV1>(
-                    value.clone(),
-                )
-                .is_ok_and(|manifest| {
-                    manifest.memory_space_id == scope.memory_space_id
-                        && manifest.owning_scope.mounted_subject_id() == mounted_subject_id
-                        && manifest.physical_key == key
-                        && manifest
-                            .validate_exact(
-                                manifest.bindings.clone(),
-                                manifest.bindings.len().max(1),
-                            )
-                            .is_ok()
-                })
-            }
-            PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<ProceduralFeedbackJobV2>(value.clone())
-                    .is_ok_and(|job| {
-                        job.work.subject_scope().memory_space_id == scope.memory_space_id
-                            && job.work.subject_scope().mounted_subject_id == mounted_subject_id
-                            && job.job_id == key
-                            && job.validate().is_ok()
-                    })
-            }
-            super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    bm_core::memory::ProceduralProducerBindingV1,
-                >(value.clone())
-                .is_ok_and(|binding| {
-                    binding.validate_contract()
-                        && binding.spec.scope.memory_space_id == scope.memory_space_id
-                        && binding.spec.scope.mounted_subject_id == mounted_subject_id
-                        && binding
-                            .revision_ref()
-                            .is_ok_and(|reference| reference.material_key() == key)
-                })
-            }
-            super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    bm_core::memory::ProceduralProducerHeadV1,
-                >(value.clone())
+    let matched = match namespace {
+        super::super::perception::PERCEPTION_EPISODE_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                super::super::perception::PerceptionEpisodeEvidenceV1,
+            >(&value)
+            .is_ok_and(|episode| {
+                episode.memory_space_id == scope.memory_space_id
+                    && episode.subject_id == mounted_subject_id
+                    && episode.key().is_ok_and(|expected| expected == key)
+            })
+        }
+        super::super::perception::PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                bm_core::memory::PerceptionSourceDependentsRootV1,
+            >(&value)
+            .is_ok_and(|root| {
+                root.source.memory_space_id == scope.memory_space_id
+                    && root.source.subject_id == mounted_subject_id
+                    && super::super::perception::perception_episode_storage_key(
+                        &root.source.memory_space_id,
+                        &root.source.subject_id,
+                        &root.source.source,
+                        &root.source.episode_id,
+                    )
+                    .is_ok_and(|expected| expected == key)
+                    && root.validate_contract().is_ok()
+            })
+        }
+        super::super::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                super::super::perception::PerceptionSourceAuthorizationV1,
+            >(&value)
+            .is_ok_and(|authorization| {
+                authorization.memory_space_id == scope.memory_space_id
+                    && authorization.subject_id == mounted_subject_id
+                    && authorization.key().is_ok_and(|expected| expected == key)
+            })
+        }
+        super::super::perception::PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                super::super::perception::PerceptionHistoricalAuthorizationV1,
+            >(&value)
+            .is_ok_and(|historical| {
+                historical.source.memory_space_id == scope.memory_space_id
+                    && historical.source.subject_id == mounted_subject_id
+                    && historical.key().is_ok_and(|expected| expected == key)
+                    && historical.validate_contract().is_ok()
+            })
+        }
+        super::super::perception::PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                super::super::perception::PerceptionSourceEpisodeCountV1,
+            >(&value)
+            .is_ok_and(|count| {
+                count.memory_space_id == scope.memory_space_id
+                    && count.subject_id == mounted_subject_id
+                    && count.key().is_ok_and(|expected| expected == key)
+            })
+        }
+        super::super::perception::PERCEPTION_TURN_TAINT_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                super::super::perception::PerceptionTurnTaintV1,
+            >(&value)
+            .is_ok_and(|taint| {
+                taint.memory_space_id == scope.memory_space_id
+                    && taint.subject_id == mounted_subject_id
+                    && taint.key().is_ok_and(|expected| expected == key)
+            })
+        }
+        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceRevisionMaterialV4>(
+                &value,
+            )
+            .is_ok_and(|material| {
+                material.memory_space_id == scope.memory_space_id
+                    && material.owning_scope.mounted_subject_id() == mounted_subject_id
+                    && material.physical_key == key
+                    && material.validate_contract().accepted
+            })
+        }
+        AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceOwnerHeadV3>(&value)
                 .is_ok_and(|head| {
-                    head.validate_contract()
-                        && head.scope.memory_space_id == scope.memory_space_id
-                        && head.scope.mounted_subject_id == mounted_subject_id
-                        && head.binding_key == key
+                    head.memory_space_id == scope.memory_space_id
+                        && head.owning_scope.mounted_subject_id() == mounted_subject_id
+                        && head.physical_key == key
+                        && head.validate_contract().accepted
                 })
-            }
-            super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    bm_core::memory::ProceduralSubjectValidityRootV1,
-                >(value.clone())
-                .is_ok_and(|root| {
-                    root.scope.memory_space_id == scope.memory_space_id
-                        && root.scope.mounted_subject_id == mounted_subject_id
-                        && root.physical_key == key
-                        && root
-                            .validate(bm_core::memory::MAX_PROCEDURAL_SUBJECT_SCOPES)
-                            .is_ok()
+        }
+        AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceScopeManifestV1>(
+                &value,
+            )
+            .is_ok_and(|manifest| {
+                manifest.memory_space_id == scope.memory_space_id
+                    && manifest.owning_scope.mounted_subject_id() == mounted_subject_id
+                    && manifest.physical_key == key
+                    && manifest
+                        .validate_exact(manifest.bindings.clone(), manifest.bindings.len().max(1))
+                        .is_ok()
+            })
+        }
+        PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackJobV2>(&value)
+                .is_ok_and(|job| {
+                    job.work.subject_scope().memory_space_id == scope.memory_space_id
+                        && job.work.subject_scope().mounted_subject_id == mounted_subject_id
+                        && job.job_id == key
+                        && job.validate().is_ok()
                 })
-            }
-            super::super::schema::PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<
-                    bm_core::memory::ProceduralSubjectInitializationV1,
-                >(value.clone())
-                .is_ok_and(|material| {
-                    material.scope.memory_space_id == scope.memory_space_id
-                        && material.scope.mounted_subject_id == mounted_subject_id
-                        && material.physical_key == key
-                        && material.validate().is_ok()
-                })
-            }
-            PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<ProceduralFeedbackScopeIndexV2>(
-                    value.clone(),
-                )
+        }
+        super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                bm_core::memory::ProceduralProducerBindingV1,
+            >(&value)
+            .is_ok_and(|binding| {
+                binding.validate_contract()
+                    && binding.spec.scope.memory_space_id == scope.memory_space_id
+                    && binding.spec.scope.mounted_subject_id == mounted_subject_id
+                    && binding
+                        .revision_ref()
+                        .is_ok_and(|reference| reference.material_key() == key)
+            })
+        }
+        super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                bm_core::memory::ProceduralProducerHeadV1,
+            >(&value)
+            .is_ok_and(|head| {
+                head.validate_contract()
+                    && head.scope.memory_space_id == scope.memory_space_id
+                    && head.scope.mounted_subject_id == mounted_subject_id
+                    && head.binding_key == key
+            })
+        }
+        super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                bm_core::memory::ProceduralSubjectValidityRootV1,
+            >(&value)
+            .is_ok_and(|root| {
+                root.scope.memory_space_id == scope.memory_space_id
+                    && root.scope.mounted_subject_id == mounted_subject_id
+                    && root.physical_key == key
+                    && root
+                        .validate(bm_core::memory::MAX_PROCEDURAL_SUBJECT_SCOPES)
+                        .is_ok()
+            })
+        }
+        super::super::schema::PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<
+                bm_core::memory::ProceduralSubjectInitializationV1,
+            >(&value)
+            .is_ok_and(|material| {
+                material.scope.memory_space_id == scope.memory_space_id
+                    && material.scope.mounted_subject_id == mounted_subject_id
+                    && material.physical_key == key
+                    && material.validate().is_ok()
+            })
+        }
+        PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackScopeIndexV2>(&value)
                 .is_ok_and(|index| {
                     index.memory_space_id == scope.memory_space_id
                         && index.mounted_subject_id == mounted_subject_id
@@ -185,50 +179,50 @@ pub(super) fn thick_plane_json_belongs_to_scope(
                             .scope_index_key()
                             .is_ok_and(|scope_key| scope_key == key)
                 })
-            }
-            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<ProceduralFeedbackApplicationLedgerV3>(
-                    value.clone(),
+        }
+        PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackApplicationLedgerV3>(
+                &value,
+            )
+            .is_ok_and(|ledger| {
+                ledger.identity.memory_space_id == scope.memory_space_id
+                    && ledger.identity.mounted_subject_id == mounted_subject_id
+                    && ledger.job_id == key
+                    && ledger.validate().is_ok()
+            })
+        }
+        "memory_facet_indexes" => bm_core::compact_runtime::json::from_value_ref::<
+            MemoryFacetIndexDoc,
+        >(&value)
+        .is_ok_and(|facet| {
+            let owner_scope_id = match facet.owner_ref.owner_plane {
+                GovernedMemoryOwnerPlane::LongTerm => long_term_owner_id,
+                GovernedMemoryOwnerPlane::EvidenceDocument => mounted_subject_id,
+                _ => return false,
+            };
+            facet.memory_space_id == scope.memory_space_id
+                && facet
+                    .subject_ids
+                    .iter()
+                    .any(|subject| subject == owner_scope_id)
+                && scoped_memory_facet_owner_storage_key(
+                    &facet.memory_space_id,
+                    owner_scope_id,
+                    &facet.owner_ref,
                 )
-                .is_ok_and(|ledger| {
-                    ledger.identity.memory_space_id == scope.memory_space_id
-                        && ledger.identity.mounted_subject_id == mounted_subject_id
-                        && ledger.job_id == key
-                        && ledger.validate().is_ok()
-                })
-            }
-            "memory_facet_indexes" => {
-                bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(value.clone())
-                    .is_ok_and(|facet| {
-                        let owner_scope_id = match facet.owner_ref.owner_plane {
-                            GovernedMemoryOwnerPlane::LongTerm => long_term_owner_id,
-                            GovernedMemoryOwnerPlane::EvidenceDocument => mounted_subject_id,
-                            _ => return false,
-                        };
-                        facet.memory_space_id == scope.memory_space_id
-                            && facet
-                                .subject_ids
-                                .iter()
-                                .any(|subject| subject == owner_scope_id)
-                            && scoped_memory_facet_owner_storage_key(
-                                &facet.memory_space_id,
-                                owner_scope_id,
-                                &facet.owner_ref,
-                            )
-                            .is_ok_and(|expected| expected == key)
-                    })
-            }
-            MEMORY_FACET_POSTING_NAMESPACE => {
-                value.get("memory_space_id").and_then(Value::as_str)
-                    == Some(scope.memory_space_id.as_str())
-                    && matches!(
-                        value.get("subject_id").and_then(Value::as_str),
-                        Some(subject_id)
-                            if subject_id == mounted_subject_id || subject_id == long_term_owner_id
-                    )
-            }
-            _ => return None,
-        };
+                .is_ok_and(|expected| expected == key)
+        }),
+        MEMORY_FACET_POSTING_NAMESPACE => {
+            value.get("memory_space_id").and_then(Value::as_str)
+                == Some(scope.memory_space_id.as_str())
+                && matches!(
+                    value.get("subject_id").and_then(Value::as_str),
+                    Some(subject_id)
+                        if subject_id == mounted_subject_id || subject_id == long_term_owner_id
+                )
+        }
+        _ => return None,
+    };
     Some(matched)
 }
 
@@ -249,7 +243,7 @@ pub(crate) fn validate_visual_archive_import_against_live(
             continue;
         }
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(document.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&document.value)
                 .map_err(|error| Error::config("visual_archive_import", error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != document.key
@@ -275,7 +269,7 @@ pub(crate) fn validate_visual_archive_import_against_live(
                 )
             })?;
         let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(historical_doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&historical_doc.value)
                 .map_err(|error| Error::config("visual_archive_import", error.to_string()))?;
         historical.validate_episode(&episode)?;
         if read_json(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &document.key)?.is_some() {
@@ -385,8 +379,8 @@ pub fn read_governed_evidence_exact_in_session(
         .value
         .as_ref()
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<GovernedEvidenceSourceClaimManifest>(
-                value.clone(),
+            bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceClaimManifest>(
+                &value,
             )
             .map_err(|error| Error::config(stage, format!("manifest decode failed: {error}")))
         })
@@ -486,12 +480,12 @@ pub fn read_governed_evidence_exact_in_session(
             .get(&binding.claim_physical_key)
             .and_then(Option::as_ref)
             .ok_or_else(|| Error::config(stage, "manifested evidence claim is missing"))?;
-        let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
-            owner_value.clone(),
+        let owner = bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(
+            &owner_value,
         )
         .map_err(|error| Error::config(stage, format!("owner decode failed: {error}")))?;
-        let claim = bm_core::compact_runtime::json::from_value::<GovernedEvidenceSourceRef>(
-            claim_value.clone(),
+        let claim = bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceRef>(
+            &claim_value,
         )
         .map_err(|error| Error::config(stage, format!("claim decode failed: {error}")))?;
         validate_governed_evidence_document(&owner)
@@ -541,15 +535,14 @@ pub(super) fn append_thick_scoped_projection_addresses(
 ) -> Result<bool> {
     match namespace {
         MEMORY_FACET_POSTING_NAMESPACE if value.get("posting_revisions").is_some() => {
-            let manifest = bm_core::compact_runtime::json::from_value::<MemoryFacetIndexManifest>(
-                value.clone(),
-            )
-            .map_err(|error| {
-                Error::config(
-                    "store_scoped_projection",
-                    format!("facet manifest: {error}"),
-                )
-            })?;
+            let manifest =
+                bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexManifest>(&value)
+                    .map_err(|error| {
+                        Error::config(
+                            "store_scoped_projection",
+                            format!("facet manifest: {error}"),
+                        )
+                    })?;
             let mounted_subject_id = scope.mounted_subject_id().ok_or_else(|| {
                 Error::config(
                     "store_scoped_projection",
@@ -607,15 +600,14 @@ pub(super) fn append_thick_scoped_projection_addresses(
             Ok(true)
         }
         "memory_graph_manifests" => {
-            let manifest = bm_core::compact_runtime::json::from_value::<MemoryGraphScopeManifest>(
-                value.clone(),
-            )
-            .map_err(|error| {
-                Error::config(
-                    "store_scoped_projection",
-                    format!("graph manifest: {error}"),
-                )
-            })?;
+            let manifest =
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(&value)
+                    .map_err(|error| {
+                        Error::config(
+                            "store_scoped_projection",
+                            format!("graph manifest: {error}"),
+                        )
+                    })?;
             for (dependency_namespace, dependencies) in [
                 ("memory_graph_node_memberships", manifest.node_memberships),
                 ("memory_graph_edge_memberships", manifest.edge_memberships),
@@ -640,9 +632,9 @@ pub(super) fn append_thick_scoped_projection_addresses(
             Ok(true)
         }
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE => {
-            let manifest = bm_core::compact_runtime::json::from_value::<
+            let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 GovernedEvidenceSourceClaimManifest,
-            >(value.clone())
+            >(&value)
             .map_err(|error| {
                 Error::config(
                     "store_scoped_projection",
@@ -686,7 +678,7 @@ pub(crate) fn scoped_long_term_addresses_from_facet_docs(
         {
             continue;
         }
-        let facet: MemoryFacetIndexDoc = bm_core::compact_runtime::json::from_value(value.clone())
+        let facet: MemoryFacetIndexDoc = bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| {
                 Error::config(
                     "store_scoped_projection",

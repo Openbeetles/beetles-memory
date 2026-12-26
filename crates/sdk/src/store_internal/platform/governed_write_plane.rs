@@ -21,7 +21,7 @@ pub(super) fn validate_recall_index_mutation_closure(
         {
             if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
                 let header: bm_core::memory::TranscriptTurnHeader =
-                    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
                         Error::config("recall_index_mutation_closure", error.to_string())
                     })?;
                 if header.key.memory_space_id != batch.scope.memory_space_id
@@ -207,6 +207,24 @@ pub(super) fn validate_recall_index_mutation_closure(
         }
     }
 
+    let mut entries_by_index_owner: BTreeMap<
+        (&str, RecallIndexAddressKind, &str, &str),
+        Vec<(&str, &RecallIndexAddress)>,
+    > = BTreeMap::new();
+    for ((index_ns, root_key), entries) in &indexes {
+        for entry in entries {
+            entries_by_index_owner
+                .entry((
+                    index_ns.as_str(),
+                    entry.kind,
+                    entry.namespace.as_str(),
+                    entry.key.as_str(),
+                ))
+                .or_default()
+                .push((root_key.as_str(), entry));
+        }
+    }
+
     for mutation in &batch.mutations {
         let (
             owner_kind,
@@ -312,21 +330,20 @@ pub(super) fn validate_recall_index_mutation_closure(
             }
             StoreMutation::AppendEvent { .. } => continue,
         };
-        let entries = indexes
-            .get(&(expected_index.to_string(), expected_root.clone()))
-            .ok_or_else(|| {
-            Error::config(
+        if !indexes.contains_key(&(expected_index.to_string(), expected_root.clone())) {
+            return Err(Error::config(
                 "recall_index_mutation_closure",
                 format!("owner mutation {owner_namespace}/{owner_key} lacks exact root {expected_index}/{expected_root}"),
-            )
-        })?;
-        let matches = entries
+            ));
+        }
+        let owner_bindings = entries_by_index_owner
+            .get(&(expected_index, owner_kind, owner_namespace, owner_key))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let matches = owner_bindings
             .iter()
-            .filter(|entry| {
-                entry.kind == owner_kind
-                    && entry.namespace == owner_namespace
-                    && entry.key == owner_key
-            })
+            .filter(|(root_key, _)| *root_key == expected_root.as_str())
+            .map(|(_, entry)| *entry)
             .collect::<Vec<_>>();
         if must_exist {
             if matches.len() != 1
@@ -346,39 +363,30 @@ pub(super) fn validate_recall_index_mutation_closure(
             ));
         }
         if let Some(previous_root) = previous_root.filter(|root| root != &expected_root) {
-            let old_entries = indexes
-                .get(&(expected_index.to_string(), previous_root.clone()))
-                .ok_or_else(|| {
-                    Error::config(
-                        "recall_index_mutation_closure",
-                        format!("scope transfer for {owner_namespace}/{owner_key} omits old root {previous_root}"),
-                    )
-                })?;
-            if old_entries.iter().any(|entry| {
-                entry.kind == owner_kind
-                    && entry.namespace == owner_namespace
-                    && entry.key == owner_key
-            }) {
+            if !indexes.contains_key(&(expected_index.to_string(), previous_root.clone())) {
+                return Err(Error::config(
+                    "recall_index_mutation_closure",
+                    format!("scope transfer for {owner_namespace}/{owner_key} omits old root {previous_root}"),
+                ));
+            }
+            if owner_bindings
+                .iter()
+                .any(|(root_key, _)| *root_key == previous_root.as_str())
+            {
                 return Err(Error::config(
                     "recall_index_mutation_closure",
                     format!("scope transfer for {owner_namespace}/{owner_key} remains in old root"),
                 ));
             }
         }
-        let containing_roots = indexes
-            .iter()
-            .filter(|((namespace, _), entries)| {
-                namespace == expected_index
-                    && entries.iter().any(|entry| {
-                        entry.kind == owner_kind
-                            && entry.namespace == owner_namespace
-                            && entry.key == owner_key
-                    })
-            })
-            .map(|((_, root), _)| root)
-            .collect::<Vec<_>>();
+        let mut containing_roots = Vec::new();
+        for (root_key, _) in owner_bindings {
+            if containing_roots.last().copied() != Some(*root_key) {
+                containing_roots.push(*root_key);
+            }
+        }
         if must_exist {
-            if containing_roots != vec![&expected_root] {
+            if containing_roots != vec![expected_root.as_str()] {
                 return Err(Error::config(
                     "recall_index_mutation_closure",
                     format!("owner {owner_namespace}/{owner_key} is bound to a wrong or duplicate typed root"),
@@ -391,6 +399,37 @@ pub(super) fn validate_recall_index_mutation_closure(
                     "removed/inactive owner {owner_namespace}/{owner_key} remains in a typed root"
                 ),
             ));
+        }
+    }
+    let mut post_json_overrides: BTreeMap<(&str, &str), Option<&serde_json::Value>> =
+        BTreeMap::new();
+    let mut post_blob_overrides: BTreeMap<(&str, &str), Option<&[u8]>> = BTreeMap::new();
+    for mutation in &batch.mutations {
+        match mutation {
+            StoreMutation::PutJson {
+                namespace,
+                key,
+                value,
+                ..
+            } => {
+                post_json_overrides.insert((namespace.as_str(), key.as_str()), Some(value));
+            }
+            StoreMutation::DeleteJson { namespace, key, .. } => {
+                post_json_overrides.insert((namespace.as_str(), key.as_str()), None);
+            }
+            StoreMutation::PutBlob {
+                namespace,
+                key,
+                value,
+                ..
+            } => {
+                post_blob_overrides
+                    .insert((namespace.as_str(), key.as_str()), Some(value.as_slice()));
+            }
+            StoreMutation::DeleteBlob { namespace, key, .. } => {
+                post_blob_overrides.insert((namespace.as_str(), key.as_str()), None);
+            }
+            StoreMutation::AppendEvent { .. } => {}
         }
     }
     let scope =
@@ -413,69 +452,21 @@ pub(super) fn validate_recall_index_mutation_closure(
             key,
             value,
             &scope,
-            |owner_namespace, owner_key| {
-                transaction_post_json_value(batch, owner_namespace, owner_key, &read_before_json)
+            |owner_namespace, owner_key| match post_json_overrides
+                .get(&(owner_namespace, owner_key))
+            {
+                Some(override_val) => Ok(override_val.cloned()),
+                None => read_before_json(owner_namespace, owner_key),
             },
-            |owner_namespace, owner_key| {
-                transaction_post_blob_value(batch, owner_namespace, owner_key, &read_before_blob)
+            |owner_namespace, owner_key| match post_blob_overrides
+                .get(&(owner_namespace, owner_key))
+            {
+                Some(override_val) => Ok(override_val.map(|bytes| bytes.to_vec())),
+                None => read_before_blob(owner_namespace, owner_key),
             },
         )?;
     }
     Ok(())
-}
-
-pub(super) fn transaction_post_json_value(
-    batch: &StoreMutationBatch,
-    namespace: &str,
-    key: &str,
-    read_before: &impl Fn(&str, &str) -> Result<Option<serde_json::Value>>,
-) -> Result<Option<serde_json::Value>> {
-    for mutation in batch.mutations.iter().rev() {
-        match mutation {
-            StoreMutation::PutJson {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                value,
-                ..
-            } if candidate_namespace == namespace && candidate_key == key => {
-                return Ok(Some(value.clone()));
-            }
-            StoreMutation::DeleteJson {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                ..
-            } if candidate_namespace == namespace && candidate_key == key => return Ok(None),
-            _ => {}
-        }
-    }
-    read_before(namespace, key)
-}
-
-pub(super) fn transaction_post_blob_value(
-    batch: &StoreMutationBatch,
-    namespace: &str,
-    key: &str,
-    read_before: &impl Fn(&str, &str) -> Result<Option<Vec<u8>>>,
-) -> Result<Option<Vec<u8>>> {
-    for mutation in batch.mutations.iter().rev() {
-        match mutation {
-            StoreMutation::PutBlob {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                value,
-                ..
-            } if candidate_namespace == namespace && candidate_key == key => {
-                return Ok(Some(value.clone()));
-            }
-            StoreMutation::DeleteBlob {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                ..
-            } if candidate_namespace == namespace && candidate_key == key => return Ok(None),
-            _ => {}
-        }
-    }
-    read_before(namespace, key)
 }
 
 pub(super) fn expected_json_owner_recall_roots(
@@ -488,9 +479,9 @@ pub(super) fn expected_json_owner_recall_roots(
     let root_for = |value: &serde_json::Value| -> Result<Option<(String, bool)>> {
         match namespace {
             CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
-                let header = bm_core::compact_runtime::json::from_value::<
+                let header = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::TranscriptTurnHeader,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config("recall_index_mutation_closure", error.to_string())
                 })?;
@@ -514,12 +505,13 @@ pub(super) fn expected_json_owner_recall_roots(
                 )))
             }
             "conversation_transcript_attr" => {
-                let attr = bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("recall_index_mutation_closure", error.to_string())
-                })?;
+                let attr =
+                    bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(
+                        &value,
+                    )
+                    .map_err(|error| {
+                        Error::config("recall_index_mutation_closure", error.to_string())
+                    })?;
                 Ok(Some((
                     ConversationTranscriptAuxManifest::build(
                         1,
@@ -536,10 +528,10 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "conversation_transcript_derived_ref" => {
                 let derived =
-                    bm_core::compact_runtime::json::from_value::<DerivedMemoryRef>(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
                         .map_err(|error| {
-                        Error::config("recall_index_mutation_closure", error.to_string())
-                    })?;
+                            Error::config("recall_index_mutation_closure", error.to_string())
+                        })?;
                 let subject_id = exact_derived_owner_subject(&derived)?;
                 Ok(Some((
                     ConversationTranscriptAuxManifest::build(
@@ -569,7 +561,7 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "task_run" => {
                 let record =
-                    bm_core::compact_runtime::json::from_value::<TaskRunRecord>(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref::<TaskRunRecord>(&value)
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
@@ -587,7 +579,7 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "task_learning" => {
                 let record =
-                    bm_core::compact_runtime::json::from_value::<TaskLearningRecord>(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref::<TaskLearningRecord>(&value)
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
@@ -838,13 +830,13 @@ pub(super) fn evidence_owner_before_document_for_scope(
             continue;
         }
         let document =
-            bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(&value)
                 .map_err(|error| {
-                Error::config(
-                    "memory_write_transaction_evidence_source_ref_closure_invalid",
-                    format!("invalid evidence owner precondition: {error}"),
-                )
-            })?;
+                    Error::config(
+                        "memory_write_transaction_evidence_source_ref_closure_invalid",
+                        format!("invalid evidence owner precondition: {error}"),
+                    )
+                })?;
         validate_governed_evidence_document(&document).map_err(|error| {
             Error::config(
                 "memory_write_transaction_evidence_source_ref_closure_invalid",
@@ -899,7 +891,7 @@ pub(super) fn evidence_owner_document_for_mutation(
             ));
         }
     };
-    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
         Error::config(
             "memory_write_transaction_evidence_source_ref_closure_invalid",
             format!("invalid evidence owner document: {error}"),
@@ -1074,41 +1066,56 @@ pub(super) fn validate_confirmation_evidence_post_image(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut revisions_by_successor: BTreeMap<
+        &GovernedOwnerRevisionRef,
+        Vec<&LongTermMemoryControlRevision>,
+    > = BTreeMap::new();
+    for revision in revisions.iter().filter_map(|image| image.after.as_ref()) {
+        if let Some(successor) = revision.transition.successor.as_ref() {
+            revisions_by_successor
+                .entry(successor)
+                .or_default()
+                .push(revision);
+        }
+    }
     for material in materials.iter().filter_map(|image| image.after.as_ref()) {
         let Some(evidence) = material.governed_content.confirmation_evidence.as_ref() else {
             continue;
         };
-        let exact_correction = revisions
-            .iter()
-            .filter_map(|image| image.after.as_ref())
-            .filter(|revision| {
-                let correction = &evidence.correction;
-                revision.operation == bm_core::memory::LongTermControlOperation::Correct
-                    && revision.memory_space_id == correction.memory_space_id
-                    && revision.actor_subject_id.as_deref()
-                        == Some(correction.actor_subject_id.as_str())
-                    && revision.transition.predecessor == correction.predecessor
-                    && revision.transition.successor.as_ref() == Some(&correction.successor)
-                    && revision.created_at == evidence.confirmed_at
-                    && revision.revision_id == correction.control_revision_id
-                    && revision.successor_material_digest.as_deref()
-                        == Some(material.content_digest.as_str())
+        let exact_correction = revisions_by_successor
+            .get(&evidence.correction.successor)
+            .map(|list| {
+                list.iter()
+                    .filter(|revision| {
+                        let correction = &evidence.correction;
+                        revision.operation == bm_core::memory::LongTermControlOperation::Correct
+                            && revision.memory_space_id == correction.memory_space_id
+                            && revision.actor_subject_id.as_deref()
+                                == Some(correction.actor_subject_id.as_str())
+                            && revision.transition.predecessor == correction.predecessor
+                            && revision.created_at == evidence.confirmed_at
+                            && revision.revision_id == correction.control_revision_id
+                            && revision.successor_material_digest.as_deref()
+                                == Some(material.content_digest.as_str())
+                    })
+                    .count()
+                    == 1
             })
-            .count()
-            == 1;
-        let carried_by_non_correction_control = revisions
-            .iter()
-            .filter_map(|image| image.after.as_ref())
-            .any(|revision| {
-                let correction = &evidence.correction;
-                revision.operation != bm_core::memory::LongTermControlOperation::Correct
-                    && revision.transition.successor.as_ref()
-                        == Some(&material.owner_revision_ref())
-                    && revision.successor_material_digest.as_deref()
-                        == Some(material.content_digest.as_str())
-                    && correction.successor.owner_ref == revision.transition.predecessor.owner_ref
-                    && correction.successor.owner_revision
-                        <= revision.transition.predecessor.owner_revision
+            .unwrap_or(false);
+        let material_ref = material.owner_revision_ref();
+        let carried_by_non_correction_control = revisions_by_successor
+            .get(&material_ref)
+            .is_some_and(|list| {
+                list.iter().any(|revision| {
+                    let correction = &evidence.correction;
+                    revision.operation != bm_core::memory::LongTermControlOperation::Correct
+                        && revision.successor_material_digest.as_deref()
+                            == Some(material.content_digest.as_str())
+                        && correction.successor.owner_ref
+                            == revision.transition.predecessor.owner_ref
+                        && correction.successor.owner_revision
+                            <= revision.transition.predecessor.owner_revision
+                })
             });
         if !exact_correction && !carried_by_non_correction_control {
             return Err(Error::config(
@@ -1133,7 +1140,22 @@ pub(crate) fn long_term_source_dependency_addresses(
     value: &serde_json::Value,
     withdrawal: &mut withdrawal::Withdrawal<'_>,
 ) -> Result<Vec<(String, String)>> {
+    Ok(long_term_source_dependency_addresses_with_decoded(namespace, value, withdrawal)?.0)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn long_term_source_dependency_addresses_with_decoded(
+    namespace: &str,
+    value: &serde_json::Value,
+    withdrawal: &mut withdrawal::Withdrawal<'_>,
+) -> Result<(
+    Vec<(String, String)>,
+    Option<LongTermMemoryHeadManifest>,
+    Option<LongTermMemoryVersionScopeManifest>,
+)> {
     let mut reads = Vec::new();
+    let mut decoded_head = None;
+    let mut decoded_scope = None;
     match namespace {
         CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
             let header: bm_core::memory::TranscriptTurnHeader =
@@ -1216,7 +1238,7 @@ pub(crate) fn long_term_source_dependency_addresses(
             ));
             // A pure withdrawal validates current facets and graph consumers.
             // A combined factual write still requires the complete version chain.
-            for retained in head.retained_revision_digests {
+            for retained in &head.retained_revision_digests {
                 if withdrawal.current_only()
                     && (head.terminal_transition_ref.is_some()
                         || retained.owner_revision != head.current_revision)
@@ -1233,6 +1255,7 @@ pub(crate) fn long_term_source_dependency_addresses(
                     )?,
                 ));
             }
+            decoded_head = Some(head);
         }
         crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => {
             let root: LongTermMemoryVersionScopeManifest =
@@ -1244,21 +1267,22 @@ pub(crate) fn long_term_source_dependency_addresses(
                 )?,
             ));
             if withdrawal.is_transcript_withdrawal() {
-                reads.extend(root.head_bindings.into_iter().map(|binding| {
+                reads.extend(root.head_bindings.iter().map(|binding| {
                     (
                         crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-                        binding.head_physical_key,
+                        binding.head_physical_key.clone(),
                     )
                 }));
                 if !withdrawal.current_only() {
-                    reads.extend(root.transition_bindings.into_iter().map(|binding| {
+                    reads.extend(root.transition_bindings.iter().map(|binding| {
                         (
                             LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
-                            binding.control_revision_physical_key,
+                            binding.control_revision_physical_key.clone(),
                         )
                     }));
                 }
             }
+            decoded_scope = Some(root);
         }
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
             let revision: LongTermMemoryControlRevision =
@@ -1329,7 +1353,7 @@ pub(crate) fn long_term_source_dependency_addresses(
         }
         _ => {}
     }
-    Ok(reads)
+    Ok((reads, decoded_head, decoded_scope))
 }
 
 pub(super) fn factual_source_from_image(
@@ -1428,6 +1452,29 @@ pub(super) fn validate_long_term_factual_clock_post_image(
 ) -> Result<()> {
     let stage = "long_term_factual_clock";
     let root_ns = crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    let mut control_by_successor: BTreeMap<
+        GovernedOwnerRevisionRef,
+        LongTermMemoryControlRevision,
+    > = BTreeMap::new();
+    for mutation in &batch.mutations {
+        if let StoreMutation::PutJson {
+            namespace, value, ..
+        } = mutation
+        {
+            if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE {
+                if let Ok(revision) = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryControlRevision,
+                >(value)
+                {
+                    if let Some(successor) = revision.transition.successor.clone() {
+                        control_by_successor.entry(successor).or_insert(revision);
+                    }
+                }
+            }
+        }
+    }
+    let mut after_roots_by_key: BTreeMap<String, LongTermMemoryVersionScopeManifest> =
+        BTreeMap::new();
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
             namespace,
@@ -1611,31 +1658,18 @@ pub(super) fn validate_long_term_factual_clock_post_image(
                 &next.memory_space_id,
                 &next.factual_owner_id,
             )?;
-            let root: LongTermMemoryVersionScopeManifest = after
-                .json
-                .get(&(root_ns.to_string(), root_key))
-                .ok_or_else(|| Error::config(stage, "material has no factual root"))
-                .and_then(|value| decode_transaction_dependency(value, "factual root"))?;
-            let control = batch
-                .mutations
-                .iter()
-                .filter_map(|mutation| match mutation {
-                    StoreMutation::PutJson {
-                        namespace, value, ..
-                    } if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE => {
-                        bm_core::compact_runtime::json::from_value::<LongTermMemoryControlRevision>(
-                            value.clone(),
-                        )
-                        .ok()
-                    }
-                    _ => None,
-                })
-                .find(|revision| {
-                    revision.transition.successor.as_ref() == Some(&next.owner_revision_ref())
-                });
-            let predecessor = control
-                .as_ref()
-                .map(|revision| &revision.transition.predecessor);
+            let root = if let Some(cached) = after_roots_by_key.get(&root_key) {
+                cached
+            } else {
+                let decoded: LongTermMemoryVersionScopeManifest = after
+                    .json
+                    .get(&(root_ns.to_string(), root_key.clone()))
+                    .ok_or_else(|| Error::config(stage, "material has no factual root"))
+                    .and_then(|value| decode_transaction_dependency(value, "factual root"))?;
+                after_roots_by_key.entry(root_key).or_insert(decoded)
+            };
+            let control = control_by_successor.get(&next.owner_revision_ref());
+            let predecessor = control.map(|revision| &revision.transition.predecessor);
             let previous_material = if let Some(reference) = predecessor {
                 let key = long_term_version_material_key(
                     &next.memory_space_id,
@@ -1749,15 +1783,16 @@ pub(super) fn validate_long_term_version_scope_image(
                 "typed long-term owners require their exact scope root",
             )
         })?;
-    let root = bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
-        root_value.clone(),
-    )
-    .map_err(|error| {
-        Error::config(
-            stage,
-            format!("long-term scope root decode failed: {error}"),
+    let root =
+        bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionScopeManifest>(
+            &root_value,
         )
-    })?;
+        .map_err(|error| {
+            Error::config(
+                stage,
+                format!("long-term scope root decode failed: {error}"),
+            )
+        })?;
     if root.physical_key != root_key
         || root.memory_space_id != memory_space_id
         || root.factual_owner_id != factual_owner_id
@@ -1772,7 +1807,7 @@ pub(super) fn validate_long_term_version_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == head_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&value)
                 .map_err(|error| {
                     Error::config(stage, format!("long-term head decode failed: {error}"))
                 })
@@ -1788,12 +1823,10 @@ pub(super) fn validate_long_term_version_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == material_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionMaterial>(
-                value.clone(),
-            )
-            .map_err(|error| {
-                Error::config(stage, format!("long-term material decode failed: {error}"))
-            })
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(&value)
+                .map_err(|error| {
+                    Error::config(stage, format!("long-term material decode failed: {error}"))
+                })
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
@@ -1818,9 +1851,9 @@ pub(super) fn validate_long_term_version_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .map(|((_, physical_key), value)| {
-            let revision = bm_core::compact_runtime::json::from_value::<
+            let revision = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryControlRevision,
-            >(value.clone())
+            >(&value)
             .map_err(|error| {
                 Error::config(
                     stage,
@@ -1878,15 +1911,14 @@ pub(super) fn validate_long_term_version_scope_image(
                     "long-term transition binding is missing its control revision",
                 )
             })?;
-        let revision = bm_core::compact_runtime::json::from_value::<LongTermMemoryControlRevision>(
-            value.clone(),
-        )
-        .map_err(|error| {
-            Error::config(
-                stage,
-                format!("long-term control revision decode failed: {error}"),
-            )
-        })?;
+        let revision =
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryControlRevision>(&value)
+                .map_err(|error| {
+                    Error::config(
+                        stage,
+                        format!("long-term control revision decode failed: {error}"),
+                    )
+                })?;
         if revision.validate_contract().is_err()
             || revision.transition.predecessor != binding.predecessor
             || revision.content_digest != binding.control_revision_content_digest
@@ -1956,31 +1988,30 @@ pub(super) fn validate_long_term_version_store_image(
     for ((namespace, _), value) in &state.json {
         match namespace.as_str() {
             namespace if namespace == material_namespace => {
-                let material = bm_core::compact_runtime::json::from_value::<
+                let material = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionMaterial,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((material.memory_space_id, material.factual_owner_id));
             }
             namespace if namespace == head_namespace => {
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
-                    )
-                    .map_err(|error| Error::config(stage, error.to_string()))?;
+                let head = bm_core::compact_runtime::json::from_value_ref::<
+                    LongTermMemoryHeadManifest,
+                >(&value)
+                .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((head.memory_space_id, head.factual_owner_id));
             }
             namespace if namespace == root_namespace => {
-                let root = bm_core::compact_runtime::json::from_value::<
+                let root = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionScopeManifest,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((root.memory_space_id, root.factual_owner_id));
             }
             namespace if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE => {
-                let revision = bm_core::compact_runtime::json::from_value::<
+                let revision = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryControlRevision,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 if !matches!(
                     revision.transition.termination,
@@ -2017,7 +2048,7 @@ pub(crate) fn validate_runtime_skill_owner_transitions(
                 continue;
             }
             let decode = |value: &serde_json::Value| {
-                bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(value.clone())
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
                     .map_err(|_| {
                         Error::config(
                             "memory_write_transaction_runtime_skill_post_image_invalid",

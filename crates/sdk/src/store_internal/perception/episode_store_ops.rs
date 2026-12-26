@@ -88,8 +88,8 @@ fn collect_perception_episode_deltas(
             StoreMutation::PutJson {
                 namespace, value, ..
             } if namespace == PERCEPTION_EPISODE_NAMESPACE => (
-                bm_core::compact_runtime::json::from_value::<PerceptionEpisodeEvidenceV1>(
-                    value.clone(),
+                bm_core::compact_runtime::json::from_value_ref::<PerceptionEpisodeEvidenceV1>(
+                    &value,
                 )
                 .map_err(|error| invalid(error.to_string()))?,
                 1_i128,
@@ -102,8 +102,8 @@ fn collect_perception_episode_deltas(
                     .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.clone()))
                     .ok_or_else(|| invalid("episode count delete lacks before-image"))?;
                 (
-                    bm_core::compact_runtime::json::from_value::<PerceptionEpisodeEvidenceV1>(
-                        value.clone(),
+                    bm_core::compact_runtime::json::from_value_ref::<PerceptionEpisodeEvidenceV1>(
+                        &value,
                     )
                     .map_err(|error| invalid(error.to_string()))?,
                     -1_i128,
@@ -275,16 +275,14 @@ fn validate_source_episode_count_put(
         .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
         .ok_or_else(|| invalid("episode count post-image is absent"))?;
     let count: PerceptionSourceEpisodeCountV1 =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     count.validate_contract()?;
     let old = before
         .json
         .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<PerceptionSourceEpisodeCountV1>(
-                value.clone(),
-            )
+            bm_core::compact_runtime::json::from_value_ref::<PerceptionSourceEpisodeCountV1>(&value)
         })
         .transpose()
         .map_err(|error| invalid(error.to_string()))?;
@@ -311,16 +309,14 @@ fn validate_source_retention_ban_put(
         .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
         .ok_or_else(|| invalid("source ban post-image is absent"))?;
     let ban: PerceptionSourceRetentionBanV1 =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     ban.validate_contract()?;
     let old = before
         .json
         .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<PerceptionSourceRetentionBanV1>(
-                value.clone(),
-            )
+            bm_core::compact_runtime::json::from_value_ref::<PerceptionSourceRetentionBanV1>(&value)
         })
         .transpose()
         .map_err(|error| invalid(error.to_string()))?;
@@ -328,9 +324,7 @@ fn validate_source_retention_ban_put(
         .json
         .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<PerceptionSourceEpisodeCountV1>(
-                value.clone(),
-            )
+            bm_core::compact_runtime::json::from_value_ref::<PerceptionSourceEpisodeCountV1>(&value)
         })
         .transpose()
         .map_err(|error| invalid(error.to_string()))?;
@@ -362,15 +356,15 @@ fn validate_source_authorization_put(
         .get(&(PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(), key.into()))
         .ok_or_else(|| invalid("source authorization post-image is absent"))?;
     let authorization: PerceptionSourceAuthorizationV1 =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     authorization.validate_contract()?;
     let old_authorization = before
         .json
         .get(&(PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(), key.into()))
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<PerceptionSourceAuthorizationV1>(
-                value.clone(),
+            bm_core::compact_runtime::json::from_value_ref::<PerceptionSourceAuthorizationV1>(
+                &value,
             )
         })
         .transpose()
@@ -413,7 +407,7 @@ fn validate_source_authorization_put(
         .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
     {
         let ban: PerceptionSourceRetentionBanV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         ban.validate_contract()?;
         if ban.key()? != key || authorization.retention_ceiling > ban.retention_ceiling {
@@ -434,7 +428,7 @@ fn validate_source_authorization_put(
         .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
     {
         let fence: PerceptionSourceFenceV1 =
-            bm_core::compact_runtime::json::from_value(fence_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&fence_value)
                 .map_err(|error| invalid(error.to_string()))?;
         fence.validate_contract()?;
         if fence.key()? != key
@@ -457,7 +451,7 @@ fn validate_source_fence_put(
         .json
         .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
         .ok_or_else(|| invalid("source fence post-image is absent"))?;
-    let fence: PerceptionSourceFenceV1 = bm_core::compact_runtime::json::from_value(value.clone())
+    let fence: PerceptionSourceFenceV1 = bm_core::compact_runtime::json::from_value_ref(&value)
         .map_err(|error| invalid(error.to_string()))?;
     fence.validate_contract()?;
     if fence.key()? != key
@@ -471,7 +465,7 @@ fn validate_source_fence_put(
         .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
     {
         let old: PerceptionSourceFenceV1 =
-            bm_core::compact_runtime::json::from_value(old_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&old_value)
                 .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.key()? != key
@@ -497,7 +491,7 @@ fn validate_turn_taint_put(
         .json
         .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.into()))
         .ok_or_else(|| invalid("perception turn taint post-image is absent"))?;
-    let taint: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value(value.clone())
+    let taint: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(&value)
         .map_err(|error| invalid(error.to_string()))?;
     taint.validate_contract()?;
     if taint.key()? != key
@@ -510,9 +504,8 @@ fn validate_turn_taint_put(
         .json
         .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.into()))
     {
-        let old: PerceptionTurnTaintV1 =
-            bm_core::compact_runtime::json::from_value(old_value.clone())
-                .map_err(|error| invalid(error.to_string()))?;
+        let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(&old_value)
+            .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.first_seen_at_unix_secs != taint.first_seen_at_unix_secs
             || old.updated_at_unix_secs > taint.updated_at_unix_secs
@@ -547,9 +540,9 @@ fn validate_visual_lineage_mutations(
                 .json
                 .get(&(namespace.clone(), key.clone()))
                 .map(|value| {
-                    bm_core::compact_runtime::json::from_value::<
+                    bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::LongTermMemoryVersionMaterial,
-                    >(value.clone())
+                    >(&value)
                 })
                 .transpose()
                 .map_err(|error| invalid(error.to_string()))?;
@@ -557,9 +550,9 @@ fn validate_visual_lineage_mutations(
                 .json
                 .get(&(namespace.clone(), key.clone()))
                 .map(|value| {
-                    bm_core::compact_runtime::json::from_value::<
+                    bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::LongTermMemoryVersionMaterial,
-                    >(value.clone())
+                    >(&value)
                 })
                 .transpose()
                 .map_err(|error| invalid(error.to_string()))?;
@@ -599,9 +592,9 @@ fn validate_visual_lineage_mutations(
             .json
             .get(&(namespace.clone(), key.clone()))
             .map(|value| {
-                bm_core::compact_runtime::json::from_value::<bm_core::memory::TranscriptTurnHeader>(
-                    value.clone(),
-                )
+                bm_core::compact_runtime::json::from_value_ref::<
+                    bm_core::memory::TranscriptTurnHeader,
+                >(&value)
             })
             .transpose()
             .map_err(|error| invalid(error.to_string()))?
@@ -610,9 +603,9 @@ fn validate_visual_lineage_mutations(
             .json
             .get(&(namespace.clone(), key.clone()))
             .map(|value| {
-                bm_core::compact_runtime::json::from_value::<bm_core::memory::TranscriptTurnHeader>(
-                    value.clone(),
-                )
+                bm_core::compact_runtime::json::from_value_ref::<
+                    bm_core::memory::TranscriptTurnHeader,
+                >(&value)
             })
             .transpose()
             .map_err(|error| invalid(error.to_string()))?
@@ -714,7 +707,7 @@ fn build_expected_perception_dependents_edges(
             continue;
         }
         let header: bm_core::memory::TranscriptTurnHeader =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         if header.turn_phase.is_open()
             || !header
@@ -781,7 +774,7 @@ fn validate_episode_puts(
             .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("episode post-image is absent"))?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != key
@@ -801,7 +794,7 @@ fn validate_episode_puts(
             .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), fence_key.clone()))
         {
             let fence: PerceptionSourceFenceV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             fence.validate_contract()?;
             if fence.key()? != fence_key
@@ -818,7 +811,7 @@ fn validate_episode_puts(
             ))
             .ok_or_else(|| invalid("episode source lacks durable authorization"))?;
         let authorization: PerceptionSourceAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(authorization_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&authorization_value)
                 .map_err(|error| invalid(error.to_string()))?;
         authorization.validate_contract()?;
         if authorization.key()? != fence_key
@@ -849,7 +842,7 @@ fn validate_episode_puts(
             ))
             .ok_or_else(|| invalid("new episode lacks historical authorization"))?;
         let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(historical_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&historical_value)
                 .map_err(|error| invalid(error.to_string()))?;
         if before.json.contains_key(&(
             PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE.into(),
@@ -866,7 +859,7 @@ fn validate_episode_puts(
             fence_key.clone(),
         )) {
             let ban: PerceptionSourceRetentionBanV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             ban.validate_contract()?;
             if ban.key()? != fence_key || episode.retention_ceiling > ban.retention_ceiling {
@@ -895,7 +888,7 @@ fn validate_episode_puts(
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("dependents root post-image is absent"))?;
         let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&root_value)
                 .map_err(|error| invalid(error.to_string()))?;
         root.validate_contract()?;
         let source_ref = episode.source_ref()?;
@@ -928,7 +921,7 @@ fn validate_dependents_root_updates(
             return Err(invalid("dependents update cannot change episode owner"));
         }
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(before_episode.clone())
+            bm_core::compact_runtime::json::from_value_ref(&before_episode)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != key {
@@ -939,7 +932,7 @@ fn validate_dependents_root_updates(
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("dependents update lacks an existing root"))?;
         let old: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(before_root.clone())
+            bm_core::compact_runtime::json::from_value_ref(&before_root)
                 .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.source != episode.source_ref()? {
@@ -950,7 +943,7 @@ fn validate_dependents_root_updates(
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("dependents update post-image is absent"))?;
         let new: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(after_root.clone())
+            bm_core::compact_runtime::json::from_value_ref(&after_root)
                 .map_err(|error| invalid(error.to_string()))?;
         new.validate_contract()?;
         let source_ref = episode.source_ref()?;
@@ -976,7 +969,7 @@ fn validate_episode_deletes(
             .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("episode delete lacks a typed before-image"))?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != key
@@ -996,7 +989,7 @@ fn validate_episode_deletes(
             .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), fence_key.clone()))
             .ok_or_else(|| invalid("episode delete lacks durable source fence"))?;
         let fence: PerceptionSourceFenceV1 =
-            bm_core::compact_runtime::json::from_value(fence_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&fence_value)
                 .map_err(|error| invalid(error.to_string()))?;
         fence.validate_contract()?;
         if fence.key()? != fence_key
@@ -1018,7 +1011,7 @@ fn validate_episode_deletes(
             ))
             .ok_or_else(|| invalid("episode delete lacks historical authorization"))?;
         let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(historical_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&historical_value)
                 .map_err(|error| invalid(error.to_string()))?;
         if historical.key()? != key
             || after.json.contains_key(&(
@@ -1034,7 +1027,7 @@ fn validate_episode_deletes(
             .get(&(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("episode tombstone post-image is absent"))?;
         let tombstone: PerceptionEpisodeTombstoneV1 =
-            bm_core::compact_runtime::json::from_value(tombstone_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&tombstone_value)
                 .map_err(|error| invalid(error.to_string()))?;
         if tombstone.key()? != key
             || tombstone.withdrawn_content_digest != episode.content_digest()?
@@ -1047,7 +1040,7 @@ fn validate_episode_deletes(
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.into()))
             .ok_or_else(|| invalid("episode delete lacks dependents before-image"))?;
         let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&root_value)
                 .map_err(|error| invalid(error.to_string()))?;
         root.validate_contract()?;
         let source_ref = episode.source_ref()?;
@@ -1077,7 +1070,7 @@ fn validate_episode_deletes(
                 continue;
             }
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if header.turn_phase.is_settled()
                 && header
@@ -1181,7 +1174,7 @@ pub(crate) fn validate_perception_graph_at(
         match namespace.as_str() {
             PERCEPTION_EPISODE_NAMESPACE => {
                 let episode: PerceptionEpisodeEvidenceV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 episode.validate_contract()?;
                 if episode.key()? != *key {
@@ -1198,7 +1191,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE => {
                 let root: PerceptionSourceDependentsRootV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 root.validate_contract()?;
                 if perception_episode_storage_key(
@@ -1214,7 +1207,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE => {
                 let tombstone: PerceptionEpisodeTombstoneV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 tombstone.validate_contract()?;
                 if tombstone.key()? != *key {
@@ -1223,7 +1216,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_SOURCE_FENCE_NAMESPACE => {
                 let fence: PerceptionSourceFenceV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 fence.validate_contract()?;
                 if fence.key()? != *key {
@@ -1232,7 +1225,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE => {
                 let authorization: PerceptionSourceAuthorizationV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 authorization.validate_contract()?;
                 if authorization.key()? != *key {
@@ -1243,7 +1236,7 @@ pub(crate) fn validate_perception_graph_at(
                     key.clone(),
                 )) {
                     let ban: PerceptionSourceRetentionBanV1 =
-                        bm_core::compact_runtime::json::from_value(ban_value.clone())
+                        bm_core::compact_runtime::json::from_value_ref(&ban_value)
                             .map_err(|error| invalid(error.to_string()))?;
                     ban.validate_contract()?;
                     if ban.key()? != *key || authorization.retention_ceiling > ban.retention_ceiling
@@ -1254,7 +1247,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE => {
                 let historical: PerceptionHistoricalAuthorizationV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 historical.validate_contract()?;
                 if historical.key()? != *key {
@@ -1264,7 +1257,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE => {
                 let ban: PerceptionSourceRetentionBanV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 ban.validate_contract()?;
                 if ban.key()? != *key {
@@ -1273,7 +1266,7 @@ pub(crate) fn validate_perception_graph_at(
             }
             PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE => {
                 let count: PerceptionSourceEpisodeCountV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 count.validate_contract()?;
                 if count.key()? != *key {
@@ -1315,7 +1308,7 @@ pub(crate) fn validate_perception_graph_at(
             .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), identity))
             .ok_or_else(|| invalid("snapshot episode lacks source count"))?;
         let count: PerceptionSourceEpisodeCountV1 =
-            bm_core::compact_runtime::json::from_value(count_value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&count_value)
                 .map_err(|error| invalid(error.to_string()))?;
         let count_identity = count.key()?;
         if count.active_count
@@ -1356,7 +1349,7 @@ pub(crate) fn validate_perception_graph_at(
             == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         {
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if header.turn_phase.is_open() {
                 continue;
@@ -1380,7 +1373,7 @@ pub(crate) fn validate_perception_graph_at(
         }
         if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
             let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             for source in &material.governed_content.perception_sources {
                 let episode_key = perception_episode_storage_key(
@@ -1401,7 +1394,7 @@ pub(crate) fn validate_perception_graph_at(
         }
         if namespace == PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE {
             let count: PerceptionSourceEpisodeCountV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             if count.active_count != exact_count(key, active_counts.get(key).copied().unwrap_or(0))?
             {

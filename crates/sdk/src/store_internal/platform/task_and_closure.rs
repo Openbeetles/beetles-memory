@@ -719,10 +719,13 @@ impl ConversationTranscriptStore for StorePlatform {
                             "indexed transcript attr owner is missing",
                         )
                     })?;
-                let attr = bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(
-                    value.clone(),
-                )
-                .map_err(|error| Error::config("conversation_transcript_aux", error.to_string()))?;
+                let attr =
+                    bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(
+                        &value,
+                    )
+                    .map_err(|error| {
+                        Error::config("conversation_transcript_aux", error.to_string())
+                    })?;
                 let expected_address = RecallIndexAddress::json(
                     "conversation_transcript_attr",
                     &entry.key,
@@ -813,8 +816,8 @@ impl ConversationTranscriptStore for StorePlatform {
                 match entry.namespace.as_str() {
                     "conversation_transcript_attr" => {
                         inspection.checked_attrs = inspection.checked_attrs.saturating_add(1);
-                        match bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(
-                            value.clone(),
+                        match bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(
+                            &value,
                         ) {
                             Ok(attr)
                                 if attr.target.key == *key
@@ -988,10 +991,10 @@ impl ConversationTranscriptStore for StorePlatform {
                         )
                     })?;
                 let derived =
-                    bm_core::compact_runtime::json::from_value::<DerivedMemoryRef>(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
                         .map_err(|error| {
-                        Error::config("conversation_transcript_aux", error.to_string())
-                    })?;
+                            Error::config("conversation_transcript_aux", error.to_string())
+                        })?;
                 let expected_address = RecallIndexAddress::json(
                     "conversation_transcript_derived_ref",
                     &entry.key,

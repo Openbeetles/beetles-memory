@@ -42,17 +42,18 @@ impl StorePlatform {
             crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
             &factual_root_key,
         )?;
-        let factual_revision = factual_root_before
-            .as_ref()
-            .map(|value| {
-                bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
-                    value.clone(),
-                )
-            })
-            .transpose()
-            .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?
-            .map(|root| root.manifest_revision)
-            .unwrap_or(0);
+        let factual_revision =
+            factual_root_before
+                .as_ref()
+                .map(|value| {
+                    bm_core::compact_runtime::json::from_value_ref::<
+                        LongTermMemoryVersionScopeManifest,
+                    >(&value)
+                })
+                .transpose()
+                .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?
+                .map(|root| root.manifest_revision)
+                .unwrap_or(0);
 
         let precondition = match factual_root_before {
             Some(value) => StoreJsonPrecondition::Exact {

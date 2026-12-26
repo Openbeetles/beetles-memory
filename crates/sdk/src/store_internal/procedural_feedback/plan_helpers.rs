@@ -28,7 +28,7 @@ pub(crate) fn validate_subject_learning_graph(
     let mut experience_materials =
         BTreeMap::<String, Box<AgentToolExperienceRevisionMaterialV4>>::new();
     let mut runtime_owners = Vec::new();
-    let mut mutation_receipts = Vec::new();
+    let mut mutation_receipts = BTreeMap::<String, Box<MemoryMutationReceipt>>::new();
     let mut mutation_audits = BTreeMap::<String, Box<MemoryMutationAuditRecord>>::new();
     for ((namespace, key), value) in &state.json {
         match namespace.as_str() {
@@ -117,7 +117,7 @@ pub(crate) fn validate_subject_learning_graph(
             bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE => {
                 let receipt: MemoryMutationReceipt = decode(value.clone(), stage)?;
                 receipt.validate_contract()?;
-                mutation_receipts.push((key.clone(), receipt));
+                mutation_receipts.insert(key.clone(), Box::new(receipt));
             }
             bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE => {
                 let audit: MemoryMutationAuditRecord = decode(value.clone(), stage)?;
@@ -130,9 +130,8 @@ pub(crate) fn validate_subject_learning_graph(
     for binding in producer_materials.values() {
         let receipt_key = binding.operation_identity.storage_key();
         let receipt = mutation_receipts
-            .iter()
-            .find(|(key, _)| key == &receipt_key)
-            .map(|(_, receipt)| receipt)
+            .get(&receipt_key)
+            .map(Box::as_ref)
             .ok_or_else(|| Error::config(stage, "producer operation receipt is missing"))?;
         let audit = mutation_audits
             .get(&receipt_key)
@@ -358,13 +357,9 @@ pub(crate) fn validate_subject_learning_graph(
                     .as_ref()
                     .ok_or_else(|| Error::config(stage, "completion receipt is missing"))?
                     .mutation_receipt_key();
-                let receipt = mutation_receipts
-                    .iter()
-                    .find(|(candidate, _)| candidate == key)
-                    .map(|(_, value)| value)
-                    .ok_or_else(|| {
-                        Error::config(stage, "reconciliation mutation receipt is missing")
-                    })?;
+                let receipt = mutation_receipts.get(key).map(Box::as_ref).ok_or_else(|| {
+                    Error::config(stage, "reconciliation mutation receipt is missing")
+                })?;
                 let audit = mutation_audits.get(key).ok_or_else(|| {
                     Error::config(stage, "reconciliation authoritative audit is missing")
                 })?;
@@ -433,17 +428,15 @@ pub(crate) fn validate_subject_learning_graph(
                 "procedural changed owner count differs from exact application ledger",
             ));
         }
-        let matching_receipts = mutation_receipts
-            .iter()
-            .filter(|(key, _)| key == &procedural_receipt.mutation_receipt_key)
-            .collect::<Vec<_>>();
-        if matching_receipts.len() != 1 {
-            return Err(Error::config(
-                stage,
-                "procedural feedback completion lacks one exact mutation receipt",
-            ));
-        }
-        let mutation_receipt = &matching_receipts[0].1;
+        let mutation_receipt = mutation_receipts
+            .get(&procedural_receipt.mutation_receipt_key)
+            .map(Box::as_ref)
+            .ok_or_else(|| {
+                Error::config(
+                    stage,
+                    "procedural feedback completion lacks one exact mutation receipt",
+                )
+            })?;
         let mutation_audit = mutation_audits
             .get(&procedural_receipt.mutation_receipt_key)
             .ok_or_else(|| {

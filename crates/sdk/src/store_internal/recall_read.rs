@@ -1159,7 +1159,7 @@ impl<'a> RecallImmutableReadContext<'a> {
             )?
             .ok_or_else(|| Error::config("recall_source_closure", "bound source is missing"))?;
         let header: bm_core::memory::TranscriptTurnHeader =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| Error::config("recall_source_closure", error.to_string()))?;
         if !header.turn_phase.is_settled()
             || header.key != key

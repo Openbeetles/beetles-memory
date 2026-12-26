@@ -59,7 +59,7 @@ impl TranscriptTurnCasFence {
             .next()
             .ok_or_else(|| Error::conflict(stage, "source transcript turn is missing"))?
             .value;
-        let header: TranscriptTurnHeader = bm_core::compact_runtime::json::from_value(raw.clone())
+        let header: TranscriptTurnHeader = bm_core::compact_runtime::json::from_value_ref(&raw)
             .map_err(|error| Error::config(stage, error.to_string()))?;
         header.validate_header()?;
         if header.turn_phase.is_open()

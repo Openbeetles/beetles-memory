@@ -299,20 +299,17 @@ pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -
         StoreArchiveDocumentPolicy::ByMutationOperationKind => {
             let operation_kind = match namespace {
                 MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-                    let receipt =
-                        bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(
-                            value.clone(),
-                        )
-                        .map_err(|error| {
-                            Error::config("store_scoped_projection", error.to_string())
-                        })?;
+                    let receipt = bm_core::compact_runtime::json::from_value_ref::<
+                        MemoryMutationReceipt,
+                    >(&value)
+                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
                     receipt.validate_contract()?;
                     receipt.identity.operation_kind()
                 }
                 MEMORY_MUTATION_AUDIT_NAMESPACE => {
-                    let audit = bm_core::compact_runtime::json::from_value::<
+                    let audit = bm_core::compact_runtime::json::from_value_ref::<
                         MemoryMutationAuditRecord,
-                    >(value.clone())
+                    >(&value)
                     .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
                     audit.validate_contract()?;
                     audit.identity.operation_kind()

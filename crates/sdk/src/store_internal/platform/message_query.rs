@@ -31,7 +31,10 @@ impl StorePlatform {
             }
             let actual_before = if let Some(expected_old) = old.as_ref() {
                 match self.engine.get_json_value(NAMESPACE, &key)? {
-                    Some(raw) => match serde_json::from_value::<MessageIndexRow>(raw.clone()) {
+                    Some(raw) => match bm_core::compact_runtime::json::from_value_ref::<
+                        MessageIndexRow,
+                    >(&raw)
+                    {
                         Ok(actual_row)
                             if actual_row.validate(&key).is_ok()
                                 && actual_row.locator == row.locator

@@ -895,10 +895,6 @@ use self::governed_write_plane::recall_index_namespace_for_blob_owner;
 #[allow(unused_imports)]
 use self::governed_write_plane::recall_index_namespace_for_json_owner;
 #[allow(unused_imports)]
-use self::governed_write_plane::transaction_post_blob_value;
-#[allow(unused_imports)]
-use self::governed_write_plane::transaction_post_json_value;
-#[allow(unused_imports)]
 use self::governed_write_plane::validate_confirmation_evidence_post_image;
 #[allow(unused_imports)]
 use self::governed_write_plane::validate_evidence_effect_address_closure;
@@ -923,6 +919,7 @@ pub(crate) use self::governed_write_plane::GovernedTransactionPostImageLimits;
 #[allow(unused_imports)]
 pub(crate) use self::governed_write_plane::{
     long_term_head_transition_predecessors, long_term_source_dependency_addresses,
+    long_term_source_dependency_addresses_with_decoded,
 };
 mod soul_keyed_stores;
 #[allow(unused_imports)]

@@ -681,34 +681,36 @@ impl ProceduralProducerControlAuthorization {
             MATERIAL => {
                 key == &reference.material_key()
                     && !current.contains_key(&(namespace.clone(), key.clone()))
-                    && bm_core::compact_runtime::json::from_value::<
+                    && bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::ProceduralProducerBindingV1,
-                    >(value.clone())
+                    >(&value)
                     .is_ok_and(|binding| binding == self.binding)
             }
             HEAD => {
                 key == &reference.binding_key
-                    && bm_core::compact_runtime::json::from_value::<
+                    && bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::ProceduralProducerHeadV1,
-                    >(value.clone())
+                    >(&value)
                     .is_ok_and(|head| {
                         head.validate_contract()
                             && head.current == reference
                             && head.scope == self.binding.spec.scope
                     })
             }
-            PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => key == &self.subject_root.physical_key
-                && bm_core::compact_runtime::json::from_value::<ProceduralSubjectValidityRootV1>(
-                    value.clone(),
-                )
-                .is_ok_and(|root| root == self.subject_root),
+            PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
+                key == &self.subject_root.physical_key
+                    && bm_core::compact_runtime::json::from_value_ref::<
+                        ProceduralSubjectValidityRootV1,
+                    >(&value)
+                    .is_ok_and(|root| root == self.subject_root)
+            }
             PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
                 !current.contains_key(&(namespace.clone(), key.clone()))
                     && self.initialization.as_ref().is_some_and(|material| {
                         key == &material.physical_key
-                            && bm_core::compact_runtime::json::from_value::<
+                            && bm_core::compact_runtime::json::from_value_ref::<
                                 ProceduralSubjectInitializationV1,
-                            >(value.clone())
+                            >(&value)
                             .is_ok_and(|value| value == *material)
                     })
             }

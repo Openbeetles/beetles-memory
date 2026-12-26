@@ -983,18 +983,31 @@ fn validate_relationship_projection_refresh_closure(
             .collect::<Vec<_>>();
 
         if source.state == bm_core::memory::RelationshipSourceStateV1::Active {
+            let mut projection_counts: BTreeMap<(&str, &str, u64, u64), usize> = BTreeMap::new();
+            for (_, projection) in &projections {
+                if projection.relationship_source_revision == source.revision
+                    && projection.relationship_source_digest == source.content_digest
+                {
+                    *projection_counts
+                        .entry((
+                            projection.subject_id.as_str(),
+                            projection.soul_id.as_str(),
+                            projection.generation,
+                            projection.soul_revision,
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
             for head in active_heads {
-                let matches = projections
-                    .iter()
-                    .filter(|(_, projection)| {
-                        projection.subject_id == head.subject_id
-                            && projection.soul_id == head.soul_id
-                            && projection.generation == head.generation
-                            && projection.soul_revision == head.current_revision.unwrap_or_default()
-                            && projection.relationship_source_revision == source.revision
-                            && projection.relationship_source_digest == source.content_digest
-                    })
-                    .count();
+                let matches = projection_counts
+                    .get(&(
+                        head.subject_id.as_str(),
+                        head.soul_id.as_str(),
+                        head.generation,
+                        head.current_revision.unwrap_or_default(),
+                    ))
+                    .copied()
+                    .unwrap_or(0);
                 if matches != 1 {
                     return Err(closure_error(
                         "active Soul and changed relationship source require one exact refreshed projection",
@@ -1166,16 +1179,18 @@ fn validate_destructive_raw_purge(
                 ))
                 .ok_or_else(|| closure_error("destructive purge is missing post Soul manifest"))?,
         )?;
+        let post_manifest_entries: BTreeSet<(&str, &str)> = post_manifest
+            .entries
+            .iter()
+            .map(|entry| (entry.namespace.as_str(), entry.physical_key.as_str()))
+            .collect();
         let complete_purge = required_deleted.iter().all(|address| {
             if deleted.contains(address) {
                 return !after.json.contains_key(address);
             }
             replaced.contains(address)
                 && after.json.contains_key(address)
-                && post_manifest
-                    .entries
-                    .iter()
-                    .any(|entry| entry.namespace == address.0 && entry.physical_key == address.1)
+                && post_manifest_entries.contains(&(address.0.as_str(), address.1.as_str()))
         });
         if !complete_purge {
             return Err(closure_error(
@@ -1659,7 +1674,7 @@ fn closure_error(detail: impl Into<String>) -> Error {
 }
 
 fn decode_value<T: DeserializeOwned>(value: &Value) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(value.clone())
+    bm_core::compact_runtime::json::from_value_ref(&value)
         .map_err(|error| closure_error(format!("typed protected document is invalid: {error}")))
 }
 
@@ -1677,7 +1692,7 @@ fn relationship_roots_from_closure(
             continue;
         }
         let manifest: RelationshipSourceScopeManifestV1 =
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
                 SubjectSoulStoreFailure::repair(format!(
                     "invalid relationship manifest in verified Soul closure: {error}"
                 ))
@@ -1714,7 +1729,7 @@ fn relationship_roots_from_closure(
                 )
             })?;
         let source: RelationshipSourceConstitutionV1 =
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
                 SubjectSoulStoreFailure::repair(format!(
                     "invalid current relationship source in verified Soul closure: {error}"
                 ))

@@ -58,7 +58,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             )
         })
         .and_then(|value| {
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|e| {
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
                 Error::config(stage, format!("long-term scope root decode failed: {e}"))
             })
         })?;
@@ -83,7 +83,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         .json
         .get(&(root_ns.to_string(), root_key))
         .map(|value| {
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|e| {
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
                 Error::config(
                     stage,
                     format!("before long-term scope root decode failed: {e}"),
@@ -141,7 +141,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         for state in [before, after] {
             if let Some(val) = state.json.get(&(head_ns.to_string(), key.clone())) {
                 let h: LongTermMemoryHeadManifest =
-                    bm_core::compact_runtime::json::from_value(val.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if h.memory_space_id == memory_space_id && h.factual_owner_id == factual_owner_id {
                     changed_owners.insert(h.owner_ref);
@@ -153,7 +153,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         for state in [before, after] {
             if let Some(val) = state.json.get(&(material_ns.to_string(), key.clone())) {
                 let m: LongTermMemoryVersionMaterial =
-                    bm_core::compact_runtime::json::from_value(val.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if m.memory_space_id == memory_space_id && m.factual_owner_id == factual_owner_id {
                     changed_owners.insert(m.owner_ref);
@@ -169,7 +169,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             key.clone(),
         )) {
             let rev: LongTermMemoryControlRevision =
-                bm_core::compact_runtime::json::from_value(val.clone())
+                bm_core::compact_runtime::json::from_value_ref(&val)
                     .map_err(|e| Error::config(stage, e.to_string()))?;
             if rev.memory_space_id == memory_space_id && rev.factual_owner_id == factual_owner_id {
                 changed_owners.insert(rev.transition.predecessor.owner_ref.clone());
@@ -221,18 +221,32 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         ));
     }
 
-    // Expand changed_owners to a fixed point across any surviving cross-owner
-    // transition bindings so connected Supersede components validate together.
+    // Expand changed_owners across any surviving cross-owner transition
+    // bindings so connected Supersede components validate together.
+    let mut bindings_by_owner: BTreeMap<
+        &bm_core::memory::GovernedMemoryOwnerRef,
+        Vec<&bm_core::memory::LongTermMemoryVersionTransitionBinding>,
+    > = BTreeMap::new();
+    for binding in &after_root.transition_bindings {
+        bindings_by_owner
+            .entry(&binding.predecessor.owner_ref)
+            .or_default()
+            .push(binding);
+    }
     let mut changed_tbindings = Vec::new();
     let mut changed_transitions = Vec::new();
     let mut visited_tbindings = BTreeSet::new();
-    loop {
-        let mut expanded = false;
-        for binding in &after_root.transition_bindings {
-            if !changed_owners.contains(&binding.predecessor.owner_ref)
-                || !after_heads.contains_key(&binding.predecessor.owner_ref)
-                || !visited_tbindings.insert(binding.predecessor.clone())
-            {
+    let mut worklist: std::collections::VecDeque<bm_core::memory::GovernedMemoryOwnerRef> =
+        changed_owners.iter().cloned().collect();
+    while let Some(owner_ref) = worklist.pop_front() {
+        if !after_heads.contains_key(&owner_ref) {
+            continue;
+        }
+        let Some(owner_bindings) = bindings_by_owner.get(&owner_ref) else {
+            continue;
+        };
+        for &binding in owner_bindings {
+            if !visited_tbindings.insert(binding.predecessor.clone()) {
                 continue;
             }
             let rev_val = after
@@ -248,7 +262,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                     )
                 })?;
             let rev: LongTermMemoryControlRevision =
-                bm_core::compact_runtime::json::from_value(rev_val.clone())
+                bm_core::compact_runtime::json::from_value_ref(rev_val)
                     .map_err(|e| Error::config(stage, e.to_string()))?;
             if rev.validate_contract().is_err()
                 || rev.memory_space_id != memory_space_id
@@ -268,14 +282,11 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             }
             if let Some(succ) = rev.transition.successor.as_ref() {
                 if changed_owners.insert(succ.owner_ref.clone()) {
-                    expanded = true;
+                    worklist.push_back(succ.owner_ref.clone());
                 }
             }
             changed_tbindings.push(binding.clone());
             changed_transitions.push(rev.transition);
-        }
-        if !expanded {
-            break;
         }
     }
 
@@ -289,7 +300,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             .json
             .get(&(head_ns.to_string(), head_key.clone()))
             .map(|v| {
-                bm_core::compact_runtime::json::from_value(v.clone())
+                bm_core::compact_runtime::json::from_value_ref(&v)
                     .map_err(|e| Error::config(stage, e.to_string()))
             })
             .transpose()?;
@@ -303,7 +314,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                 )?;
                 if let Some(mv) = before.json.get(&(material_ns.to_string(), mkey)) {
                     let mat: LongTermMemoryVersionMaterial =
-                        bm_core::compact_runtime::json::from_value(mv.clone())
+                        bm_core::compact_runtime::json::from_value_ref(&mv)
                             .map_err(|e| Error::config(stage, e.to_string()))?;
                     before_materials_by_ref.insert(mat.owner_revision_ref(), mat);
                 }
@@ -316,7 +327,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                     .get(&(head_ns.to_string(), head_key))
                     .ok_or_else(|| Error::config(stage, "changed long-term owner head missing"))?;
                 let head: LongTermMemoryHeadManifest =
-                    bm_core::compact_runtime::json::from_value(head_val.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&head_val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if head.retained_revision_digests.len() > max_retained
                     || bm_core::memory::LongTermMemoryVersionHeadBinding::from_head(&head)?
@@ -368,7 +379,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                             Error::config(stage, "retained long-term material missing in after")
                         })?;
                     let mat: LongTermMemoryVersionMaterial =
-                        bm_core::compact_runtime::json::from_value(mv.clone())
+                        bm_core::compact_runtime::json::from_value_ref(&mv)
                             .map_err(|e| Error::config(stage, e.to_string()))?;
                     if !mat.validate_contract().accepted
                         || mat.content_digest != retained.content_digest

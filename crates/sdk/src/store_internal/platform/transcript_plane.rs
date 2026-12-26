@@ -57,8 +57,8 @@ impl StorePlatform {
         let ts = now_secs.max(1);
         let next = match raw_before.as_ref() {
             Some(existing_val) => {
-                let mut meta: ConversationMeta = bm_core::compact_runtime::json::from_value(
-                    existing_val.clone(),
+                let mut meta: ConversationMeta = bm_core::compact_runtime::json::from_value_ref(
+                    &existing_val,
                 )
                 .map_err(|error| Error::config(CONVERSATION_META_NAMESPACE, error.to_string()))?;
                 if meta.external_thread_id.as_deref() == Some(external_thread_id) {
@@ -371,10 +371,8 @@ impl StorePlatform {
             .filter(|alias| alias.chat_id != alias.conversation_id)
             .map(|alias| alias.chat_id.as_str());
         let mut meta = match &raw_meta {
-            Some(raw) => {
-                bm_core::compact_runtime::json::from_value::<ConversationMeta>(raw.clone())
-                    .map_err(|error| Error::config("conversation_meta", error.to_string()))?
-            }
+            Some(raw) => bm_core::compact_runtime::json::from_value_ref::<ConversationMeta>(&raw)
+                .map_err(|error| Error::config("conversation_meta", error.to_string()))?,
             None => ConversationMeta {
                 source_scope: record.source_scope.clone(),
                 key: record.key.clone(),

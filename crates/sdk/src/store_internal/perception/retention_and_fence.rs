@@ -15,7 +15,7 @@ impl StorePlatform {
                     namespace, value, ..
                 } if namespace == PERCEPTION_EPISODE_NAMESPACE => {
                     let episode: PerceptionEpisodeEvidenceV1 =
-                        bm_core::compact_runtime::json::from_value(value.clone())
+                        bm_core::compact_runtime::json::from_value_ref(&value)
                             .map_err(|error| invalid(error.to_string()))?;
                     episode.validate_contract()?;
                     (episode, 1_i128)
@@ -68,7 +68,7 @@ impl StorePlatform {
             let (old_revision, old_count) = match &old_value {
                 Some(value) => {
                     let old: PerceptionSourceEpisodeCountV1 =
-                        bm_core::compact_runtime::json::from_value(value.clone())
+                        bm_core::compact_runtime::json::from_value_ref(&value)
                             .map_err(|error| invalid(error.to_string()))?;
                     old.validate_contract()?;
                     if old.key()? != key {
@@ -226,15 +226,16 @@ impl StorePlatform {
                 .into_iter()
                 .next()
                 .map(|document| document.value);
-            let old = old_value
-                .as_ref()
-                .map(|value| {
-                    bm_core::compact_runtime::json::from_value::<PerceptionSourceRetentionBanV1>(
-                        value.clone(),
-                    )
-                })
-                .transpose()
-                .map_err(|error| invalid(error.to_string()))?;
+            let old =
+                old_value
+                    .as_ref()
+                    .map(|value| {
+                        bm_core::compact_runtime::json::from_value_ref::<
+                            PerceptionSourceRetentionBanV1,
+                        >(&value)
+                    })
+                    .transpose()
+                    .map_err(|error| invalid(error.to_string()))?;
             if let Some(old) = &old {
                 old.validate_contract()?;
                 if old.key()? != key || retention_ceiling > old.retention_ceiling {
@@ -305,7 +306,7 @@ impl StorePlatform {
             .ok_or_else(|| invalid("source authorization downgrade lacks prior owner"))?
             .value;
         let old: PerceptionSourceAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.key()? != key || retention_ceiling > old.retention_ceiling {
@@ -442,7 +443,7 @@ impl StorePlatform {
             .map(|document| document.value);
         if let Some(value) = &old_value {
             let old: PerceptionSourceAuthorizationV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             old.validate_contract()?;
             if old.key()? != key {
@@ -613,7 +614,7 @@ impl StorePlatform {
                 .map(|document| document.value);
             if let Some(value) = &prior_value {
                 let prior: PerceptionSourceFenceV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
+                    bm_core::compact_runtime::json::from_value_ref(&value)
                         .map_err(|error| invalid(error.to_string()))?;
                 prior.validate_contract()?;
                 if prior.key()? != key {
@@ -746,7 +747,7 @@ impl StorePlatform {
                 .next()
                 .ok_or_else(|| invalid("visual source dependents root is missing"))?;
             let root: PerceptionSourceDependentsRootV1 =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&doc.value)
                     .map_err(|error| invalid(error.to_string()))?;
             root.validate_contract()?;
             if root.source != *source {
@@ -809,9 +810,9 @@ impl StorePlatform {
                 } if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => (
                     namespace,
                     key,
-                    bm_core::compact_runtime::json::from_value::<
+                    bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::LongTermMemoryVersionMaterial,
-                    >(value.clone())
+                    >(&value)
                     .map_err(|error| invalid(error.to_string()))?,
                     true,
                 ),
@@ -1010,9 +1011,8 @@ impl StorePlatform {
             .next()
             .map(|doc| doc.value);
         let mut taint = if let Some(value) = &before {
-            let old: PerceptionTurnTaintV1 =
-                bm_core::compact_runtime::json::from_value(value.clone())
-                    .map_err(|error| invalid(error.to_string()))?;
+            let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(&value)
+                .map_err(|error| invalid(error.to_string()))?;
             old.validate_contract()?;
             if old.memory_space_id != scope.memory_space_id
                 || old.subject_id != scope.subject_id
@@ -1129,7 +1129,7 @@ impl StorePlatform {
         else {
             return Ok(false);
         };
-        let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value(before.clone())
+        let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(&before)
             .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
         if old.memory_space_id != scope.memory_space_id
@@ -1336,7 +1336,7 @@ impl StorePlatform {
             ));
         };
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(document.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&document.value)
                 .map_err(|error| invalid(error.to_string()))?;
         if episode.source_ref()? != *source_ref {
             return Err(invalid("episode source differs from requested withdrawal"));
@@ -1350,7 +1350,7 @@ impl StorePlatform {
             .next()
             .ok_or_else(|| invalid("episode dependents root is missing"))?;
         let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&root_doc.value)
                 .map_err(|error| invalid(error.to_string()))?;
         root.validate_contract()?;
         if root.source != *source_ref {
@@ -1367,7 +1367,7 @@ impl StorePlatform {
             .next()
             .ok_or_else(|| invalid("episode historical authorization is missing"))?;
         let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(historical_doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&historical_doc.value)
                 .map_err(|error| invalid(error.to_string()))?;
         historical.validate_episode(&episode)?;
         let tombstone = PerceptionEpisodeTombstoneV1 {
@@ -1464,7 +1464,7 @@ pub(crate) fn broad_visual_retention_blocked_with_reader(
         return Ok(false);
     };
     let manifest: ControlPlaneScopeManifest =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     manifest.validate(max_entries)?;
     if manifest.physical_key != key {
@@ -1501,7 +1501,7 @@ pub(crate) fn perception_policy_manifest_precondition_with_reader(
     match read_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? {
         Some(value) => {
             let manifest: ControlPlaneScopeManifest =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             manifest.validate(max_entries)?;
             if manifest.physical_key != key

@@ -20,7 +20,7 @@ fn io(e: rusqlite::Error) -> Error {
     Error::storage(STAGE, e)
 }
 fn typed<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(v.clone())
+    bm_core::compact_runtime::json::from_value_ref(&v)
         .map_err(|e| Error::config(STAGE, e.to_string()))
 }
 fn episode_key(source: &PerceptionEpisodeSourceRef) -> Result<String> {

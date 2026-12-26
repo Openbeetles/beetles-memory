@@ -267,7 +267,7 @@ pub(crate) fn validate_unified_transcript_json(
 ) -> Result<()> {
     match decoder {
         StoreJsonDecoderKind::ConversationMeta => {
-            let meta: ConversationMeta = bm_core::compact_runtime::json::from_value(value.clone())
+            let meta: ConversationMeta = bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
             meta.validate()
                 .map_err(|error| invalid(error.to_string()))?;
@@ -280,7 +280,7 @@ pub(crate) fn validate_unified_transcript_json(
         }
         StoreJsonDecoderKind::ConversationTranscriptTurnHeader => {
             let header: TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             header
                 .validate_header()
@@ -293,9 +293,8 @@ pub(crate) fn validate_unified_transcript_json(
             Ok(())
         }
         StoreJsonDecoderKind::ConversationTranscriptItem => {
-            let item: TranscriptItemRecord =
-                bm_core::compact_runtime::json::from_value(value.clone())
-                    .map_err(|error| invalid(error.to_string()))?;
+            let item: TranscriptItemRecord = bm_core::compact_runtime::json::from_value_ref(&value)
+                .map_err(|error| invalid(error.to_string()))?;
             item.validate_item()
                 .map_err(|error| invalid(error.to_string()))?;
             if item.storage_key() != key {
@@ -307,7 +306,7 @@ pub(crate) fn validate_unified_transcript_json(
         }
         StoreJsonDecoderKind::GatewayResponseTurnMap => {
             let record: GatewayResponseTurnMapRecord =
-                bm_core::compact_runtime::json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
             record
                 .validate()
@@ -340,7 +339,7 @@ pub(crate) fn plan_scoped_transcript_blob_replace(
     for doc in before_docs {
         if doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
             let item: TranscriptItemRecord =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&doc.value)
                     .map_err(|e| Error::config(STAGE, e.to_string()))?;
             for blob_key in item.owned_blob_keys() {
                 deleted_keys.insert(blob_key);
@@ -394,9 +393,8 @@ pub(crate) fn scoped_transcript_blob_owners(
         if doc.namespace != CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
             continue;
         }
-        let item: TranscriptItemRecord =
-            bm_core::compact_runtime::json::from_value(doc.value.clone())
-                .map_err(|e| Error::config(STAGE, e.to_string()))?;
+        let item: TranscriptItemRecord = bm_core::compact_runtime::json::from_value_ref(&doc.value)
+            .map_err(|e| Error::config(STAGE, e.to_string()))?;
         if item.lifecycle_state == TranscriptLifecycleState::RawDeleted {
             continue;
         }
@@ -479,8 +477,7 @@ pub(crate) fn collect_settled_v32_transcript_blobs_under_fence(
         .iter()
         .filter(|doc| doc.namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
         .filter_map(|doc| {
-            bm_core::compact_runtime::json::from_value::<TranscriptTurnHeader>(doc.value.clone())
-                .ok()
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptTurnHeader>(&doc.value).ok()
         })
         .filter(|header| !header.turn_phase.is_open())
         .map(|h| {
@@ -497,7 +494,7 @@ pub(crate) fn collect_settled_v32_transcript_blobs_under_fence(
         .iter()
         .filter(|doc| doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
         .filter(|doc| {
-            bm_core::compact_runtime::json::from_value::<TranscriptItemRecord>(doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptItemRecord>(&doc.value)
                 .ok()
                 .is_some_and(|item| {
                     settled_turns.contains(&(
@@ -555,7 +552,7 @@ pub(crate) fn scrub_open_v32_turns_from_snapshot(
     for doc in std::mem::take(&mut snapshot.json_docs) {
         if doc.namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
             let header: TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&doc.value)
                     .map_err(|e| Error::config(STAGE, e.to_string()))?;
             if header.turn_phase.is_open() {
                 continue;
@@ -576,7 +573,7 @@ pub(crate) fn scrub_open_v32_turns_from_snapshot(
     for mut doc in retained_docs {
         if doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
             let item: TranscriptItemRecord =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&doc.value)
                     .map_err(|e| Error::config(STAGE, e.to_string()))?;
             let id = (
                 item.key.memory_space_id,
@@ -590,7 +587,7 @@ pub(crate) fn scrub_open_v32_turns_from_snapshot(
             }
         } else if doc.namespace == CONVERSATION_META_NAMESPACE {
             let mut meta: ConversationMeta =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&doc.value)
                     .map_err(|e| Error::config(STAGE, e.to_string()))?;
             if meta.active_turn_id.is_some() || meta.last_turn_seq > meta.last_settled_turn_seq {
                 let conv = (

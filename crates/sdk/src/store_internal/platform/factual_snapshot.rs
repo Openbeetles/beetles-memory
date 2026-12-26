@@ -136,30 +136,26 @@ pub(crate) fn validate_snapshot_topology(
             .iter()
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphNodeMembership>(
-                    value.clone(),
-                )
-                .map(|membership| membership.document_key)
-                .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphNodeMembership>(&value)
+                    .map(|membership| membership.document_key)
+                    .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
             })
             .try_collect_btree_set()?;
         let expected_edges = snapshot_json
             .iter()
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphEdgeMembership>(
-                    value.clone(),
-                )
-                .map(|membership| membership.document_key)
-                .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphEdgeMembership>(&value)
+                    .map(|membership| membership.document_key)
+                    .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
             })
             .try_collect_btree_set()?;
         let expected_backlinks = snapshot_json
             .iter()
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphBacklinkMembership>(
-                    value.clone(),
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphBacklinkMembership>(
+                    &value,
                 )
                 .map(|membership| membership.document_key)
                 .map_err(|error| Error::config("store_snapshot_import", error.to_string()))

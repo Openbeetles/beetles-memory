@@ -5,7 +5,7 @@ pub(crate) fn decode_episode_source_identity(
     value: &serde_json::Value,
 ) -> Result<(PerceptionEpisodeSourceRef, String, String)> {
     let episode: PerceptionEpisodeEvidenceV1 =
-        bm_core::compact_runtime::json::from_value(value.clone())
+        bm_core::compact_runtime::json::from_value_ref(&value)
             .map_err(|error| invalid(error.to_string()))?;
     Ok((
         episode.source_ref()?,
@@ -59,7 +59,7 @@ impl StorePlatform {
                 )
             })?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| Error::config("long_term_perception_source", error.to_string()))?;
         if episode.source_ref()? != *source
             || episode.retention_ceiling < PerceptionRetentionCeiling::DurableSemantic
@@ -133,7 +133,7 @@ pub(crate) fn scoped_visual_media_owners(
         .filter(|doc| doc.namespace == PERCEPTION_EPISODE_NAMESPACE)
     {
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(doc.value.clone())
+            bm_core::compact_runtime::json::from_value_ref(&doc.value)
                 .map_err(|error| Error::config("store_scoped_visual_media", error.to_string()))?;
         episode.validate_contract()?;
         if episode.key()? != doc.key
@@ -158,7 +158,7 @@ pub(crate) fn scoped_visual_media_owners(
             )
         })?;
         let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value((**root_value).clone())
+            bm_core::compact_runtime::json::from_value_ref(&(**root_value))
                 .map_err(|error| Error::config("store_scoped_visual_media", error.to_string()))?;
         root.validate_contract()?;
         let media_edges = root

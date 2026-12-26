@@ -40,9 +40,9 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
 ) -> Result<()> {
     let valid = match namespace {
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
-            let header = bm_core::compact_runtime::json::from_value::<
+            let header = bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::TranscriptTurnHeader,
-            >(value.clone())
+            >(&value)
             .map_err(|error| {
                 Error::config(
                     "typed_recall_manifest_closure",
@@ -55,7 +55,7 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
         }
         "conversation_transcript_attr" => {
             let attr =
-                bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(value.clone())
+                bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(&value)
                     .map_err(|error| {
                         Error::config(
                             "typed_recall_manifest_closure",
@@ -69,7 +69,7 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
         }
         "conversation_transcript_derived_ref" => {
             let derived =
-                bm_core::compact_runtime::json::from_value::<DerivedMemoryRef>(value.clone())
+                bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
                     .map_err(|error| {
                         Error::config(
                             "typed_recall_manifest_closure",

@@ -131,7 +131,7 @@ fn check_row(
     )?;
     if governance_snapshot::owns(ns) {
         if ns == bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE {
-            let job = serde_json::from_value(value.clone()).map_err(|_| {
+            let job = bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| {
                 Error::config_code(governance_snapshot::STAGE, "invalid_governance_job")
             })?;
             crate::store_internal::agent_tool_experience::verify_stored_governance_method(
@@ -159,7 +159,7 @@ fn check_row(
     match ns {
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
             let header: bm_core::memory::TranscriptTurnHeader =
-                serde_json::from_value(value.clone())
+                bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|_| Error::config_code(STAGE, "invalid_transcript"))?;
             header.validate_header()?;
             if bm_core::memory::TranscriptTurnHeader::storage_key_for(
@@ -218,7 +218,7 @@ fn check_row(
                 )
             };
             let attr: TranscriptAttrEnvelope =
-                serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             attr.validate()?;
             let id = schema::recall_owner_scope_binding_key("json", ns, key)?;
             let binding: schema::RecallOwnerScopeBinding = serde_json::from_value(

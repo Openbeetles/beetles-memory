@@ -1,6 +1,61 @@
 #![allow(unused_imports)]
 use super::*;
 
+pub(crate) struct PreconditionIndex<'a> {
+    first_any: BTreeMap<(&'a str, &'a str), &'a StoreJsonPrecondition>,
+    first_exact: BTreeMap<(&'a str, &'a str), &'a Value>,
+    has_absent: BTreeSet<(&'a str, &'a str)>,
+}
+
+impl<'a> PreconditionIndex<'a> {
+    pub(crate) fn new(preconditions: &'a [StoreJsonPrecondition]) -> Self {
+        let mut first_any = BTreeMap::new();
+        let mut first_exact = BTreeMap::new();
+        let mut has_absent = BTreeSet::new();
+        for precondition in preconditions {
+            if let Some(addr) = precondition.exact_address() {
+                first_any.entry(addr).or_insert(precondition);
+            }
+            match precondition {
+                StoreJsonPrecondition::Exact {
+                    namespace,
+                    key,
+                    value,
+                } => {
+                    first_exact
+                        .entry((namespace.as_str(), key.as_str()))
+                        .or_insert(value);
+                }
+                StoreJsonPrecondition::Absent { namespace, key } => {
+                    has_absent.insert((namespace.as_str(), key.as_str()));
+                }
+                StoreJsonPrecondition::PrefixCount { .. } => {}
+            }
+        }
+        Self {
+            first_any,
+            first_exact,
+            has_absent,
+        }
+    }
+
+    pub(crate) fn get_any(&self, namespace: &str, key: &str) -> Option<&'a StoreJsonPrecondition> {
+        self.first_any.get(&(namespace, key)).copied()
+    }
+
+    pub(crate) fn get_exact(&self, namespace: &str, key: &str) -> Option<&'a Value> {
+        self.first_exact.get(&(namespace, key)).copied()
+    }
+
+    pub(crate) fn has_absent(&self, namespace: &str, key: &str) -> bool {
+        self.has_absent.contains(&(namespace, key))
+    }
+
+    pub(crate) fn has_exact_value(&self, namespace: &str, key: &str, expected: &Value) -> bool {
+        self.first_exact.get(&(namespace, key)) == Some(&expected)
+    }
+}
+
 pub(crate) fn validate_control_plane_manifest_set(
     json: &BTreeMap<(String, String), Value>,
     max_entries: usize,
@@ -25,7 +80,7 @@ pub(crate) fn validate_control_plane_manifest_set(
         }
         manifest_count = manifest_count.saturating_add(1);
         let manifest =
-            bm_core::compact_runtime::json::from_value::<ControlPlaneScopeManifest>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(&value)
                 .map_err(|error| {
                     Error::config(
                         "control_plane_scope_manifest",
@@ -135,8 +190,8 @@ pub(crate) fn validate_scoped_control_plane_documents(
         ));
     }
     validate_control_plane_manifest_set(json, max_entries)?;
-    let manifest = bm_core::compact_runtime::json::from_value::<ControlPlaneScopeManifest>(
-        manifest_value.clone(),
+    let manifest = bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(
+        &manifest_value,
     )
     .map_err(|error| {
         Error::config(
@@ -178,9 +233,9 @@ pub(super) fn scoped_graph_dependency_addresses(
             bm_core::memory::MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE
                 if namespaces.contains(bm_core::memory::MEMORY_GRAPH_NODE_NAMESPACE) =>
             {
-                let membership = bm_core::compact_runtime::json::from_value::<
+                let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphNodeMembership,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -195,9 +250,9 @@ pub(super) fn scoped_graph_dependency_addresses(
             bm_core::memory::MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE
                 if namespaces.contains(bm_core::memory::MEMORY_GRAPH_EDGE_NAMESPACE) =>
             {
-                let membership = bm_core::compact_runtime::json::from_value::<
+                let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphEdgeMembership,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -212,9 +267,9 @@ pub(super) fn scoped_graph_dependency_addresses(
             bm_core::memory::MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE
                 if namespaces.contains(bm_core::memory::MEMORY_GRAPH_BACKLINK_NAMESPACE) =>
             {
-                let membership = bm_core::compact_runtime::json::from_value::<
+                let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphBacklinkMembership,
-                >(value.clone())
+                >(&value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",

@@ -334,7 +334,7 @@ pub(crate) fn dependencies(
     match namespace {
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
             let material: AgentToolExperienceRevisionMaterialV4 =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             for source in material
                 .body
                 .method_sources()
@@ -364,7 +364,7 @@ pub(crate) fn dependencies(
         }
         POST_TURN_GOVERNANCE_JOB_NAMESPACE => {
             let job: PostTurnGovernanceJob =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             job.validate()?;
             let key = bm_core::memory::ConversationKey::new(
                 &job.identity.memory_space_id,
@@ -425,7 +425,7 @@ pub(crate) fn dependencies(
         }
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
             let turn: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             if turn.turn_phase.is_open() {
                 return Ok(addresses);
             }
@@ -459,7 +459,7 @@ pub(crate) fn dependencies(
         }
         LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
             let head: bm_core::memory::LongTermMemoryHeadManifest =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             if !head.validate_contract().accepted {
                 return Err(invalid());
             }
@@ -484,7 +484,7 @@ pub(crate) fn dependencies(
         }
         bm_core::memory::LONG_TERM_CONTROL_REVISION_NAMESPACE => {
             let control: bm_core::memory::LongTermMemoryControlRevision =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             control.validate_contract()?;
             if let Some(successor) = &control.transition.successor {
                 addresses.push((
@@ -508,7 +508,7 @@ pub(crate) fn dependencies(
         }
         super::super::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
             let document: bm_core::memory::GovernedEvidenceDocument =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             bm_core::memory::validate_governed_evidence_document(&document)
                 .map_err(|_| invalid())?;
             let claim = bm_core::memory::governed_evidence_source_ref_from_document(&document)?;
@@ -565,8 +565,8 @@ pub(crate) fn derive_method_application(
             _ => None,
         })
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<AgentToolExperienceRevisionMaterialV4>(
-                value.clone(),
+            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceRevisionMaterialV4>(
+                &value,
             )
             .map_err(|_| invalid())
         })
@@ -824,7 +824,7 @@ pub(crate) fn validate_semantic_method_completion(
         })
         .map(|value| {
             let job: PostTurnGovernanceJob =
-                bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
             job.validate()?;
             Ok(job)
         })
@@ -976,7 +976,7 @@ pub(crate) fn validate_semantic_method_completion(
             continue;
         }
         let material: AgentToolExperienceRevisionMaterialV4 =
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
         if !material.validate_contract().accepted
             || material.status != AgentToolExperienceStatus::Candidate
             || before.json.contains_key(&(namespace.clone(), key.clone()))

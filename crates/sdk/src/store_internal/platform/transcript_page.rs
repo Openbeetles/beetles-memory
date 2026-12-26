@@ -219,7 +219,7 @@ pub(crate) fn verify_derived_membership(
     mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
 ) -> Result<()> {
     let stage = "conversation_transcript_derived_ref";
-    let derived: DerivedMemoryRef = bm_core::compact_runtime::json::from_value(value.clone())
+    let derived: DerivedMemoryRef = bm_core::compact_runtime::json::from_value_ref(&value)
         .map_err(|error| Error::config(stage, error.to_string()))?;
     let target = ConversationKey::new(
         &derived.source.memory_space_id,

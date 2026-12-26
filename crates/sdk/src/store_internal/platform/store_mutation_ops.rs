@@ -404,7 +404,8 @@ impl StorePlatform {
             ));
         }
         let mut terminal_lt_refs = BTreeSet::new();
-        let mut seen_lt_scopes: Vec<LongTermMemoryVersionScopeManifest> = Vec::new();
+        let mut seen_lt_scope_keys_by_pred: BTreeMap<GovernedOwnerRevisionRef, Vec<String>> =
+            BTreeMap::new();
         while let Some((namespace, key, value)) = pending.pop() {
             admit_store_json_document(&namespace, &key, &value, stage)?;
             // Proposed roots never grant reverse-fanout read authority. The
@@ -413,21 +414,17 @@ impl StorePlatform {
                 &namespace, &value, false,
             )?;
             if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE {
-                if let Ok(head) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(head) = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryHeadManifest,
-                >(value.clone())
+                >(&value)
                 {
                     for predecessor_ref in super::long_term_head_transition_predecessors(&head)? {
                         if terminal_lt_refs.insert(predecessor_ref.clone()) {
-                            for scope in &seen_lt_scopes {
-                                if let Some(binding) = scope
-                                    .transition_bindings
-                                    .iter()
-                                    .find(|item| item.predecessor == predecessor_ref)
-                                {
+                            if let Some(keys) = seen_lt_scope_keys_by_pred.get(&predecessor_ref) {
+                                for control_key in keys {
                                     node.addresses.push((
                                         LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
-                                        binding.control_revision_physical_key.clone(),
+                                        control_key.clone(),
                                     ));
                                 }
                             }
@@ -436,23 +433,26 @@ impl StorePlatform {
                 }
             } else if namespace == crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
             {
-                if let Ok(scope) = bm_core::compact_runtime::json::from_value::<
+                if let Ok(scope) = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionScopeManifest,
-                >(value.clone())
+                >(&value)
                 {
-                    for terminal_ref in &terminal_lt_refs {
-                        if let Some(binding) = scope
-                            .transition_bindings
-                            .iter()
-                            .find(|item| item.predecessor == *terminal_ref)
-                        {
+                    let mut first_per_pred = BTreeSet::new();
+                    for binding in &scope.transition_bindings {
+                        if !first_per_pred.insert(&binding.predecessor) {
+                            continue;
+                        }
+                        if terminal_lt_refs.contains(&binding.predecessor) {
                             node.addresses.push((
                                 LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
                                 binding.control_revision_physical_key.clone(),
                             ));
                         }
+                        seen_lt_scope_keys_by_pred
+                            .entry(binding.predecessor.clone())
+                            .or_default()
+                            .push(binding.control_revision_physical_key.clone());
                     }
-                    seen_lt_scopes.push(scope);
                 }
             }
             proof.admit_node(

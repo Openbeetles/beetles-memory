@@ -28,7 +28,7 @@ fn rebuild(
 ) -> Result<Value> {
     if doc.namespace == schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE {
         let owner: RecallOwnerScopeBinding =
-            serde_json::from_value(doc.value.clone()).map_err(json)?;
+            bm_core::compact_runtime::json::from_value_ref(&doc.value).map_err(json)?;
         owner.validate()?;
         let bytes = match owner.owner_kind.as_str() {
             "json" => serde_json::to_vec(

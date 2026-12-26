@@ -478,19 +478,25 @@ pub(crate) fn validate_agent_tool_experience_transition_preconditions(
     preconditions: &[StoreJsonPrecondition],
 ) -> Result<()> {
     let stage = "agent_tool_experience_transition";
+    let precondition_index =
+        crate::store_internal::transaction::PreconditionIndex::new(preconditions);
+    let deleted_materials: BTreeSet<&str> = batch
+        .mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE =>
+            {
+                Some(key.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     for mutation in &batch.mutations {
         if let StoreMutation::DeleteJson { namespace, key, .. } = mutation {
             if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE {
-                let before = preconditions
-                    .iter()
-                    .find_map(|condition| match condition {
-                        StoreJsonPrecondition::Exact {
-                            namespace: expected_namespace,
-                            key: expected_key,
-                            value,
-                        } if expected_namespace == namespace && expected_key == key => Some(value),
-                        _ => None,
-                    })
+                let before = precondition_index
+                    .get_exact(namespace, key)
                     .ok_or_else(|| {
                         Error::config(stage, "material deletion requires exact prior material CAS")
                     })?;
@@ -520,9 +526,7 @@ pub(crate) fn validate_agent_tool_experience_transition_preconditions(
             continue;
         }
         let after: AgentToolExperienceOwnerHeadV3 = decode(value, stage)?;
-        let before = preconditions
-            .iter()
-            .find(|condition| condition.exact_address() == Some((namespace, key)));
+        let before = precondition_index.get_any(namespace, key);
         match before {
             Some(StoreJsonPrecondition::Absent { .. })
                 if after.current_revision == 1
@@ -538,35 +542,18 @@ pub(crate) fn validate_agent_tool_experience_transition_preconditions(
                 if after.state == AgentToolExperienceHeadStateV3::Tombstoned {
                     let mut materials = Vec::with_capacity(before.retained_revisions.len());
                     for retained in &before.retained_revisions {
-                        let mat_val = preconditions
-                            .iter()
-                            .find_map(|condition| match condition {
-                                StoreJsonPrecondition::Exact {
-                                    namespace,
-                                    key,
-                                    value,
-                                } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-                                    && key == &retained.material_key =>
-                                {
-                                    Some(value)
-                                }
-                                _ => None,
-                            })
+                        let mat_val = precondition_index
+                            .get_exact(
+                                AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+                                &retained.material_key,
+                            )
                             .ok_or_else(|| {
                                 Error::config(
                                     stage,
                                     "tombstone transition requires exact retained material preconditions",
                                 )
                             })?;
-                        let deleted_in_batch = batch.mutations.iter().any(|mutation| {
-                            matches!(
-                                mutation,
-                                StoreMutation::DeleteJson { namespace, key, .. }
-                                    if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-                                        && key == &retained.material_key
-                            )
-                        });
-                        if !deleted_in_batch {
+                        if !deleted_materials.contains(retained.material_key.as_str()) {
                             return Err(Error::config(
                                 stage,
                                 "tombstone transition must atomically delete every retained material",
@@ -642,7 +629,7 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
     let lifecycle = batch.mutations.iter().any(|mutation| matches!(mutation,
         StoreMutation::PutJson { namespace, value, .. }
             if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE
-                && bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone()).is_ok_and(|receipt|
+                && bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(&value).is_ok_and(|receipt|
                     receipt.identity.operation_kind() == MemoryMutationOperationKind::ProceduralLifecycle)));
     let mut counts = BTreeMap::<&str, usize>::new();
     for mutation in &batch.mutations {
@@ -729,7 +716,7 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
             _ => None,
         })
         .map(|value| {
-            bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone())
+            bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(&value)
         })
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| {
@@ -959,7 +946,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     value: &serde_json::Value,
     stage: &'static str,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(value.clone())
+    bm_core::compact_runtime::json::from_value_ref(&value)
         .map_err(|error| Error::config(stage, error.to_string()))
 }
 
