@@ -28,8 +28,8 @@ pub(crate) use method_source::{
 };
 
 use bm_core::memory::{
-    MemoryMutationEffect, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
-    MemoryMutationReceipt, PostTurnGovernanceAttemptAuthorityV3,
+    monotonic_job_ts, MemoryMutationEffect, MemoryMutationOperationIdentity,
+    MemoryMutationOperationKind, MemoryMutationReceipt, PostTurnGovernanceAttemptAuthorityV3,
     PostTurnGovernanceBindingRevisionIndexV1, PostTurnGovernanceBindingRevisionRefV1,
     PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionSummaryV1,
     PostTurnGovernanceErrorClassV2, PostTurnGovernanceExecutionBindingV1,
@@ -64,10 +64,6 @@ use super::subject_soul::{
 };
 
 use super::{StoreMutationOperationOutcome, StoreMutationOperationPlan, StorePlatform};
-
-const GOVERNANCE_RETRY_BASE_SECS: u64 = 5;
-
-const GOVERNANCE_RETRY_MAX_SECS: u64 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GovernanceIntentEnsureOutcome {
@@ -306,7 +302,7 @@ pub(crate) fn reconcile_governance_intents(
                 )
             })?;
     }
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, after_index.updated_at);
     after_index.validate()?;
     for (binding_id, binding_revision) in referenced_bindings {
         let binding = PostTurnGovernanceExecutionBindingV1::Bound {
@@ -365,67 +361,8 @@ pub(crate) fn claim_governance_job(
     let before_job = read_job(platform, job_id)?.ok_or_else(|| {
         Error::not_found("post_turn_governance_claim", "governance job not found")
     })?;
-    if before_job.status == PostTurnGovernanceJobStatusV2::Leased
-        && before_job.lease_until.is_some_and(|until| until > now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_claim",
-            "governance job already has an active lease",
-        ));
-    }
-    if before_job.status.is_terminal() || before_job.attempt_count >= before_job.max_attempts {
-        return Err(Error::conflict(
-            "post_turn_governance_claim",
-            "governance job is not claimable",
-        ));
-    }
-    let unbound_adoption = before_job.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
-        && before_job.execution_binding == PostTurnGovernanceExecutionBindingV1::Unbound
-        && before_job.attempt_authority.is_none()
-        && before_job
-            .execution_block_authority
-            .as_ref()
-            .is_some_and(|block| {
-                block.typed_block_reason
-                    == bm_core::memory::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
-            });
-    if (matches!(
-        before_job.status,
-        PostTurnGovernanceJobStatusV2::BlockedConfiguration
-            | PostTurnGovernanceJobStatusV2::BlockedCapability
-            | PostTurnGovernanceJobStatusV2::BlockedPolicy
-    ) && !unbound_adoption)
-        || before_job
-            .next_attempt_at
-            .is_some_and(|eligible_at| eligible_at > now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_claim",
-            "governance job is not yet eligible for claim",
-        ));
-    }
-    if let Some(pinned) = before_job.attempt_authority.as_ref() {
-        if pinned != &authority {
-            return Err(Error::conflict(
-                "post_turn_governance_claim",
-                "retry attempt authority differs from the first claim",
-            ));
-        }
-    }
-    match &before_job.execution_binding {
-        PostTurnGovernanceExecutionBindingV1::Unbound => {}
-        PostTurnGovernanceExecutionBindingV1::Bound {
-            binding_id,
-            binding_revision,
-        } if binding_id == &authority.binding_id
-            && *binding_revision == authority.binding_revision => {}
-        _ => {
-            return Err(Error::conflict(
-                "post_turn_governance_claim",
-                "execution binding differs from the durable job authority",
-            ));
-        }
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_claim(lease_owner, lease_until, authority, now_secs)?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -433,31 +370,6 @@ pub(crate) fn claim_governance_job(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Leased;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_claim", "job state revision overflow")
-    })?;
-    after_job.attempt_count = after_job
-        .attempt_count
-        .checked_add(1)
-        .ok_or_else(|| Error::config("post_turn_governance_claim", "job attempt count overflow"))?;
-    after_job.lease_epoch = after_job
-        .lease_epoch
-        .checked_add(1)
-        .ok_or_else(|| Error::config("post_turn_governance_claim", "job lease epoch overflow"))?;
-    after_job.lease_owner = Some(lease_owner.to_string());
-    after_job.lease_until = Some(lease_until);
-    after_job.next_attempt_at = None;
-    after_job.execution_binding = PostTurnGovernanceExecutionBindingV1::Bound {
-        binding_id: authority.binding_id.clone(),
-        binding_revision: authority.binding_revision,
-    };
-    after_job.attempt_authority = Some(authority);
-    after_job.execution_block_authority = None;
-    after_job.blocking_reason = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -472,7 +384,7 @@ pub(crate) fn claim_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
 
     let mut extra_mutations = Vec::new();
@@ -516,22 +428,8 @@ pub(crate) fn renew_governance_job_lease(
     let before_job = read_job(platform, job_id)?.ok_or_else(|| {
         Error::not_found("post_turn_governance_renew", "governance job not found")
     })?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::Leased
-        || before_job.lease_owner.as_deref() != Some(lease_owner)
-        || before_job.lease_epoch != lease_epoch
-        || before_job.lease_until.is_none_or(|until| until <= now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_renew",
-            "renew authority differs from the active unexpired lease",
-        ));
-    }
-    if lease_until <= before_job.lease_until.unwrap_or(0) {
-        return Err(Error::invalid_input(
-            "post_turn_governance_renew",
-            "renewed lease deadline must strictly extend the current lease",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_renew_lease(lease_owner, lease_epoch, lease_until, now_secs)?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -539,13 +437,6 @@ pub(crate) fn renew_governance_job_lease(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_renew", "job state revision overflow")
-    })?;
-    after_job.lease_until = Some(lease_until);
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -560,7 +451,7 @@ pub(crate) fn renew_governance_job_lease(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -598,16 +489,15 @@ pub(crate) fn retry_governance_job(
     let before_job = read_job(platform, job_id)?.ok_or_else(|| {
         Error::not_found("post_turn_governance_retry", "governance job not found")
     })?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::Leased
-        || before_job.lease_owner.as_deref() != Some(lease_owner)
-        || before_job.lease_epoch != lease_epoch
-        || before_job.lease_until.is_none_or(|until| until <= now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_retry",
-            "retry authority differs from the active lease",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    let exhausted = after_job.apply_retry(
+        lease_owner,
+        lease_epoch,
+        error_class,
+        failure_stage,
+        failure_code,
+        now_secs,
+    )?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -615,34 +505,6 @@ pub(crate) fn retry_governance_job(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_retry", "job state revision overflow")
-    })?;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = None;
-    after_job.last_error_class = Some(error_class);
-    after_job.last_failure_stage = Some(failure_stage);
-    after_job.last_failure_code = Some(failure_code);
-    after_job.updated_at = now_secs;
-    let exhausted = after_job.attempt_count >= after_job.max_attempts;
-    if exhausted {
-        after_job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
-        after_job.next_attempt_at = None;
-        after_job.blocking_reason = Some("retry_attempts_exhausted".to_string());
-        after_job.terminal_at = Some(now_secs);
-    } else {
-        let exponent = after_job.attempt_count.saturating_sub(1).min(31);
-        let delay = GOVERNANCE_RETRY_BASE_SECS
-            .saturating_mul(1_u64 << exponent)
-            .min(GOVERNANCE_RETRY_MAX_SECS);
-        after_job.status = PostTurnGovernanceJobStatusV2::RetryWaiting;
-        after_job.next_attempt_at = Some(now_secs.saturating_add(delay));
-        after_job.blocking_reason = Some("retry_backoff".to_string());
-        after_job.terminal_at = None;
-    }
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     if exhausted {
@@ -680,7 +542,7 @@ pub(crate) fn retry_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -722,15 +584,9 @@ pub(crate) fn block_governance_job(
     let before_job = read_job(platform, job_id)?.ok_or_else(|| {
         Error::not_found("post_turn_governance_block", "governance job not found")
     })?;
-    if before_job.status == status && before_job.blocking_reason.as_deref() == Some(reason) {
+    let mut after_job = before_job.clone();
+    if !after_job.apply_block(status, reason, execution_block_authority, now_secs)? {
         return Ok(before_job);
-    }
-    if before_job.status.is_terminal() || before_job.status == PostTurnGovernanceJobStatusV2::Leased
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_block",
-            "leased or terminal governance job cannot be blocked",
-        ));
     }
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
@@ -739,21 +595,6 @@ pub(crate) fn block_governance_job(
                 "governance job is missing its runtime scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = status;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_block", "job state revision overflow")
-    })?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = execution_block_authority;
-    after_job.blocking_reason = Some(reason.to_string());
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -768,7 +609,7 @@ pub(crate) fn block_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -815,16 +656,15 @@ pub(crate) fn block_claimed_governance_job(
             "governance job not found",
         )
     })?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::Leased
-        || before_job.lease_owner.as_deref() != Some(lease_owner)
-        || before_job.lease_epoch != lease_epoch
-        || before_job.lease_until.is_none_or(|until| until <= now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_block_claimed",
-            "blocked authority differs from the active lease",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_block_claimed(
+        lease_owner,
+        lease_epoch,
+        status,
+        reason,
+        execution_block_authority,
+        now_secs,
+    )?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -832,24 +672,6 @@ pub(crate) fn block_claimed_governance_job(
                 "governance job is missing its runtime scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = status;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config(
-            "post_turn_governance_block_claimed",
-            "job state revision overflow",
-        )
-    })?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = execution_block_authority;
-    after_job.blocking_reason = Some(reason.to_string());
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -864,7 +686,7 @@ pub(crate) fn block_claimed_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -890,17 +712,8 @@ pub(crate) fn resume_governance_job(
     let before_job = read_job(platform, job_id)?.ok_or_else(|| {
         Error::not_found("post_turn_governance_resume", "governance job not found")
     })?;
-    if !matches!(
-        before_job.status,
-        PostTurnGovernanceJobStatusV2::BlockedConfiguration
-            | PostTurnGovernanceJobStatusV2::BlockedCapability
-            | PostTurnGovernanceJobStatusV2::BlockedPolicy
-    ) {
-        return Err(Error::conflict(
-            "post_turn_governance_resume",
-            "only a blocked governance job can be resumed",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_resume(now_secs)?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -908,19 +721,6 @@ pub(crate) fn resume_governance_job(
                 "governance job is missing its runtime scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Pending;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_resume", "job state revision overflow")
-    })?;
-    after_job.next_attempt_at = Some(now_secs);
-    after_job.execution_block_authority = None;
-    after_job.blocking_reason = None;
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -935,7 +735,7 @@ pub(crate) fn resume_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -979,27 +779,8 @@ pub(crate) fn resume_governance_job_for_credential(
             "governance job not found",
         )
     })?;
-    let block = before_job
-        .execution_block_authority
-        .as_ref()
-        .ok_or_else(|| {
-            Error::conflict(
-                "post_turn_governance_credential_resume",
-                "governance job has no durable execution block authority",
-            )
-        })?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::BlockedConfiguration
-        || !block.typed_block_reason.is_credential_scoped()
-        || block.credential_ref_safe_id.as_deref() != Some(credential_ref_safe_id)
-        || block
-            .credential_generation
-            .is_some_and(|generation| new_generation <= generation)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_credential_resume",
-            "credential recovery authority does not advance the exact blocked generation",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_resume_for_credential(credential_ref_safe_id, new_generation, now_secs)?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -1007,22 +788,6 @@ pub(crate) fn resume_governance_job_for_credential(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Pending;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config(
-            "post_turn_governance_credential_resume",
-            "job state revision overflow",
-        )
-    })?;
-    after_job.next_attempt_at = Some(now_secs);
-    after_job.execution_block_authority = None;
-    after_job.blocking_reason = None;
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -1037,7 +802,7 @@ pub(crate) fn resume_governance_job_for_credential(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     let replayed = commit_recovery_job_and_index(
         platform,
@@ -1097,32 +862,13 @@ pub(crate) fn resume_governance_job_for_provider_permission(
             "governance job not found",
         )
     })?;
-    let block = before_job
-        .execution_block_authority
-        .as_ref()
-        .ok_or_else(|| {
-            Error::conflict(
-                "post_turn_governance_permission_resume",
-                "governance job has no durable execution block authority",
-            )
-        })?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::BlockedPolicy
-        || block.typed_block_reason
-            != bm_core::memory::PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied
-        || block.binding_id.as_deref() != Some(binding_id)
-        || block.binding_revision != Some(binding_revision)
-        || block
-            .provider_permission_generation
-            .is_none_or(|generation| new_generation <= generation)
-        || before_job
-            .last_provider_permission_recovery_generation
-            .is_some_and(|generation| new_generation <= generation)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_permission_resume",
-            "permission recovery authority does not advance the exact blocked binding generation",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_resume_for_provider_permission(
+        binding_id,
+        binding_revision,
+        new_generation,
+        now_secs,
+    )?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -1130,23 +876,6 @@ pub(crate) fn resume_governance_job_for_provider_permission(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Pending;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config(
-            "post_turn_governance_permission_resume",
-            "job state revision overflow",
-        )
-    })?;
-    after_job.next_attempt_at = Some(now_secs);
-    after_job.execution_block_authority = None;
-    after_job.last_provider_permission_recovery_generation = Some(new_generation);
-    after_job.blocking_reason = None;
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     replace_scope_index_ref(
@@ -1161,7 +890,7 @@ pub(crate) fn resume_governance_job_for_provider_permission(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     let replayed = commit_recovery_job_and_index(
         platform,
@@ -1212,16 +941,16 @@ pub(crate) fn dead_letter_governance_job(
     }
     let before_job = read_job(platform, job_id)?
         .ok_or_else(|| Error::not_found("post_turn_governance_fail", "governance job not found"))?;
-    if before_job.status != PostTurnGovernanceJobStatusV2::Leased
-        || before_job.lease_owner.as_deref() != Some(lease_owner)
-        || before_job.lease_epoch != lease_epoch
-        || before_job.lease_until.is_none_or(|until| until <= now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_fail",
-            "failure authority differs from the active lease",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_dead_letter(
+        lease_owner,
+        lease_epoch,
+        error_class,
+        failure_stage,
+        failure_code,
+        reason,
+        now_secs,
+    )?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -1229,23 +958,6 @@ pub(crate) fn dead_letter_governance_job(
                 "governance job is missing its runtime scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
-    after_job.state_revision = after_job
-        .state_revision
-        .checked_add(1)
-        .ok_or_else(|| Error::config("post_turn_governance_fail", "job state revision overflow"))?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = None;
-    after_job.last_error_class = Some(error_class);
-    after_job.last_failure_stage = Some(failure_stage);
-    after_job.last_failure_code = Some(failure_code);
-    after_job.blocking_reason = Some(reason.to_string());
-    after_job.updated_at = now_secs;
-    after_job.terminal_at = Some(now_secs);
-    after_job.validate()?;
 
     let mut after_index = before_index.clone();
     let reference = after_index
@@ -1274,7 +986,7 @@ pub(crate) fn dead_letter_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
     commit_job_and_index(
         platform,
@@ -1346,7 +1058,7 @@ pub(crate) fn cancel_governance_job(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
 
     commit_job_and_index(
@@ -1421,7 +1133,7 @@ fn plan_governance_job_completion(
         transaction_id.clone(),
         mutation_plan_digest,
         memory_post_image_digest,
-        now_secs,
+        now_secs.max(1),
         decision_summary,
         method_application,
     )?;
@@ -1433,16 +1145,8 @@ fn plan_governance_job_completion(
             transaction_id,
         });
     }
-    if before_job.status != PostTurnGovernanceJobStatusV2::Leased
-        || before_job.lease_owner.as_deref() != Some(lease_owner)
-        || before_job.lease_epoch != lease_epoch
-        || before_job.lease_until.is_none_or(|until| until <= now_secs)
-    {
-        return Err(Error::conflict(
-            "post_turn_governance_complete",
-            "completion authority differs from the active lease",
-        ));
-    }
+    let mut after_job = before_job.clone();
+    after_job.apply_complete(lease_owner, lease_epoch, expected_receipt.clone(), now_secs)?;
     let before_index =
         read_scope_index(platform, &before_job.scope_index_key)?.ok_or_else(|| {
             Error::config(
@@ -1467,27 +1171,6 @@ fn plan_governance_job_completion(
         ));
     }
 
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Succeeded;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config(
-            "post_turn_governance_complete",
-            "job state revision overflow",
-        )
-    })?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = None;
-    after_job.blocking_reason = None;
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.receipt = Some(expected_receipt.clone());
-    after_job.updated_at = now_secs;
-    after_job.terminal_at = Some(now_secs);
-    after_job.validate()?;
-
     let mut after_index = before_index.clone();
     after_index
         .active_jobs
@@ -1503,7 +1186,7 @@ fn plan_governance_job_completion(
             "governance scope index revision overflow",
         )
     })?;
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_job_ts(now_secs, before_index.updated_at);
     after_index.validate()?;
 
     let before_job_value = bm_core::compact_runtime::json::to_value(&before_job)

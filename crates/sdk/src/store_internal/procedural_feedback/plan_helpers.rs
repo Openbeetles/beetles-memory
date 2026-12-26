@@ -893,7 +893,7 @@ pub(super) fn updated_active_index(
     sort_job_refs(&mut after.active_jobs);
     after.index_revision =
         checked_increment(after.index_revision, stage, "scope index revision overflow")?;
-    after.updated_at = now_secs;
+    after.updated_at = bm_core::memory::monotonic_job_ts(now_secs, before.updated_at);
     after.validate()?;
     Ok(after)
 }
@@ -956,7 +956,7 @@ pub(super) fn moved_to_terminal_index(
     }
     after.index_revision =
         checked_increment(after.index_revision, stage, "scope index revision overflow")?;
-    after.updated_at = now_secs;
+    after.updated_at = bm_core::memory::monotonic_job_ts(now_secs, before.updated_at);
     after.validate()?;
     Ok(after)
 }
@@ -1894,5 +1894,241 @@ mod tests {
                 .expect("snapshot after rejected replay"),
             before_replay
         );
+    }
+
+    #[test]
+    fn v06_v07_v08_source_withdrawal_isolates_subjects_covers_multi_chat_and_skips_256_terminal_jobs(
+    ) {
+        use bm_core::memory::{
+            PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2,
+            PostTurnGovernanceJob, PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
+            PostTurnGovernancePrivacyAuthorityV1, PostTurnGovernanceScopeIndexV4,
+            ProceduralFeedbackIdentityV1, ProceduralFeedbackJobRefV2,
+            ProceduralFeedbackJobStatusV1, ProceduralFeedbackJobV2, ProceduralFeedbackScopeIndexV2,
+            ProceduralProducerScopeV1, TranscriptLifecycleTransition,
+            MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS,
+        };
+        let platform = StorePlatform::open(
+            super::super::super::StoreBackendConfig::in_memory(ProfileId::DesktopMacosEmbeddedSdk)
+                .expect("config"),
+        )
+        .expect("Store");
+        let now_secs = super::super::super::platform::current_unix_secs();
+        let record_a1 = source_record(&platform, now_secs);
+        let mut record_a2 = record_a1.clone();
+        record_a2.session_chat_id = "chat:other-visual".to_string();
+        record_a2.turn_id = "turn:other-visual".to_string();
+
+        // 1. V-07: Active semantic & procedural jobs in `chat:other-visual` (differs from stale scope.chat_id).
+        let sem_id = PostTurnGovernanceIdentityV2::new(
+            "space:test",
+            "subject:test",
+            "channel:test",
+            "chat:other-visual",
+            "conversation:test",
+            "turn:other-visual",
+        )
+        .unwrap();
+        let sem_job = PostTurnGovernanceJob::pending(
+            sem_id.clone(),
+            1,
+            format!("sha256:{}", "1".repeat(64)),
+            format!("sha256:{}", "2".repeat(64)),
+            PostTurnGovernanceExecutionBindingV1::Unbound,
+            PostTurnGovernancePrivacyAuthorityV1 {
+                policy_schema_version: 1,
+                exact_policy_digest: format!("sha256:{}", "3".repeat(64)),
+            },
+            vec!["c1".to_string()],
+            0,
+            3,
+            now_secs,
+        )
+        .unwrap();
+        let mut sem_idx = PostTurnGovernanceScopeIndexV4::empty(&sem_id, now_secs);
+        sem_idx
+            .active_jobs
+            .push(PostTurnGovernanceJobRefV2::from_job(&sem_job));
+        platform
+            .engine_for_test()
+            .put_json_value(
+                POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+                &sem_job.job_id,
+                encode(&sem_job, "test").unwrap(),
+            )
+            .unwrap();
+        platform
+            .engine_for_test()
+            .put_json_value(
+                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                &sem_idx.scope_index_key,
+                encode(&sem_idx, "test").unwrap(),
+            )
+            .unwrap();
+
+        let proc_id = ProceduralFeedbackIdentityV1::new(
+            "space:test",
+            "subject:test",
+            "channel:test",
+            "chat:other-visual",
+            "conversation:test",
+            "turn:other-visual",
+        )
+        .unwrap();
+        let proc_job = ProceduralFeedbackJobV2::pending(
+            proc_id,
+            1,
+            format!("sha256:{}", "4".repeat(64)),
+            format!("sha256:{}", "5".repeat(64)),
+            1,
+            3,
+            now_secs,
+        )
+        .unwrap();
+        let proc_scope = ProceduralProducerScopeV1 {
+            memory_space_id: "space:test".into(),
+            mounted_subject_id: "subject:test".into(),
+            channel_id: "channel:test".into(),
+            chat_id: "chat:other-visual".into(),
+        };
+        let mut proc_idx = ProceduralFeedbackScopeIndexV2::empty(&proc_scope, now_secs).unwrap();
+        proc_idx
+            .active_jobs
+            .push(ProceduralFeedbackJobRefV2::from_job(&proc_job));
+        // 2. V-08: Fill 256 `recent_terminal_jobs` pointing to NON-EXISTENT job keys.
+        // Any N+1 read of `recent_terminal_jobs` would immediately fail with "missing job"!
+        for i in 0..MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS {
+            let mut t_ref = ProceduralFeedbackJobRefV2::from_job(&proc_job);
+            t_ref.job_id = format!("procedural_feedback_job:sha256:{i:064x}");
+            t_ref.status = ProceduralFeedbackJobStatusV1::Cancelled;
+            proc_idx.recent_terminal_jobs.push(t_ref);
+        }
+        proc_idx
+            .validate()
+            .expect("valid test procedural scope index");
+        platform
+            .engine_for_test()
+            .put_json_value(
+                PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
+                &proc_job.job_id,
+                encode(&proc_job, "test").unwrap(),
+            )
+            .unwrap();
+        platform
+            .engine_for_test()
+            .put_json_value(
+                PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
+                &proc_idx.scope_index_key,
+                encode(&proc_idx, "test").unwrap(),
+            )
+            .unwrap();
+
+        // 3. V-06: Subject B indexes with broken/missing job refs; if read, withdrawal fails!
+        let foreign_sem_id = PostTurnGovernanceIdentityV2::new(
+            "space:test",
+            "subject:foreign-b",
+            "channel:test",
+            "chat:other-visual",
+            "conversation:test",
+            "turn:other-visual",
+        )
+        .unwrap();
+        let mut foreign_sem_idx = PostTurnGovernanceScopeIndexV4::empty(&foreign_sem_id, now_secs);
+        let mut dangling_sem_ref = PostTurnGovernanceJobRefV2::from_job(&sem_job);
+        dangling_sem_ref.job_id = format!("post_turn_governance_job:sha256:{}", "f".repeat(64));
+        dangling_sem_ref
+            .job_key
+            .clone_from(&dangling_sem_ref.job_id);
+        foreign_sem_idx.active_jobs.push(dangling_sem_ref);
+        platform
+            .engine_for_test()
+            .put_json_value(
+                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                &foreign_sem_idx.scope_index_key,
+                encode(&foreign_sem_idx, "test").unwrap(),
+            )
+            .unwrap();
+
+        let foreign_proc_scope = ProceduralProducerScopeV1 {
+            memory_space_id: "space:test".into(),
+            mounted_subject_id: "subject:foreign-b".into(),
+            channel_id: "channel:test".into(),
+            chat_id: "chat:other-visual".into(),
+        };
+        let mut foreign_proc_idx =
+            ProceduralFeedbackScopeIndexV2::empty(&foreign_proc_scope, now_secs).unwrap();
+        let mut dangling_proc_ref = ProceduralFeedbackJobRefV2::from_job(&proc_job);
+        dangling_proc_ref.job_id = format!("procedural_feedback_job:sha256:{}", "e".repeat(64));
+        foreign_proc_idx.active_jobs.push(dangling_proc_ref);
+        platform
+            .engine_for_test()
+            .put_json_value(
+                PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
+                &foreign_proc_idx.scope_index_key,
+                encode(&foreign_proc_idx, "test").unwrap(),
+            )
+            .unwrap();
+
+        // Execute withdrawal with a STALE `scope.chat_id` AND a ROLLED-BACK clock (0)!
+        let stale_scope = StoreEventScope::new(
+            "agent:test",
+            "owner:test",
+            "channel:test",
+            "chat:stale-unrelated",
+        )
+        .with_memory_space("space:test")
+        .with_subject("subject:test")
+        .with_conversation("conversation:test");
+        let plan = super::source_withdrawal::plan_transcript_learning_lifecycle(
+            &platform,
+            &stale_scope,
+            &[(record_a2.clone(), record_a2)],
+            TranscriptLifecycleTransition::DeleteRaw,
+            0,
+        )
+        .expect("withdrawal must skip foreign subjects, skip 256 terminal jobs, and survive clock rollback");
+
+        // Verify BOTH semantic & procedural active jobs in `chat:other-visual` were cancelled!
+        let cancelled_sem: PostTurnGovernanceJob = plan
+            .mutations
+            .iter()
+            .find_map(|m| match m {
+                StoreMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } if namespace == POST_TURN_GOVERNANCE_JOB_NAMESPACE && key == &sem_job.job_id => {
+                    Some(decode(value, "test").unwrap())
+                }
+                _ => None,
+            })
+            .expect("semantic job in other chat must be cancelled");
+        assert_eq!(
+            cancelled_sem.status,
+            PostTurnGovernanceJobStatusV2::Cancelled
+        );
+        assert_eq!(cancelled_sem.updated_at, now_secs);
+
+        let cancelled_proc: ProceduralFeedbackJobV2 = plan
+            .mutations
+            .iter()
+            .find_map(|m| match m {
+                StoreMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } if namespace == PROCEDURAL_FEEDBACK_JOB_NAMESPACE && key == &proc_job.job_id => {
+                    Some(decode(value, "test").unwrap())
+                }
+                _ => None,
+            })
+            .expect("procedural job in other chat must be cancelled");
+        assert_eq!(
+            cancelled_proc.status,
+            ProceduralFeedbackJobStatusV1::Cancelled
+        );
+        assert_eq!(cancelled_proc.updated_at, now_secs);
     }
 }

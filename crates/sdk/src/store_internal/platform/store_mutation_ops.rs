@@ -486,6 +486,18 @@ impl StorePlatform {
             .map(|(snapshot, _report)| snapshot)
     }
 
+    pub(crate) fn list_json_keys_by_prefix_window(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        ensure_json_snapshot_namespace(namespace, "store_json_namespace_read")?;
+        self.engine
+            .list_json_keys_by_prefix_window(namespace, prefix, after_key, limit)
+    }
+
     pub fn read_json_namespace(&self, namespace: &str) -> Result<Vec<StoreSnapshotJsonDoc>> {
         ensure_json_snapshot_namespace(namespace, "store_json_namespace_read")?;
         let mut docs = Vec::new();

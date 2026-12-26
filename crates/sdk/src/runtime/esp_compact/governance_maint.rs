@@ -499,45 +499,26 @@ impl MemoryRuntime {
         let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
-        let claimable = match job.status {
-            PostTurnGovernanceJobStatusV2::Pending
-            | PostTurnGovernanceJobStatusV2::RetryWaiting => {
-                job.next_attempt_at.is_none_or(|due| due <= now)
-            }
-            PostTurnGovernanceJobStatusV2::Leased => {
-                job.lease_until.is_some_and(|until| until <= now)
-            }
-            PostTurnGovernanceJobStatusV2::BlockedConfiguration => job
-                .execution_block_authority
-                .as_ref()
-                .is_some_and(|authority| {
-                    authority.typed_block_reason
-                        == crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
-                }),
-            _ => false,
-        };
-        if !claimable {
-            return Err(Error::conflict(
-                "governance_job_claim",
-                "job is not claimable",
-            ));
-        }
-        job.status = PostTurnGovernanceJobStatusV2::Leased;
-        job.lease_owner = Some(request.lease_owner);
-        job.lease_until = Some(request.lease_until);
-        job.lease_epoch = job.lease_epoch.saturating_add(1);
-        job.attempt_count = job.attempt_count.saturating_add(1);
-        job.execution_binding = PostTurnGovernanceExecutionBindingV1::Bound {
-            binding_id: request.authority.binding_id.clone(),
-            binding_revision: request.authority.binding_revision,
-        };
-        job.attempt_authority = Some(request.authority);
-        job.execution_block_authority = None;
-        job.blocking_reason = None;
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_claim(
+            &request.lease_owner,
+            request.lease_until,
+            request.authority,
+            now,
+        )?;
         self.save_gov_job(&job)?;
         Ok(job)
+    }
+
+    fn esp_block_status(kind: MemoryGovernanceBlockKind) -> PostTurnGovernanceJobStatusV2 {
+        match kind {
+            MemoryGovernanceBlockKind::Configuration => {
+                PostTurnGovernanceJobStatusV2::BlockedConfiguration
+            }
+            MemoryGovernanceBlockKind::Capability => {
+                PostTurnGovernanceJobStatusV2::BlockedCapability
+            }
+            MemoryGovernanceBlockKind::Policy => PostTurnGovernanceJobStatusV2::BlockedPolicy,
+        }
     }
 
     #[inline(never)]
@@ -546,42 +527,16 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobBlockRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         let _guard = self.config.store.transcript_guard()?;
-        let job = self.governance_job_status_boxed(&request.job_id)?;
-        self.persist_blocked_governance_job(job, request)
-    }
-
-    fn persist_blocked_governance_job(
-        &self,
-        mut job: Box<PostTurnGovernanceJob>,
-        request: MemoryGovernanceJobBlockRequest,
-    ) -> Result<Box<PostTurnGovernanceJob>> {
-        if matches!(
-            job.status,
-            PostTurnGovernanceJobStatusV2::Succeeded
-                | PostTurnGovernanceJobStatusV2::Cancelled
-                | PostTurnGovernanceJobStatusV2::DeadLetter
-        ) {
-            return Err(Error::conflict(
-                "post_turn_governance_block",
-                "terminal governance job cannot be blocked",
-            ));
+        let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        let now = self.governance_now_secs();
+        if job.apply_block(
+            Self::esp_block_status(request.kind),
+            &request.reason,
+            request.execution_block_authority,
+            now,
+        )? {
+            self.save_gov_job(&job)?;
         }
-        job.status = match request.kind {
-            MemoryGovernanceBlockKind::Configuration => {
-                PostTurnGovernanceJobStatusV2::BlockedConfiguration
-            }
-            MemoryGovernanceBlockKind::Capability => {
-                PostTurnGovernanceJobStatusV2::BlockedCapability
-            }
-            MemoryGovernanceBlockKind::Policy => PostTurnGovernanceJobStatusV2::BlockedPolicy,
-        };
-        job.blocking_reason = Some(request.reason);
-        job.execution_block_authority = request.execution_block_authority;
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = self.governance_now_secs().max(job.updated_at);
-        self.save_gov_job(&job)?;
         Ok(job)
     }
 
@@ -591,17 +546,18 @@ impl MemoryRuntime {
         request: MemoryGovernanceClaimedJobBlockRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         let _guard = self.config.store.transcript_guard()?;
-        let job = self.governance_job_status_boxed(&request.job_id)?;
-        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
-        self.persist_blocked_governance_job(
-            job,
-            MemoryGovernanceJobBlockRequest {
-                job_id: request.job_id,
-                kind: request.kind,
-                reason: request.reason,
-                execution_block_authority: request.execution_block_authority,
-            },
-        )
+        let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        let now = self.governance_now_secs();
+        job.apply_block_claimed(
+            &request.lease_owner,
+            request.lease_epoch,
+            Self::esp_block_status(request.kind),
+            &request.reason,
+            request.execution_block_authority,
+            now,
+        )?;
+        self.save_gov_job(&job)?;
+        Ok(job)
     }
 
     #[inline(never)]
@@ -612,25 +568,12 @@ impl MemoryRuntime {
         let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
-        if job.status != PostTurnGovernanceJobStatusV2::Leased
-            || job.lease_owner.as_deref() != Some(request.lease_owner.as_str())
-            || job.lease_epoch != request.lease_epoch
-            || job.lease_until.is_none_or(|until| until <= now)
-        {
-            return Err(Error::conflict(
-                "post_turn_governance_yield",
-                "yield authority differs from the active unexpired lease",
-            ));
-        }
-        let defer = request.retry_after_secs.clamp(1, 300);
-        job.status = PostTurnGovernanceJobStatusV2::Pending;
-        job.attempt_count = job.attempt_count.saturating_sub(1);
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.attempt_authority = None;
-        job.next_attempt_at = Some(now.saturating_add(defer));
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_yield(
+            &request.lease_owner,
+            request.lease_epoch,
+            request.retry_after_secs,
+            now,
+        )?;
         self.save_gov_job(&job)?;
         Ok(job)
     }
@@ -661,21 +604,9 @@ impl MemoryRuntime {
             return Ok(false);
         };
         let now = self.governance_now_secs();
-        if job.status != PostTurnGovernanceJobStatusV2::Leased
-            || job.lease_owner.as_deref() != Some(lease_owner)
-            || job.lease_epoch != lease_epoch
-            || job.lease_until.is_none_or(|until| until <= now)
-        {
+        if !job.apply_shutdown_release(lease_owner, lease_epoch, now)? {
             return Ok(false);
         }
-        job.status = PostTurnGovernanceJobStatusV2::Pending;
-        job.attempt_count = job.attempt_count.saturating_sub(1);
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.attempt_authority = None;
-        job.next_attempt_at = Some(now);
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
         self.save_gov_job(&job)?;
         drop(_guard);
         self.notify_wake_sinks();
@@ -689,24 +620,8 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
-        if !matches!(
-            job.status,
-            PostTurnGovernanceJobStatusV2::BlockedConfiguration
-                | PostTurnGovernanceJobStatusV2::BlockedCapability
-                | PostTurnGovernanceJobStatusV2::BlockedPolicy
-        ) {
-            return Err(Error::conflict(
-                "post_turn_governance_resume",
-                "only a blocked governance job can be resumed",
-            ));
-        }
         let now = self.governance_now_secs();
-        job.status = PostTurnGovernanceJobStatusV2::Pending;
-        job.next_attempt_at = Some(now);
-        job.blocking_reason = None;
-        job.execution_block_authority = None;
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_resume(now)?;
         self.save_gov_job(&job)?;
         Ok(job)
     }
@@ -718,22 +633,15 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
-        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
         let now = self.governance_now_secs();
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.last_error_class = Some(request.error_class);
-        job.last_failure_stage = Some(request.failure_stage);
-        job.last_failure_code = Some(request.failure_code);
-        if job.attempt_count >= job.max_attempts {
-            job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
-            job.terminal_at = Some(now);
-        } else {
-            job.status = PostTurnGovernanceJobStatusV2::RetryWaiting;
-            job.next_attempt_at = Some(now.saturating_add(5));
-        }
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_retry(
+            &request.lease_owner,
+            request.lease_epoch,
+            request.error_class,
+            request.failure_stage,
+            request.failure_code,
+            now,
+        )?;
         self.save_gov_job(&job)?;
         Ok(job)
     }
@@ -745,18 +653,16 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
-        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
         let now = self.governance_now_secs();
-        job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.blocking_reason = Some(request.reason);
-        job.last_error_class = Some(request.error_class);
-        job.last_failure_stage = Some(request.failure_stage);
-        job.last_failure_code = Some(request.failure_code);
-        job.terminal_at = Some(now);
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_dead_letter(
+            &request.lease_owner,
+            request.lease_epoch,
+            request.error_class,
+            request.failure_stage,
+            request.failure_code,
+            &request.reason,
+            now,
+        )?;
         self.save_gov_job(&job)?;
         Ok(job)
     }
@@ -818,6 +724,16 @@ impl MemoryRuntime {
         ) {
             return Err(Error::config_code("governance_control", "authority_denied"));
         }
+        if request.credential_ref_safe_id.trim().is_empty()
+            || request.new_generation == 0
+            || request.operation_id.trim().is_empty()
+            || request.operation_id.trim() != request.operation_id
+        {
+            return Err(Error::invalid_input(
+                "post_turn_governance_credential_resume",
+                "safe credential identity, generation, and operation id are required",
+            ));
+        }
         let _guard = self.config.store.transcript_guard()?;
         let now = self.governance_now_secs();
         let prefix = self.governance_job_prefix();
@@ -850,12 +766,11 @@ impl MemoryRuntime {
             {
                 continue;
             }
-            job.status = PostTurnGovernanceJobStatusV2::Pending;
-            job.next_attempt_at = Some(now);
-            job.blocking_reason = None;
-            job.execution_block_authority = None;
-            job.state_revision = job.state_revision.saturating_add(1);
-            job.updated_at = now.max(job.updated_at);
+            job.apply_resume_for_credential(
+                &request.credential_ref_safe_id,
+                request.new_generation,
+                now,
+            )?;
             self.save_gov_job(&job)?;
             resumed_jobs = resumed_jobs.saturating_add(1);
         }
@@ -890,6 +805,18 @@ impl MemoryRuntime {
         ) {
             return Err(Error::config_code("governance_control", "authority_denied"));
         }
+        if request.binding_id.trim().is_empty()
+            || request.binding_id.trim() != request.binding_id
+            || request.binding_revision == 0
+            || request.new_generation == 0
+            || request.operation_id.trim().is_empty()
+            || request.operation_id.trim() != request.operation_id
+        {
+            return Err(Error::invalid_input(
+                "post_turn_governance_permission_resume",
+                "exact binding, advanced permission generation, and operation id are required",
+            ));
+        }
         let _guard = self.config.store.transcript_guard()?;
         let now = self.governance_now_secs();
         let prefix = self.governance_job_prefix();
@@ -919,18 +846,16 @@ impl MemoryRuntime {
                         != crate::PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied
                         || b.binding_id.as_deref() != Some(&request.binding_id)
                         || b.binding_revision != Some(request.binding_revision)
-                        || b.provider_permission_generation >= Some(request.new_generation)
                 })
             {
                 continue;
             }
-            job.status = PostTurnGovernanceJobStatusV2::Pending;
-            job.next_attempt_at = Some(now);
-            job.blocking_reason = None;
-            job.execution_block_authority = None;
-            job.last_provider_permission_recovery_generation = Some(request.new_generation);
-            job.state_revision = job.state_revision.saturating_add(1);
-            job.updated_at = now.max(job.updated_at);
+            job.apply_resume_for_provider_permission(
+                &request.binding_id,
+                request.binding_revision,
+                request.new_generation,
+                now,
+            )?;
             self.save_gov_job(&job)?;
             resumed_jobs = resumed_jobs.saturating_add(1);
         }
@@ -983,9 +908,8 @@ impl MemoryRuntime {
         };
         if !prep.controls.learn_facts && !prep.soul_admitted {
             let job = prep.job;
-            let now = prep.now;
             return crate::learning::commit_under_governance_authority(authority, || {
-                self.commit_skipped_claimed_governance_boxed(&request, job, now)
+                self.commit_skipped_claimed_governance_boxed(&request, job)
             });
         }
         let content = self.invoke_claimed_governance_llm(http, llm, &request, &prep.turn_msgs)?;
@@ -1052,7 +976,6 @@ impl MemoryRuntime {
         &self,
         request: &MemoryGovernanceJobRunRequest,
         job: Box<PostTurnGovernanceJob>,
-        now: u64,
     ) -> Result<Box<MemoryGovernanceJobRunReport>> {
         let _guard = self.config.store.transcript_guard()?;
         self.revalidate_governance_egress_authority(
@@ -1062,10 +985,11 @@ impl MemoryRuntime {
         )?;
         self.finalize_claimed_gov_job_boxed(
             job,
+            &request.lease_owner,
+            request.lease_epoch,
             PostTurnPrivateGardenReport::skipped("subject_learning_disabled"),
             PostTurnSemanticGovernanceReport::skipped("subject_learning_disabled"),
             Vec::new(),
-            now,
         )
     }
 
@@ -1212,10 +1136,11 @@ impl MemoryRuntime {
         Ok(StagedClaimedGovernance::Ready(
             self.prepare_claimed_gov_job_commit_boxed(
                 job,
+                &request.lease_owner,
+                request.lease_epoch,
                 pg_report,
                 sem_report,
                 redo_records,
-                now,
             )?,
         ))
     }
@@ -1558,17 +1483,19 @@ impl MemoryRuntime {
     fn finalize_claimed_gov_job_boxed(
         &self,
         job: Box<PostTurnGovernanceJob>,
+        lease_owner: &str,
+        lease_epoch: u64,
         pg_report: PostTurnPrivateGardenReport,
         sem_report: PostTurnSemanticGovernanceReport,
         redo_records: Vec<super::store::CompactMutation>,
-        now: u64,
     ) -> Result<Box<MemoryGovernanceJobRunReport>> {
         let staged = self.prepare_claimed_gov_job_commit_boxed(
             job,
+            lease_owner,
+            lease_epoch,
             pg_report,
             sem_report,
             redo_records,
-            now,
         )?;
         let (tx_id, redo_records, ev, report) = *staged;
         self.config
@@ -1582,10 +1509,11 @@ impl MemoryRuntime {
     fn prepare_claimed_gov_job_commit_boxed(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
+        lease_owner: &str,
+        lease_epoch: u64,
         pg_report: PostTurnPrivateGardenReport,
         sem_report: PostTurnSemanticGovernanceReport,
         mut redo_records: Vec<super::store::CompactMutation>,
-        now: u64,
     ) -> Result<
         Box<(
             String,
@@ -1594,12 +1522,14 @@ impl MemoryRuntime {
             Box<MemoryGovernanceJobRunReport>,
         )>,
     > {
+        let now = self.governance_now_secs();
+        let completed_at = bm_core::memory::monotonic_job_ts(now, job.updated_at);
         let summary = PostTurnGovernanceDecisionSummaryV1::from_semantic_report(&sem_report)?;
         let tx_id = format!(
             "sha256:{}",
             bare_hex_sha256(
                 "esp_gov_run_tx",
-                &[job.job_id.as_bytes(), &now.to_be_bytes()]
+                &[job.job_id.as_bytes(), &completed_at.to_be_bytes()]
             )
         );
         let post_digest = format!("sha256:{}", self.config.store.state_digest()?);
@@ -1608,17 +1538,11 @@ impl MemoryRuntime {
             &tx_id,
             &tx_id,
             post_digest,
-            now,
+            completed_at,
             summary,
             PostTurnGovernanceMethodApplicationV1::None,
         )?;
-        job.status = PostTurnGovernanceJobStatusV2::Succeeded;
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.receipt = Some(receipt);
-        job.terminal_at = Some(now);
-        job.state_revision = job.state_revision.saturating_add(1);
-        job.updated_at = now.max(job.updated_at);
+        job.apply_complete(lease_owner, lease_epoch, receipt, now)?;
         redo_records.push(CompactEspStore::put_json_serialized(
             NS_GOV_JOB,
             &self.governance_job_key(&job.job_id),
@@ -2269,5 +2193,192 @@ mod governance_maint_cancel_tests {
             .cancel_esp_gov_job_if_active("corrupt-job-id")
             .unwrap_err();
         assert_ne!(err.class(), Some(bm_core::ErrorClass::NotFound));
+    }
+
+    #[test]
+    fn v03_esp_governance_transitions_enforce_validate_backoff_and_clean_stale_fields() {
+        use bm_core::memory::{
+            PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceDecisionDispositionV1,
+            PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceErrorClassV2,
+            PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceExecutionBlockAuthorityV1,
+            PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceFailureCode,
+            PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2,
+            PostTurnGovernancePrivacyAuthorityV1,
+        };
+
+        let profile = if cfg!(feature = "profile-esp-embedded-sdk") {
+            ProfileId::EspEmbeddedSdk
+        } else {
+            ProfileId::EspStandaloneMemory
+        };
+        let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+            StoreBackendConfig::embedded(profile).unwrap(),
+            Arc::new(CancelProbe),
+        )
+        .unwrap();
+        let rt = MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent-v03", "owner-v03").unwrap())
+            .subject_id("subject-v03")
+            .scope(MemoryScope::new("test", "v03").unwrap())
+            .store(store)
+            .build()
+            .unwrap();
+
+        let now = rt.governance_now_secs();
+        let privacy = PostTurnGovernancePrivacyAuthorityV1 {
+            policy_schema_version: 1,
+            exact_policy_digest: format!("sha256:{}", "3".repeat(64)),
+        };
+        let job = PostTurnGovernanceJob::pending(
+            PostTurnGovernanceIdentityV2::new(
+                rt.config.store.event_scope().memory_space_id.clone(),
+                "subject-v03",
+                "test",
+                "v03",
+                "conv-v03",
+                "turn-v03",
+            )
+            .unwrap(),
+            1,
+            format!("sha256:{}", "1".repeat(64)),
+            format!("sha256:{}", "2".repeat(64)),
+            PostTurnGovernanceExecutionBindingV1::Unbound,
+            privacy.clone(),
+            vec!["cand-1".to_string()],
+            0,
+            3,
+            now,
+        )
+        .unwrap();
+        rt.save_gov_job(&job).unwrap();
+
+        let auth = PostTurnGovernanceAttemptAuthorityV3 {
+            binding_id: "bind-esp".to_string(),
+            binding_revision: 1,
+            model_id: "model-esp".to_string(),
+            privacy_authority: privacy,
+            transcript_lifecycle_revision: 1,
+            disclosure_authority_digest: format!("sha256:{}", "4".repeat(64)),
+        };
+
+        // 1. Claim clears next_attempt_at and validates.
+        let claimed = rt
+            .claim_governance_job_boxed(Box::new(MemoryGovernanceJobClaimRequest {
+                job_id: job.job_id.clone(),
+                lease_owner: "esp-worker".to_string(),
+                lease_until: now + 60,
+                authority: auth.clone(),
+            }))
+            .unwrap();
+        assert_eq!(claimed.next_attempt_at, None);
+        claimed.validate().unwrap();
+
+        // 2. Unclaimed block MUST reject Leased job.
+        assert!(rt
+            .block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
+                job_id: job.job_id.clone(),
+                kind: MemoryGovernanceBlockKind::Capability,
+                reason: "cap_missing".to_string(),
+                execution_block_authority: None,
+            })
+            .is_err());
+
+        // 3. Retry rejects non-retryable error class, and on retryable uses backoff & validates.
+        assert!(rt
+            .retry_governance_job_boxed(MemoryGovernanceJobRetryRequest {
+                job_id: job.job_id.clone(),
+                lease_owner: "esp-worker".to_string(),
+                lease_epoch: claimed.lease_epoch,
+                error_class: PostTurnGovernanceErrorClassV2::SchemaViolation,
+                failure_stage: PostTurnGovernanceFailureStage::ModelResponseDecode,
+                failure_code: PostTurnGovernanceFailureCode::InputContractRejected,
+            })
+            .is_err());
+        let retried = rt
+            .retry_governance_job_boxed(MemoryGovernanceJobRetryRequest {
+                job_id: job.job_id.clone(),
+                lease_owner: "esp-worker".to_string(),
+                lease_epoch: claimed.lease_epoch,
+                error_class: PostTurnGovernanceErrorClassV2::ServiceUnavailable,
+                failure_stage: PostTurnGovernanceFailureStage::ResponseBodyRead,
+                failure_code: PostTurnGovernanceFailureCode::ResponseBodyReadFailed,
+            })
+            .unwrap();
+        assert_eq!(retried.status, PostTurnGovernanceJobStatusV2::RetryWaiting);
+        assert_eq!(retried.blocking_reason.as_deref(), Some("retry_backoff"));
+        retried.validate().unwrap();
+
+        // 4. Block clears stale next_attempt_at and last_error_*, idempotent repeat skips bump.
+        let cred_block = PostTurnGovernanceExecutionBlockAuthorityV1 {
+            binding_id: Some("bind-esp".to_string()),
+            binding_revision: Some(1),
+            credential_ref_safe_id: Some(format!("sha256:{}", "9".repeat(64))),
+            typed_block_reason: PostTurnGovernanceExecutionBlockReasonV1::CredentialMissing,
+            credential_generation: Some(1),
+            provider_permission_generation: None,
+            blocked_at: now.max(1),
+        };
+        let blocked = rt
+            .block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
+                job_id: job.job_id.clone(),
+                kind: MemoryGovernanceBlockKind::Configuration,
+                reason: cred_block.typed_block_reason.as_str().to_string(),
+                execution_block_authority: Some(cred_block.clone()),
+            })
+            .unwrap();
+        assert_eq!(blocked.next_attempt_at, None);
+        assert_eq!(blocked.last_error_class, None);
+        blocked.validate().unwrap();
+        let blocked_again = rt
+            .block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
+                job_id: job.job_id.clone(),
+                kind: MemoryGovernanceBlockKind::Configuration,
+                reason: cred_block.typed_block_reason.as_str().to_string(),
+                execution_block_authority: Some(PostTurnGovernanceExecutionBlockAuthorityV1 {
+                    blocked_at: now.saturating_add(50).max(1),
+                    ..cred_block
+                }),
+            })
+            .unwrap();
+        assert_eq!(blocked_again.state_revision, blocked.state_revision);
+
+        // 5. Resume -> Claim -> Complete via prepare_claimed_gov_job_commit_boxed clears stale fields.
+        let resumed = rt
+            .resume_governance_job_boxed(MemoryGovernanceJobResumeRequest {
+                job_id: job.job_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(resumed.status, PostTurnGovernanceJobStatusV2::Pending);
+        resumed.validate().unwrap();
+
+        let claimed2 = rt
+            .claim_governance_job_boxed(Box::new(MemoryGovernanceJobClaimRequest {
+                job_id: job.job_id.clone(),
+                lease_owner: "esp-worker".to_string(),
+                lease_until: rt.governance_now_secs() + 60,
+                authority: auth,
+            }))
+            .unwrap();
+        let staged = rt
+            .prepare_claimed_gov_job_commit_boxed(
+                claimed2.clone(),
+                "esp-worker",
+                claimed2.lease_epoch,
+                PostTurnPrivateGardenReport::skipped("test"),
+                PostTurnSemanticGovernanceReport::skipped("test"),
+                Vec::new(),
+            )
+            .unwrap();
+        let completed_job = &staged.3.job;
+        assert_eq!(
+            completed_job.status,
+            PostTurnGovernanceJobStatusV2::Succeeded
+        );
+        assert_eq!(completed_job.next_attempt_at, None);
+        assert_eq!(completed_job.last_error_class, None);
+        assert_eq!(completed_job.blocking_reason, None);
+        completed_job.validate().unwrap();
+        let _ = PostTurnGovernanceDecisionDispositionV1::NoCandidates;
+        let _ = PostTurnGovernanceDecisionSummaryV1::from_semantic_report;
     }
 }

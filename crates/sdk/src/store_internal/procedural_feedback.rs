@@ -57,10 +57,6 @@ use bm_core::memory::{
     POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
 };
 
-const PROCEDURAL_RETRY_BASE_SECS: u64 = 5;
-
-const PROCEDURAL_RETRY_MAX_SECS: u64 = 300;
-
 mod method_reconciliation;
 
 mod discovery;
@@ -1064,18 +1060,8 @@ pub(super) fn plan_subject_reconciliation(
             &previous_job,
             stage,
         )?);
-        if !previous_job.status.is_terminal() {
-            let mut cancelled = previous_job.clone();
-            cancelled.status = ProceduralFeedbackJobStatusV1::Cancelled;
-            cancelled.state_revision =
-                checked_increment(cancelled.state_revision, stage, "job revision overflow")?;
-            cancelled.next_attempt_at = None;
-            cancelled.lease_owner = None;
-            cancelled.lease_until = None;
-            cancelled.last_error_class = None;
-            cancelled.updated_at = now;
-            cancelled.terminal_at = Some(now);
-            cancelled.validate()?;
+        let mut cancelled = previous_job.clone();
+        if cancelled.apply_cancel(now, stage)? {
             mutations.push(put_json(
                 PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
                 &cancelled.job_id,

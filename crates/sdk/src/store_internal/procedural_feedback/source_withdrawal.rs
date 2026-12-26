@@ -82,132 +82,197 @@ pub(crate) fn plan_transcript_learning_lifecycle(
             ));
         }
     }
-    for document in platform.read_json_namespace(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE)? {
-        let before: PostTurnGovernanceScopeIndexV4 = decode(document.value, stage)?;
-        if before.memory_space_id != scope.memory_space_id
-            || before.mounted_subject_id != scope.subject_id
-        {
-            continue;
+    const SCOPE_PAGE_LIMIT: usize = 32;
+    let semantic_prefix = bm_core::memory::PostTurnGovernanceIdentityV2::subject_scope_prefix(
+        &scope.memory_space_id,
+        &scope.subject_id,
+    );
+    let mut semantic_after: Option<String> = None;
+    loop {
+        let keys = platform.list_json_keys_by_prefix_window(
+            POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+            &semantic_prefix,
+            semantic_after.as_deref(),
+            SCOPE_PAGE_LIMIT,
+        )?;
+        if keys.is_empty() {
+            break;
         }
-        let mut after = before.clone();
-        for reference in &before.active_jobs {
-            let job = super::super::post_turn_governance::read_job(platform, &reference.job_id)?
-                .ok_or_else(|| Error::config(stage, "semantic scope references a missing job"))?;
-            if !targets.contains(&(
-                job.identity.memory_space_id.as_str(),
-                job.identity.mounted_subject_id.as_str(),
-                job.identity.channel_id.as_str(),
-                job.identity.conversation_id.as_str(),
-                job.identity.turn_id.as_str(),
-            )) {
+        let page_len = keys.len();
+        semantic_after = keys.last().cloned();
+        for document in
+            platform.read_json_docs_by_keys(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE, &keys)?
+        {
+            let before: PostTurnGovernanceScopeIndexV4 = decode(document.value, stage)?;
+            if before.memory_space_id != scope.memory_space_id
+                || before.mounted_subject_id != scope.subject_id
+            {
                 continue;
             }
-            let cancelled = job.cancel(reason, now_secs)?;
-            after
-                .active_jobs
-                .retain(|reference| reference.job_id != job.job_id);
-            append_terminal_ref(&mut after, &cancelled, stage)?;
-            plan.preconditions.push(exact(
-                POST_TURN_GOVERNANCE_JOB_NAMESPACE,
-                &job.job_id,
-                &job,
-                stage,
-            )?);
-            plan.mutations.push(put_json(
-                POST_TURN_GOVERNANCE_JOB_NAMESPACE,
-                &job.job_id,
-                encode(&cancelled, stage)?,
-            ));
-        }
-        if after != before {
-            after.index_revision =
-                checked_increment(before.index_revision, stage, "index revision overflow")?;
-            after.updated_at = now_secs;
-            after.validate()?;
-            plan.preconditions.push(exact(
-                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-                &before.scope_index_key,
-                &before,
-                stage,
-            )?);
-            plan.mutations.push(put_json(
-                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-                &before.scope_index_key,
-                encode(&after, stage)?,
-            ));
-        }
-    }
-
-    let mut affected_owners = BTreeSet::new();
-    let mut withdrawn_sources = BTreeMap::new();
-    for document in platform.read_json_namespace(PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE)? {
-        let before: ProceduralFeedbackScopeIndexV2 = decode(document.value, stage)?;
-        if before.memory_space_id != scope.memory_space_id
-            || before.mounted_subject_id != scope.subject_id
-        {
-            continue;
-        }
-        let mut after = before.clone();
-        for reference in before
-            .active_jobs
-            .iter()
-            .chain(before.recent_terminal_jobs.iter())
-        {
-            let job = read_job(platform, &reference.job_id)?
-                .ok_or_else(|| Error::config(stage, "procedural scope references a missing job"))?;
-            if !matches!(
-                job.work,
-                bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
-            ) {
-                continue;
-            }
-            if !targets.contains(&(
-                job.feedback_source()?.identity.memory_space_id.as_str(),
-                job.feedback_source()?.identity.mounted_subject_id.as_str(),
-                job.feedback_source()?.identity.channel_id.as_str(),
-                job.feedback_source()?.identity.conversation_id.as_str(),
-                job.feedback_source()?.identity.turn_id.as_str(),
-            )) {
-                continue;
-            }
-            if job.status.is_active() {
-                let mut cancelled = job.clone();
-                cancelled.status = ProceduralFeedbackJobStatusV1::Cancelled;
-                cancelled.state_revision =
-                    checked_increment(job.state_revision, stage, "job revision overflow")?;
-                cancelled.next_attempt_at = None;
-                cancelled.lease_owner = None;
-                cancelled.lease_until = None;
-                cancelled.last_error_class = None;
-                cancelled.terminal_at = Some(now_secs);
-                cancelled.updated_at = now_secs;
-                cancelled.validate()?;
-                after = moved_to_terminal_index(&after, &job, &cancelled, now_secs, stage)?;
+            let mut after = before.clone();
+            for reference in &before.active_jobs {
+                let job =
+                    super::super::post_turn_governance::read_job(platform, &reference.job_id)?
+                        .ok_or_else(|| {
+                            Error::config(stage, "semantic scope references a missing job")
+                        })?;
+                if !targets.contains(&(
+                    job.identity.memory_space_id.as_str(),
+                    job.identity.mounted_subject_id.as_str(),
+                    job.identity.channel_id.as_str(),
+                    job.identity.conversation_id.as_str(),
+                    job.identity.turn_id.as_str(),
+                )) {
+                    continue;
+                }
+                let cancelled = job.cancel(reason, now_secs)?;
+                after
+                    .active_jobs
+                    .retain(|reference| reference.job_id != job.job_id);
+                append_terminal_ref(&mut after, &cancelled, stage)?;
                 plan.preconditions.push(exact(
-                    PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
+                    POST_TURN_GOVERNANCE_JOB_NAMESPACE,
                     &job.job_id,
                     &job,
                     stage,
                 )?);
                 plan.mutations.push(put_json(
-                    PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
+                    POST_TURN_GOVERNANCE_JOB_NAMESPACE,
                     &job.job_id,
                     encode(&cancelled, stage)?,
                 ));
             }
+            if after != before {
+                after.index_revision =
+                    checked_increment(before.index_revision, stage, "index revision overflow")?;
+                after.updated_at = bm_core::memory::monotonic_job_ts(now_secs, before.updated_at);
+                after.validate()?;
+                plan.preconditions.push(exact(
+                    POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                    &before.scope_index_key,
+                    &before,
+                    stage,
+                )?);
+                plan.mutations.push(put_json(
+                    POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                    &before.scope_index_key,
+                    encode(&after, stage)?,
+                ));
+            }
         }
-        if after != before {
-            plan.preconditions.push(exact(
-                PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
-                &before.scope_index_key,
-                &before,
-                stage,
-            )?);
-            plan.mutations.push(put_json(
-                PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
-                &before.scope_index_key,
-                encode(&after, stage)?,
-            ));
+        if page_len < SCOPE_PAGE_LIMIT {
+            break;
+        }
+    }
+
+    let mut affected_owners = BTreeSet::new();
+    let mut withdrawn_sources = BTreeMap::new();
+    let mut procedural_scope_keys = BTreeSet::new();
+    let subject_scope = ProceduralSubjectScopeV1 {
+        memory_space_id: scope.memory_space_id.clone(),
+        mounted_subject_id: scope.subject_id.clone(),
+    };
+    if let Ok(root_key) = subject_scope.root_key() {
+        if let Some(root_doc) = platform
+            .read_json_docs_by_keys(
+                PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                std::slice::from_ref(&root_key),
+            )?
+            .into_iter()
+            .next()
+        {
+            let root: ProceduralSubjectValidityRootV1 = decode(root_doc.value, stage)?;
+            for producer_scope in &root.producer_scopes {
+                procedural_scope_keys.insert(producer_scope.scope_index_key()?);
+            }
+        }
+    }
+    for (record, _) in records {
+        if record.key.memory_space_id != scope.memory_space_id || record.subject != scope.subject_id
+        {
+            continue;
+        }
+        let rec_scope = bm_core::memory::ProceduralProducerScopeV1 {
+            memory_space_id: record.key.memory_space_id.clone(),
+            mounted_subject_id: record.subject.clone(),
+            channel_id: record.key.channel_id.clone(),
+            chat_id: record.session_chat_id.clone(),
+        };
+        if let Ok(key) = rec_scope.scope_index_key() {
+            procedural_scope_keys.insert(key);
+        }
+    }
+    let mounted_scope = bm_core::memory::ProceduralProducerScopeV1 {
+        memory_space_id: scope.memory_space_id.clone(),
+        mounted_subject_id: scope.subject_id.clone(),
+        channel_id: scope.channel.clone(),
+        chat_id: scope.chat_id.clone(),
+    };
+    if let Ok(key) = mounted_scope.scope_index_key() {
+        procedural_scope_keys.insert(key);
+    }
+    let procedural_scope_keys = procedural_scope_keys.into_iter().collect::<Vec<_>>();
+    for key_chunk in procedural_scope_keys.chunks(SCOPE_PAGE_LIMIT) {
+        for document in
+            platform.read_json_docs_by_keys(PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE, key_chunk)?
+        {
+            let before: ProceduralFeedbackScopeIndexV2 = decode(document.value, stage)?;
+            if before.memory_space_id != scope.memory_space_id
+                || before.mounted_subject_id != scope.subject_id
+            {
+                continue;
+            }
+            let mut after = before.clone();
+            for reference in &before.active_jobs {
+                let job = read_job(platform, &reference.job_id)?.ok_or_else(|| {
+                    Error::config(stage, "procedural scope references a missing job")
+                })?;
+                if !matches!(
+                    job.work,
+                    bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
+                ) {
+                    continue;
+                }
+                if !targets.contains(&(
+                    job.feedback_source()?.identity.memory_space_id.as_str(),
+                    job.feedback_source()?.identity.mounted_subject_id.as_str(),
+                    job.feedback_source()?.identity.channel_id.as_str(),
+                    job.feedback_source()?.identity.conversation_id.as_str(),
+                    job.feedback_source()?.identity.turn_id.as_str(),
+                )) {
+                    continue;
+                }
+                if job.status.is_active() {
+                    let mut cancelled = job.clone();
+                    if cancelled.apply_cancel(now_secs, stage)? {
+                        after = moved_to_terminal_index(&after, &job, &cancelled, now_secs, stage)?;
+                        plan.preconditions.push(exact(
+                            PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
+                            &job.job_id,
+                            &job,
+                            stage,
+                        )?);
+                        plan.mutations.push(put_json(
+                            PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
+                            &job.job_id,
+                            encode(&cancelled, stage)?,
+                        ));
+                    }
+                }
+            }
+            if after != before {
+                plan.preconditions.push(exact(
+                    PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
+                    &before.scope_index_key,
+                    &before,
+                    stage,
+                )?);
+                plan.mutations.push(put_json(
+                    PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
+                    &before.scope_index_key,
+                    encode(&after, stage)?,
+                ));
+            }
         }
     }
     // Historical application authority is the durable ledger, not the bounded
@@ -583,7 +648,7 @@ fn plan_missing_semantic_job(
             "semantic scope index revision overflow",
         )?;
     }
-    after_index.updated_at = now_secs;
+    after_index.updated_at = bm_core::memory::monotonic_job_ts(now_secs, after_index.updated_at);
     after_index.validate()?;
     preconditions.extend([
         StoreJsonPrecondition::Absent {
@@ -1032,48 +1097,9 @@ pub(crate) fn retry_procedural_feedback_job(
             "procedural feedback job not found",
         )
     })?;
-    validate_active_lease(
-        &before_job,
-        lease_owner,
-        lease_epoch,
-        now_secs,
-        "procedural_feedback_retry",
-    )?;
     validate_scope(&scope, &before_job, "procedural_feedback_retry")?;
     let mut after_job = before_job.clone();
-    after_job.state_revision = checked_increment(
-        after_job.state_revision,
-        "procedural_feedback_retry",
-        "job state revision overflow",
-    )?;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.last_error_class = Some(error_class);
-    after_job.updated_at = now_secs;
-    let exhausted = after_job.attempt_count >= after_job.max_attempts;
-    if error_class == ProceduralFeedbackErrorClassV1::BudgetExceeded
-        && matches!(
-            before_job.work,
-            bm_core::memory::ProceduralLearningWorkV1::Reconcile { .. }
-        )
-    {
-        after_job.status = ProceduralFeedbackJobStatusV1::BlockedCapacity;
-        after_job.next_attempt_at = None;
-        after_job.terminal_at = None;
-    } else if exhausted {
-        after_job.status = ProceduralFeedbackJobStatusV1::DeadLetter;
-        after_job.next_attempt_at = None;
-        after_job.terminal_at = Some(now_secs);
-    } else {
-        let exponent = after_job.attempt_count.saturating_sub(1).min(31);
-        let delay = PROCEDURAL_RETRY_BASE_SECS
-            .saturating_mul(1_u64 << exponent)
-            .min(PROCEDURAL_RETRY_MAX_SECS);
-        after_job.status = ProceduralFeedbackJobStatusV1::RetryWaiting;
-        after_job.next_attempt_at = Some(now_secs.saturating_add(delay));
-        after_job.terminal_at = None;
-    }
-    after_job.validate()?;
+    after_job.apply_retry(lease_owner, lease_epoch, error_class, now_secs)?;
     commit_job_state_transition(
         platform,
         scope,
@@ -1103,36 +1129,9 @@ pub(crate) fn terminate_procedural_feedback_job(
             "procedural feedback job not found",
         )
     })?;
-    validate_active_lease(
-        &before_job,
-        lease_owner,
-        lease_epoch,
-        now_secs,
-        "procedural_feedback_repair_required",
-    )?;
     validate_scope(&scope, &before_job, "procedural_feedback_repair_required")?;
     let mut after_job = before_job.clone();
-    after_job.status = if error_class == ProceduralFeedbackErrorClassV1::AuthorityDenied
-        && matches!(
-            before_job.work,
-            bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
-        ) {
-        ProceduralFeedbackJobStatusV1::Cancelled
-    } else {
-        ProceduralFeedbackJobStatusV1::RepairRequired
-    };
-    after_job.state_revision = checked_increment(
-        after_job.state_revision,
-        "procedural_feedback_repair_required",
-        "job state revision overflow",
-    )?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.last_error_class = Some(error_class);
-    after_job.updated_at = now_secs;
-    after_job.terminal_at = Some(now_secs);
-    after_job.validate()?;
+    after_job.apply_terminate(lease_owner, lease_epoch, error_class, now_secs)?;
     commit_job_state_transition(
         platform,
         scope,
