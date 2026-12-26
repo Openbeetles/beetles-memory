@@ -269,7 +269,7 @@ fn v09_arc_media_sharing_and_include_media_bytes_flag_preserve_source_ref() {
         .plan_prepare_turn(&handle, "chat-1", "turn-v09", 0, 100)
         .unwrap()
         .expect("prepared packet");
-    let packet = state.apply_prepare_turn(prepared);
+    let packet = state.apply_prepare_turn(prepared, 100).unwrap();
     let final_req_body = b"final-request-v09".to_vec();
     let receipt = HostVisualDeliveryReceipt {
         packet_id: packet.packet_id.clone(),
@@ -718,7 +718,7 @@ fn v11_trap_c_live_observation_refresh_batch_lock_order_and_frame_stream_dedup()
     // Phase 3: apply_prepare_turn refreshes live observation/retain_media/independent_persisted!
     {
         let mut state = coordinator.lock_state().unwrap();
-        state.apply_prepare_turn(prepared);
+        state.apply_prepare_turn(prepared, 100).unwrap();
         let taints = state.tainted_turns.get("turn-trap-c").unwrap();
         let stream_taint = taints.iter().find(|t| t.input_id == "in-stream").unwrap();
         assert_eq!(
@@ -857,10 +857,11 @@ fn v14_verify_turn_external_content_manifest_indexed_and_binary_search_parity() 
         owner_revision: 1,
     };
     {
+        let now_secs = runtime.config.clock.now_secs();
         let mut state = runtime.perception.lock_state().unwrap();
         let (slot, _) = state
             .replay_receipts
-            .get_or_insert_default_bounded("turn-v14", 100, 256, 1800);
+            .get_or_insert_default_bounded("turn-v14", now_secs, 256, 1800);
         slot.unwrap().uses.push(VisualReplayUse {
             source: replayed_source.clone(),
             owner: replayed_owner,
@@ -937,4 +938,172 @@ fn v14_verify_turn_external_content_manifest_indexed_and_binary_search_parity() 
     assert!(runtime
         .verify_turn_external_content_manifest("turn-v14", &omitted)
         .is_err());
+}
+
+#[test]
+fn v15_apply_prepare_turn_rejects_expired_input_and_prune_sweeps_orphan_sdk_prepared_packets() {
+    let mut state = RuntimePerceptionState::default();
+    state.budget.max_runtime_media_bytes = 64 * 1024;
+    state.budget.max_frames_per_stream = 8;
+    state.budget.max_tracked_turns = 16;
+    state.budget.media_ttl_secs = 10;
+    state.budget.turn_state_ttl_secs = 0; // infinite turn TTL proves orphan sweep does not rely on turn TTL
+    let handle = state
+        .register_host("host-1".into(), Some("cam-0".into()))
+        .unwrap();
+    state
+        .set_tool_registry(
+            &handle,
+            camera_snapshot(1, 1, PerceptionCapabilityState::Available),
+        )
+        .unwrap();
+    let key = PerceptionSourceKey {
+        subject_incarnation: 1,
+        host_id: "host-1".into(),
+        device_id: Some("cam-0".into()),
+        source_id: "src-v15".into(),
+        source_generation: 1,
+    };
+    let scope = scope_for("space:owner-default", "subject-default", "chat-1", None);
+    state
+        .authorize_source(
+            &handle,
+            VisualSourceAuthorization {
+                source_key: key.clone(),
+                source_kind: PerceptionSourceKind::HostVisualObservation,
+                revoke_epoch: 0,
+                authorization_generation: 1,
+                retention_ceiling: PerceptionRetentionCeiling::DurableMedia,
+                user_consent_attested: true,
+                user_attachment: None,
+                audio_free_video_sha256: None,
+            },
+        )
+        .unwrap();
+    state
+        .submit_visual(
+            &handle,
+            image_envelope("in-exp", key.clone(), scope.clone(), 0, tiny_png(128)),
+            PerceptionRetentionCeiling::DurableMedia,
+            VisualTurnPosition::BeforeFirstAssistant,
+            None,
+            100,
+        )
+        .unwrap();
+
+    // 1. Plan at t=100, then commit after media_ttl_secs elapses (t=120):
+    // apply_prepare_turn must reject and leave zero zombie packets and zero tainted_turns!
+    let prepared_expired = state
+        .plan_prepare_turn(&handle, "chat-1", "turn-exp", 0, 100)
+        .unwrap()
+        .expect("prepared");
+    assert!(state.apply_prepare_turn(prepared_expired, 120).is_err());
+    assert!(state.packets.is_empty(), "must not insert zombie packet");
+    assert!(
+        state.tainted_turns.get("turn-exp").is_none(),
+        "must not mutate tainted_turns on rejected commit"
+    );
+
+    // 2. Re-submit at t=200, prepare packet, then manually drop active entry and run prune_expired:
+    // prune_expired must sweep orphan SdkPrepared packets even when expired active list is empty.
+    state
+        .submit_visual(
+            &handle,
+            image_envelope("in-orphan", key, scope, 0, tiny_png(128)),
+            PerceptionRetentionCeiling::DurableMedia,
+            VisualTurnPosition::BeforeFirstAssistant,
+            None,
+            200,
+        )
+        .unwrap();
+    let prepared_live = state
+        .plan_prepare_turn(&handle, "chat-1", "turn-orphan", 0, 200)
+        .unwrap()
+        .expect("prepared live");
+    let packet = state.apply_prepare_turn(prepared_live, 200).unwrap();
+    assert!(state.packets.contains_key(&packet.packet_id));
+    state.active.clear();
+    state.media_bytes = 0;
+    state.prune_expired(201);
+    assert!(
+        !state.packets.contains_key(&packet.packet_id),
+        "prune_expired must sweep orphan SdkPrepared packet"
+    );
+}
+
+#[test]
+fn v16_apply_submit_visual_rejects_dynamic_budget_shrink_without_wiping_active_entries() {
+    let mut state = RuntimePerceptionState::default();
+    state.budget.max_runtime_media_bytes = 1024;
+    state.budget.max_frames_per_stream = 8;
+    state.budget.max_tracked_turns = 16;
+    state.budget.media_ttl_secs = 60;
+    let handle = state
+        .register_host("host-1".into(), Some("cam-0".into()))
+        .unwrap();
+    state
+        .set_tool_registry(
+            &handle,
+            camera_snapshot(1, 1, PerceptionCapabilityState::Available),
+        )
+        .unwrap();
+    let key = PerceptionSourceKey {
+        subject_incarnation: 1,
+        host_id: "host-1".into(),
+        device_id: Some("cam-0".into()),
+        source_id: "src-v16".into(),
+        source_generation: 1,
+    };
+    let scope = scope_for("space:owner-default", "subject-default", "chat-1", None);
+    state
+        .authorize_source(
+            &handle,
+            VisualSourceAuthorization {
+                source_key: key.clone(),
+                source_kind: PerceptionSourceKind::HostVisualObservation,
+                revoke_epoch: 0,
+                authorization_generation: 1,
+                retention_ceiling: PerceptionRetentionCeiling::CurrentTurn,
+                user_consent_attested: true,
+                user_attachment: None,
+                audio_free_video_sha256: None,
+            },
+        )
+        .unwrap();
+    state
+        .submit_visual(
+            &handle,
+            image_envelope("in-existing", key.clone(), scope.clone(), 0, tiny_png(128)),
+            PerceptionRetentionCeiling::CurrentTurn,
+            VisualTurnPosition::BeforeFirstAssistant,
+            None,
+            100,
+        )
+        .unwrap();
+    let existing_bytes = state.media_bytes;
+
+    // Plan a 512-byte submission while max_runtime_media_bytes is 1024.
+    let prepared = state
+        .plan_submit_visual(
+            &handle,
+            image_envelope("in-too-big", key, scope, 0, tiny_png(512)),
+            PerceptionRetentionCeiling::CurrentTurn,
+            VisualTurnPosition::BeforeFirstAssistant,
+            None,
+            101,
+        )
+        .unwrap();
+    // Simulate dynamic budget shrink during Phase-2 Store I/O.
+    state.budget.max_runtime_media_bytes = 256;
+    let err = state
+        .apply_submit_visual(prepared)
+        .expect_err("shrunk budget must reject oversized submission");
+    assert!(err.to_string().contains("Runtime budget"), "{err}");
+    assert_eq!(
+        state.active.len(),
+        1,
+        "valid existing active entry must NOT be wiped"
+    );
+    assert_eq!(state.active[0].input_id, "in-existing");
+    assert_eq!(state.media_bytes, existing_bytes);
 }

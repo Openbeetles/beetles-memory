@@ -5,7 +5,7 @@
 //! without duplicating the ~450 B struct on an Xtensa 2048 B stack frame.
 
 use super::{
-    PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceErrorClassV2,
+    is_sha256_digest, PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceErrorClassV2,
     PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceExecutionBlockAuthorityV1,
     PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceFailureCode,
     PostTurnGovernanceFailureStage, PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
@@ -49,6 +49,48 @@ fn same_block_authority_semantics(
         }
         _ => false,
     }
+}
+
+fn validate_block_transition_inputs(
+    status: PostTurnGovernanceJobStatusV2,
+    reason: &str,
+    execution_block_authority: Option<&PostTurnGovernanceExecutionBlockAuthorityV1>,
+    stage: &'static str,
+) -> Result<()> {
+    if !matches!(
+        status,
+        PostTurnGovernanceJobStatusV2::BlockedConfiguration
+            | PostTurnGovernanceJobStatusV2::BlockedCapability
+            | PostTurnGovernanceJobStatusV2::BlockedPolicy
+    ) || reason.trim().is_empty()
+        || reason.chars().count() > MAX_POST_TURN_GOVERNANCE_ERROR_CHARS
+    {
+        return Err(Error::invalid_input(
+            stage,
+            "typed blocked status and bounded reason are required",
+        ));
+    }
+    if let Some(authority) = execution_block_authority {
+        authority.validate()?;
+        if status != authority.typed_block_reason.blocked_status()
+            || reason != authority.typed_block_reason.as_str()
+        {
+            return Err(Error::invalid_input(
+                stage,
+                "execution block authority differs from blocked job state",
+            ));
+        }
+    } else if matches!(
+        status,
+        PostTurnGovernanceJobStatusV2::BlockedConfiguration
+            | PostTurnGovernanceJobStatusV2::BlockedPolicy
+    ) {
+        return Err(Error::invalid_input(
+            stage,
+            "configuration or policy block requires execution block authority",
+        ));
+    }
+    Ok(())
 }
 
 impl PostTurnGovernanceJob {
@@ -151,6 +193,12 @@ impl PostTurnGovernanceJob {
                     "execution binding differs from the durable job authority",
                 ));
             }
+        }
+        if authority.privacy_authority != self.privacy_authority {
+            return Err(Error::invalid_input(
+                STAGE,
+                "attempt privacy authority differs from the pinned policy",
+            ));
         }
         let next_attempt_count = self
             .attempt_count
@@ -271,21 +319,12 @@ impl PostTurnGovernanceJob {
         now_secs: u64,
     ) -> Result<bool> {
         const STAGE: &str = "post_turn_governance_block";
-        if !matches!(
+        validate_block_transition_inputs(
             status,
-            PostTurnGovernanceJobStatusV2::BlockedConfiguration
-                | PostTurnGovernanceJobStatusV2::BlockedCapability
-                | PostTurnGovernanceJobStatusV2::BlockedPolicy
-        ) || reason.trim().is_empty()
-        {
-            return Err(Error::invalid_input(
-                STAGE,
-                "typed blocked status and reason are required",
-            ));
-        }
-        if let Some(authority) = &execution_block_authority {
-            authority.validate()?;
-        }
+            reason,
+            execution_block_authority.as_ref(),
+            STAGE,
+        )?;
         if self.status == status
             && self.blocking_reason.as_deref() == Some(reason)
             && same_block_authority_semantics(
@@ -328,18 +367,12 @@ impl PostTurnGovernanceJob {
         now_secs: u64,
     ) -> Result<()> {
         const STAGE: &str = "post_turn_governance_block_claimed";
-        if !matches!(
+        validate_block_transition_inputs(
             status,
-            PostTurnGovernanceJobStatusV2::BlockedConfiguration
-                | PostTurnGovernanceJobStatusV2::BlockedCapability
-                | PostTurnGovernanceJobStatusV2::BlockedPolicy
-        ) || reason.trim().is_empty()
-        {
-            return Err(Error::invalid_input(
-                STAGE,
-                "typed blocked status and reason are required",
-            ));
-        }
+            reason,
+            execution_block_authority.as_ref(),
+            STAGE,
+        )?;
         self.ensure_active_unexpired_lease(
             lease_owner,
             lease_epoch,
@@ -556,10 +589,13 @@ impl PostTurnGovernanceJob {
         now_secs: u64,
     ) -> Result<()> {
         const STAGE: &str = "post_turn_governance_fail";
-        if error_class.is_retryable() || reason.trim().is_empty() {
+        if error_class.is_retryable()
+            || reason.trim().is_empty()
+            || reason.chars().count() > MAX_POST_TURN_GOVERNANCE_ERROR_CHARS
+        {
             return Err(Error::invalid_input(
                 STAGE,
-                "non-retryable error class and reason are required",
+                "non-retryable error class and bounded reason are required",
             ));
         }
         self.ensure_active_unexpired_lease(
@@ -601,6 +637,21 @@ impl PostTurnGovernanceJob {
             STAGE,
             "completion authority differs from the active lease",
         )?;
+        if !is_sha256_digest(&receipt.receipt_id)
+            || receipt.semantic_transaction_id.trim().is_empty()
+            || !is_sha256_digest(&receipt.mutation_plan_digest)
+            || !is_sha256_digest(&receipt.memory_post_image_digest)
+            || receipt.completed_at == 0
+        {
+            return Err(Error::invalid_input(STAGE, "completion receipt is invalid"));
+        }
+        receipt.decision_summary.validate()?;
+        if receipt.receipt_id != receipt.canonical_receipt_id(&self.job_id)? {
+            return Err(Error::invalid_input(
+                STAGE,
+                "completion receipt identity differs from its canonical payload",
+            ));
+        }
         self.bump_state_revision(STAGE)?;
         let ts = monotonic_job_ts(now_secs, self.updated_at);
         self.status = PostTurnGovernanceJobStatusV2::Succeeded;

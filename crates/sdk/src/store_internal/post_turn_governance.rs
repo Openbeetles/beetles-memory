@@ -1138,7 +1138,7 @@ fn plan_governance_job_completion(
         transaction_id.clone(),
         mutation_plan_digest,
         memory_post_image_digest,
-        now_secs.max(1),
+        bm_core::memory::monotonic_job_ts(now_secs, before_job.updated_at),
         decision_summary,
         method_application,
     )?;

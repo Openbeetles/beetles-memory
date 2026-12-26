@@ -636,12 +636,12 @@ impl RuntimePerceptionState {
             .collect()
     }
 
-    pub(crate) fn visual_views(&mut self, now_secs: u64) -> Vec<VisualView> {
-        self.prune_expired(now_secs);
+    pub(crate) fn visual_views(&self, now_secs: u64) -> Vec<VisualView> {
         self.active
             .iter()
             .filter(|entry| {
-                entry.delivery_attested
+                !self.is_active_expired(entry, now_secs)
+                    && entry.delivery_attested
                     && self
                         .sources
                         .get(&SourceIdentity::from_key(&entry.source_key))
@@ -671,7 +671,7 @@ impl RuntimePerceptionState {
             capture_context,
             now_secs,
         )?;
-        Ok(self.apply_submit_visual(prepared))
+        self.apply_submit_visual(prepared)
     }
 
     pub(crate) fn attest_host_send(
@@ -875,7 +875,7 @@ impl RuntimePerceptionState {
     }
 
     pub(crate) fn turn_sources(
-        &mut self,
+        &self,
         turn_id: &str,
         now_secs: u64,
     ) -> Vec<(
@@ -883,9 +883,8 @@ impl RuntimePerceptionState {
         PerceptionRetentionCeiling,
         Option<String>,
     )> {
-        self.prune_expired(now_secs);
         self.tainted_turns
-            .get(turn_id)
+            .get_unexpired(turn_id, now_secs, self.budget.turn_state_ttl_secs)
             .into_iter()
             .flat_map(|taints| taints.iter())
             .map(|taint| {
@@ -911,7 +910,10 @@ impl RuntimePerceptionState {
         now_secs: u64,
         include_media_bytes: bool,
     ) -> Result<VisualTurnEpisodeCandidates> {
-        let Some(taints) = self.tainted_turns.get(turn_id) else {
+        let Some(taints) =
+            self.tainted_turns
+                .get_unexpired(turn_id, now_secs, self.budget.turn_state_ttl_secs)
+        else {
             return Ok((None, Vec::new()));
         };
         let retention = taints
@@ -1256,17 +1258,25 @@ impl RuntimePerceptionState {
             })
             .map(|entry| entry.input_id.clone())
             .collect();
-        if expired.is_empty() {
-            return;
+        if !expired.is_empty() {
+            self.active.retain(|entry| {
+                let keep = !expired.contains(&entry.input_id);
+                if !keep {
+                    self.media_bytes = self.media_bytes.saturating_sub(entry.media_bytes);
+                }
+                keep
+            });
+            self.remove_packets_using_inputs(&expired);
         }
-        self.active.retain(|entry| {
-            let keep = !expired.contains(&entry.input_id);
-            if !keep {
-                self.media_bytes = self.media_bytes.saturating_sub(entry.media_bytes);
-            }
-            keep
+        // Sweep any orphan SdkPrepared packets whose referenced inputs are no longer in `active`.
+        self.packets.retain(|_, packet| {
+            packet.level != VisualDeliveryProofLevel::SdkPrepared
+                || packet.packet.parts.iter().all(|part| {
+                    self.active
+                        .iter()
+                        .any(|entry| entry.input_id == part.input_id)
+                })
         });
-        self.remove_packets_using_inputs(&expired);
     }
 
     pub(crate) fn clear_settled_turn(&mut self, turn_id: &str) {
@@ -1387,18 +1397,17 @@ impl RuntimePerceptionState {
     }
 
     pub(crate) fn ephemeral_context(
-        &mut self,
+        &self,
         now_secs: u64,
     ) -> (Vec<SessionMessage>, Vec<PerceptionSourceKey>) {
-        self.prune_expired(now_secs);
-        let messages = self
-            .ephemeral_turns
-            .iter()
+        let live_turns = self.ephemeral_turns.iter().filter(|turn| {
+            now_secs.saturating_sub(turn.admitted_at_secs) < self.budget.ephemeral_ttl_secs
+        });
+        let messages = live_turns
+            .clone()
             .flat_map(|turn| turn.messages.clone())
             .collect();
-        let mut source_keys = self
-            .ephemeral_turns
-            .iter()
+        let mut source_keys = live_turns
             .flat_map(|turn| turn.source_keys.clone())
             .collect::<Vec<_>>();
         source_keys.compact_sort_by(|left, right| {

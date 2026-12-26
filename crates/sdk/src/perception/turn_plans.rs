@@ -43,7 +43,7 @@ pub(super) struct PreparedTurnDelivery {
 }
 
 impl RuntimePerceptionState {
-    fn is_active_expired(&self, entry: &ActiveVisual, now_secs: u64) -> bool {
+    pub(super) fn is_active_expired(&self, entry: &ActiveVisual, now_secs: u64) -> bool {
         now_secs.saturating_sub(entry.admitted_at_secs) >= self.budget.media_ttl_secs
     }
 
@@ -205,8 +205,25 @@ impl RuntimePerceptionState {
     pub(super) fn apply_submit_visual(
         &mut self,
         prepared: PreparedVisualSubmission,
-    ) -> VisualSubmissionReport {
+    ) -> Result<VisualSubmissionReport> {
         self.prune_expired(prepared.now_secs);
+        if prepared.parts.len() > self.budget.max_frames_per_stream {
+            return Err(invalid("visual stream frame count exceeds Runtime budget"));
+        }
+        if prepared.media_bytes > self.budget.max_runtime_media_bytes {
+            return Err(invalid("visual media bytes exceed Runtime budget"));
+        }
+        let mut evicted_input_ids = Vec::new();
+        while self.media_bytes.saturating_add(prepared.media_bytes)
+            > self.budget.max_runtime_media_bytes
+            || self.active.len() >= MAX_ACTIVE_INPUTS
+        {
+            let Some(old) = self.active.pop_front() else {
+                return Err(invalid("visual Runtime media capacity is unavailable"));
+            };
+            self.media_bytes = self.media_bytes.saturating_sub(old.media_bytes);
+            evicted_input_ids.push(old.input_id);
+        }
         let epoch = self
             .sources
             .entry(prepared.source_identity)
@@ -220,17 +237,6 @@ impl RuntimePerceptionState {
         epoch.generation = prepared.source_key.source_generation;
         epoch.revoked = false;
         epoch.kind = Some(prepared.source_kind);
-        let mut evicted_input_ids = Vec::new();
-        while self.media_bytes.saturating_add(prepared.media_bytes)
-            > self.budget.max_runtime_media_bytes
-            || self.active.len() >= MAX_ACTIVE_INPUTS
-        {
-            let Some(old) = self.active.pop_front() else {
-                break;
-            };
-            self.media_bytes = self.media_bytes.saturating_sub(old.media_bytes);
-            evicted_input_ids.push(old.input_id);
-        }
         self.remove_packets_using_inputs(&evicted_input_ids);
         self.next_revision = self.next_revision.saturating_add(1);
         let revision = self.next_revision;
@@ -301,12 +307,12 @@ impl RuntimePerceptionState {
             }
             self.remove_packets_for_turns(&evicted_turns);
         }
-        VisualSubmissionReport {
+        Ok(VisualSubmissionReport {
             input_id,
             revision,
             admitted_media_bytes: media_bytes,
             evicted_input_ids,
-        }
+        })
     }
 
     pub(super) fn plan_prepare_turn(
@@ -473,27 +479,41 @@ impl RuntimePerceptionState {
     pub(super) fn apply_prepare_turn(
         &mut self,
         prepared: PreparedTurnDelivery,
-    ) -> ProviderVisualDeliveryPacket {
-        self.prune_expired(prepared.now_secs);
+        commit_now_secs: u64,
+    ) -> Result<ProviderVisualDeliveryPacket> {
+        let effective_now = commit_now_secs.max(prepared.now_secs);
+        self.prune_expired(effective_now);
         let max_turns = self.budget.max_tracked_turns;
         let ttl_secs = self.budget.turn_state_ttl_secs;
         let mut refreshed_taints = prepared.new_taints;
-        // Trap C: refresh observation/retain_media/independent_persisted from live `active`
-        // so concurrent observation updates during unlocked Store I/O are never lost.
+        // Trap C + TOCTOU guard: verify every prepared input is still live in `active`
+        // and refresh observation/retain_media/independent_persisted BEFORE mutating state.
         for taint in &mut refreshed_taints {
-            if let Some(live) = self.active.iter().find(|entry| {
+            let Some(live) = self.active.iter().find(|entry| {
                 entry.input_id == taint.input_id
                     && entry.source_key == taint.source_key
                     && entry.revoke_epoch == taint.revoke_epoch
-            }) {
-                taint.observation.clone_from(&live.observation);
-                taint.retain_media = live.retain_media;
-                taint.independent_persisted = live.independent_persisted;
-            }
+            }) else {
+                return Err(invalid(
+                    "prepared visual input expired or was revoked before commit",
+                ));
+            };
+            taint.observation.clone_from(&live.observation);
+            taint.retain_media = live.retain_media;
+            taint.independent_persisted = live.independent_persisted;
+        }
+        if !prepared.packet.parts.iter().all(|part| {
+            self.active
+                .iter()
+                .any(|entry| entry.input_id == part.input_id && entry.source_key == part.source_key)
+        }) {
+            return Err(invalid(
+                "prepared visual packet input expired or was evicted before commit",
+            ));
         }
         let (slot, evicted_turns) = self.tainted_turns.get_or_insert_default_bounded(
             &prepared.turn_id,
-            prepared.now_secs,
+            effective_now,
             max_turns,
             ttl_secs,
         );
@@ -518,6 +538,6 @@ impl RuntimePerceptionState {
                 final_request_sha256: None,
                 response_sha256: None,
             });
-        prepared.packet
+        Ok(prepared.packet)
     }
 }

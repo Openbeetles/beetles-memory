@@ -255,6 +255,7 @@ impl MemoryRuntime {
         {
             return Ok(());
         }
+        let _gate = self.perception.lock_mutation_gate()?;
         for use_ in &uses {
             use_.source.validate_contract()?;
             if use_.source.memory_space_id != self.config.memory_space_id
@@ -402,10 +403,11 @@ impl MemoryRuntime {
         &self,
         turn_id: &str,
     ) -> Result<Option<(Vec<VisualReplayUse>, bool, bool)>> {
-        Ok(self
-            .perception_state_raw()?
+        let now_secs = self.config.clock.now_secs();
+        let state = self.perception_state_raw()?;
+        Ok(state
             .replay_receipts
-            .get(turn_id)
+            .get_unexpired(turn_id, now_secs, state.budget.turn_state_ttl_secs)
             .map(|receipt| {
                 (
                     receipt.uses.clone(),
@@ -620,8 +622,10 @@ impl MemoryRuntime {
         manifest: TranscriptExternalContentManifestV1,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
-        self.verify_turn_external_content_manifest(turn_id, &manifest)?;
+        let _gate = self.perception.lock_mutation_gate()?;
         let now_secs = self.config.clock.now_secs();
+        self.perception_state_with_budget()?.prune_expired(now_secs);
+        self.verify_turn_external_content_manifest(turn_id, &manifest)?;
         let mut state = self.perception_state_with_budget()?;
         state.validate_handle(handle)?;
         if let Some((existing_handle, existing)) = state.external_content_manifests.get(turn_id) {
@@ -959,7 +963,7 @@ impl MemoryRuntime {
                 now_secs,
             )?;
         }
-        let report = self.perception_state_raw()?.apply_submit_visual(prepared);
+        let report = self.perception_state_raw()?.apply_submit_visual(prepared)?;
         Ok(report)
     }
 
@@ -1253,7 +1257,7 @@ impl MemoryRuntime {
     pub fn current_visual_views(&self) -> Result<Vec<VisualView>> {
         self.ensure_visual_sdk_profile()?;
         Ok(self
-            .perception_state_with_budget()?
+            .perception_state_raw()?
             .visual_views(self.config.clock.now_secs()))
     }
 
@@ -1300,7 +1304,7 @@ impl MemoryRuntime {
             return Ok((Vec::new(), Vec::new()));
         }
         Ok(self
-            .perception_state_with_budget()?
+            .perception_state_raw()?
             .ephemeral_context(self.config.clock.now_secs()))
     }
 
@@ -1355,7 +1359,7 @@ impl MemoryRuntime {
         )>,
     > {
         Ok(self
-            .perception_state_with_budget()?
+            .perception_state_raw()?
             .turn_sources(turn_id, self.config.clock.now_secs()))
     }
 
@@ -1367,9 +1371,11 @@ impl MemoryRuntime {
         let marker = self.visual_turn_persisted_taint(turn_id)?;
         let replay = self.visual_replay_receipt(turn_id)?;
         let now_secs = self.config.clock.now_secs();
-        let (ram_retention, episodes) = self
-            .perception_state_with_budget()?
-            .turn_episode_candidates(turn_id, now_secs, include_media_bytes)?;
+        let (ram_retention, episodes) = self.perception_state_raw()?.turn_episode_candidates(
+            turn_id,
+            now_secs,
+            include_media_bytes,
+        )?;
         for (intake, _) in &episodes {
             let scope = PerceptionScope {
                 memory_space_id: intake.episode.memory_space_id.clone(),
@@ -1404,16 +1410,17 @@ impl MemoryRuntime {
         if marker.retention_ceiling == PerceptionRetentionCeiling::CurrentTurn {
             return Ok((Some(PerceptionRetentionCeiling::CurrentTurn), Vec::new()));
         }
-        let mut commitments = self
-            .perception_state_raw()?
+        let state = self.perception_state_raw()?;
+        let mut commitments = state
             .tainted_turns
-            .get(turn_id)
+            .get_unexpired(turn_id, now_secs, state.budget.turn_state_ttl_secs)
             .into_iter()
             .flatten()
             .map(|taint| {
                 perception_source_commitment(&taint.source_key, &taint.input_id, taint.revoke_epoch)
             })
             .collect::<Result<Vec<_>>>()?;
+        drop(state);
         if let Some((uses, _, _)) = &replay {
             commitments.extend(
                 uses.iter()
@@ -1512,7 +1519,10 @@ impl MemoryRuntime {
                 now_secs,
             )?;
         }
-        let packet = self.perception_state_raw()?.apply_prepare_turn(prepared);
+        let commit_now_secs = self.config.clock.now_secs();
+        let packet = self
+            .perception_state_raw()?
+            .apply_prepare_turn(prepared, commit_now_secs)?;
         Ok(Some(packet))
     }
 

@@ -2094,4 +2094,154 @@ mod transcript_commitment_tests {
         .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(digests.len(), 4);
     }
+
+    #[test]
+    fn post_turn_governance_transitions_leave_job_unchanged_on_validation_error() {
+        let identity = PostTurnGovernanceIdentityV2::new(
+            "space-1",
+            "subject-1",
+            "sdk.direct",
+            "conv-1",
+            "turn-atomic-1",
+            "req-1",
+        )
+        .unwrap();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let other_digest = format!("sha256:{}", "b".repeat(64));
+        let privacy = PostTurnGovernancePrivacyAuthorityV1 {
+            policy_schema_version: 1,
+            exact_policy_digest: digest.clone(),
+        };
+        let wrong_privacy = PostTurnGovernancePrivacyAuthorityV1 {
+            policy_schema_version: 1,
+            exact_policy_digest: other_digest.clone(),
+        };
+
+        let mut pending = PostTurnGovernanceJob::pending(
+            identity,
+            1,
+            digest.clone(),
+            digest.clone(),
+            PostTurnGovernanceExecutionBindingV1::Unbound,
+            privacy.clone(),
+            Vec::new(),
+            0,
+            3,
+            100,
+        )
+        .unwrap();
+
+        // 1. apply_claim with mismatched privacy_authority must fail without mutating pending.
+        let bad_authority = PostTurnGovernanceAttemptAuthorityV3 {
+            binding_id: "cfg-1".into(),
+            binding_revision: 1,
+            model_id: "gpt-5.4-mini".into(),
+            privacy_authority: wrong_privacy,
+            transcript_lifecycle_revision: 1,
+            disclosure_authority_digest: digest.clone(),
+        };
+        let snap = pending.clone();
+        assert!(pending
+            .apply_claim("worker-1", 200, bad_authority, 105)
+            .is_err());
+        assert_eq!(pending, snap);
+
+        // 2. apply_block with missing block authority for BlockedConfiguration or overlong reason.
+        let snap = pending.clone();
+        assert!(pending
+            .apply_block(
+                PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+                "binding_unavailable",
+                None,
+                106,
+            )
+            .is_err());
+        assert_eq!(pending, snap);
+
+        let overlong = "x".repeat(MAX_POST_TURN_GOVERNANCE_ERROR_CHARS + 1);
+        assert!(pending
+            .apply_block(
+                PostTurnGovernanceJobStatusV2::BlockedCapability,
+                &overlong,
+                None,
+                106,
+            )
+            .is_err());
+        assert_eq!(pending, snap);
+
+        // Claim cleanly so we can test leased transitions.
+        let good_authority = PostTurnGovernanceAttemptAuthorityV3 {
+            binding_id: "cfg-1".into(),
+            binding_revision: 1,
+            model_id: "gpt-5.4-mini".into(),
+            privacy_authority: privacy,
+            transcript_lifecycle_revision: 1,
+            disclosure_authority_digest: digest.clone(),
+        };
+        pending
+            .apply_claim("worker-1", 200, good_authority, 110)
+            .unwrap();
+
+        // 3. apply_block_claimed with missing authority or overlong reason leaves leased job intact.
+        let leased_snap = pending.clone();
+        assert!(pending
+            .apply_block_claimed(
+                "worker-1",
+                1,
+                PostTurnGovernanceJobStatusV2::BlockedPolicy,
+                "provider_permission_denied",
+                None,
+                115,
+            )
+            .is_err());
+        assert_eq!(pending, leased_snap);
+
+        assert!(pending
+            .apply_block_claimed(
+                "worker-1",
+                1,
+                PostTurnGovernanceJobStatusV2::BlockedCapability,
+                &overlong,
+                None,
+                115,
+            )
+            .is_err());
+        assert_eq!(pending, leased_snap);
+
+        // 4. apply_dead_letter with overlong reason leaves leased job intact.
+        assert!(pending
+            .apply_dead_letter(
+                "worker-1",
+                1,
+                PostTurnGovernanceErrorClassV2::MalformedModelOutput,
+                PostTurnGovernanceFailureStage::ModelResponseDecode,
+                PostTurnGovernanceFailureCode::ResponseJsonInvalid,
+                &overlong,
+                116,
+            )
+            .is_err());
+        assert_eq!(pending, leased_snap);
+
+        // 5. apply_complete with invalid receipt leaves leased job intact.
+        let bad_receipt = PostTurnGovernanceReceiptV4 {
+            receipt_id: other_digest,
+            semantic_transaction_id: "tx-bad".into(),
+            mutation_plan_digest: digest.clone(),
+            memory_post_image_digest: digest.clone(),
+            completed_at: 117,
+            decision_summary: PostTurnGovernanceDecisionSummaryV1 {
+                accepted_count: 0,
+                rejected_count: 0,
+                deferred_count: 0,
+                disposition: PostTurnGovernanceDecisionDispositionV1::NoCandidates,
+                plane_count: 0,
+                plane_digest: digest,
+            },
+            method_application: PostTurnGovernanceMethodApplicationV1::None,
+        };
+        assert!(pending
+            .apply_complete("worker-1", 1, bad_receipt, 117)
+            .is_err());
+        assert_eq!(pending, leased_snap);
+    }
 }

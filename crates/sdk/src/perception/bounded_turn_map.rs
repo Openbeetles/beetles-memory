@@ -52,6 +52,14 @@ impl<V> BoundedTurnMap<V> {
         self.entries.get(turn_id).map(|entry| &entry.value)
     }
 
+    pub(crate) fn get_unexpired(&self, turn_id: &str, now_secs: u64, ttl_secs: u64) -> Option<&V> {
+        let entry = self.entries.get(turn_id)?;
+        if ttl_secs > 0 && now_secs.saturating_sub(entry.touched_at_secs) >= ttl_secs {
+            return None;
+        }
+        Some(&entry.value)
+    }
+
     pub(crate) fn get_mut(&mut self, turn_id: &str) -> Option<&mut V> {
         self.entries.get_mut(turn_id).map(|entry| &mut entry.value)
     }
