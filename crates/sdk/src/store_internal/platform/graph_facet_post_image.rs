@@ -162,10 +162,8 @@ fn graph_post_image_in_tx(
     if source_withdrawal {
         for ((namespace, key), value) in &after.json {
             if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE
-                && bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(
-                    &value,
-                )
-                .is_ok_and(|manifest| manifest.memory_space_id == batch.scope.memory_space_id)
+                && bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(value)
+                    .is_ok_and(|manifest| manifest.memory_space_id == batch.scope.memory_space_id)
             {
                 manifest_keys.insert(key.clone());
             }
@@ -1153,7 +1151,7 @@ pub(super) fn append_thick_long_term_source_dependencies(
             if expand_all_facet_postings {
                 if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     MemoryFacetIndexManifest,
-                >(&value)
+                >(value)
                 {
                     reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
                         (
@@ -1210,7 +1208,7 @@ pub(super) fn append_thick_transaction_dependency_reads(
             if batch_withdraws_transcript_sources(batch) {
                 if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     MemoryFacetIndexManifest,
-                >(&value)
+                >(value)
                 {
                     for owner in manifest.owner_versions {
                         reads.insert((

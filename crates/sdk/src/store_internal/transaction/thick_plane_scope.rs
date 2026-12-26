@@ -12,7 +12,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_EPISODE_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 super::super::perception::PerceptionEpisodeEvidenceV1,
-            >(&value)
+            >(value)
             .is_ok_and(|episode| {
                 episode.memory_space_id == scope.memory_space_id
                     && episode.subject_id == mounted_subject_id
@@ -22,7 +22,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::PerceptionSourceDependentsRootV1,
-            >(&value)
+            >(value)
             .is_ok_and(|root| {
                 root.source.memory_space_id == scope.memory_space_id
                     && root.source.subject_id == mounted_subject_id
@@ -39,7 +39,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 super::super::perception::PerceptionSourceAuthorizationV1,
-            >(&value)
+            >(value)
             .is_ok_and(|authorization| {
                 authorization.memory_space_id == scope.memory_space_id
                     && authorization.subject_id == mounted_subject_id
@@ -49,7 +49,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 super::super::perception::PerceptionHistoricalAuthorizationV1,
-            >(&value)
+            >(value)
             .is_ok_and(|historical| {
                 historical.source.memory_space_id == scope.memory_space_id
                     && historical.source.subject_id == mounted_subject_id
@@ -60,7 +60,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 super::super::perception::PerceptionSourceEpisodeCountV1,
-            >(&value)
+            >(value)
             .is_ok_and(|count| {
                 count.memory_space_id == scope.memory_space_id
                     && count.subject_id == mounted_subject_id
@@ -70,7 +70,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::perception::PERCEPTION_TURN_TAINT_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 super::super::perception::PerceptionTurnTaintV1,
-            >(&value)
+            >(value)
             .is_ok_and(|taint| {
                 taint.memory_space_id == scope.memory_space_id
                     && taint.subject_id == mounted_subject_id
@@ -79,7 +79,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         }
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceRevisionMaterialV4>(
-                &value,
+                value,
             )
             .is_ok_and(|material| {
                 material.memory_space_id == scope.memory_space_id
@@ -89,7 +89,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
             })
         }
         AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceOwnerHeadV3>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceOwnerHeadV3>(value)
                 .is_ok_and(|head| {
                     head.memory_space_id == scope.memory_space_id
                         && head.owning_scope.mounted_subject_id() == mounted_subject_id
@@ -99,7 +99,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         }
         AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<AgentToolExperienceScopeManifestV1>(
-                &value,
+                value,
             )
             .is_ok_and(|manifest| {
                 manifest.memory_space_id == scope.memory_space_id
@@ -111,7 +111,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
             })
         }
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackJobV2>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackJobV2>(value)
                 .is_ok_and(|job| {
                     job.work.subject_scope().memory_space_id == scope.memory_space_id
                         && job.work.subject_scope().mounted_subject_id == mounted_subject_id
@@ -122,7 +122,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::ProceduralProducerBindingV1,
-            >(&value)
+            >(value)
             .is_ok_and(|binding| {
                 binding.validate_contract()
                     && binding.spec.scope.memory_space_id == scope.memory_space_id
@@ -135,7 +135,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::ProceduralProducerHeadV1,
-            >(&value)
+            >(value)
             .is_ok_and(|head| {
                 head.validate_contract()
                     && head.scope.memory_space_id == scope.memory_space_id
@@ -146,7 +146,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::ProceduralSubjectValidityRootV1,
-            >(&value)
+            >(value)
             .is_ok_and(|root| {
                 root.scope.memory_space_id == scope.memory_space_id
                     && root.scope.mounted_subject_id == mounted_subject_id
@@ -159,7 +159,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         super::super::schema::PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::ProceduralSubjectInitializationV1,
-            >(&value)
+            >(value)
             .is_ok_and(|material| {
                 material.scope.memory_space_id == scope.memory_space_id
                     && material.scope.mounted_subject_id == mounted_subject_id
@@ -168,7 +168,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
             })
         }
         PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackScopeIndexV2>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackScopeIndexV2>(value)
                 .is_ok_and(|index| {
                     index.memory_space_id == scope.memory_space_id
                         && index.mounted_subject_id == mounted_subject_id
@@ -182,7 +182,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         }
         PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackApplicationLedgerV3>(
-                &value,
+                value,
             )
             .is_ok_and(|ledger| {
                 ledger.identity.memory_space_id == scope.memory_space_id
@@ -193,7 +193,7 @@ pub(super) fn thick_plane_json_belongs_to_scope(
         }
         "memory_facet_indexes" => bm_core::compact_runtime::json::from_value_ref::<
             MemoryFacetIndexDoc,
-        >(&value)
+        >(value)
         .is_ok_and(|facet| {
             let owner_scope_id = match facet.owner_ref.owner_plane {
                 GovernedMemoryOwnerPlane::LongTerm => long_term_owner_id,
@@ -380,7 +380,7 @@ pub fn read_governed_evidence_exact_in_session(
         .as_ref()
         .map(|value| {
             bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceClaimManifest>(
-                &value,
+                value,
             )
             .map_err(|error| Error::config(stage, format!("manifest decode failed: {error}")))
         })
@@ -480,12 +480,11 @@ pub fn read_governed_evidence_exact_in_session(
             .get(&binding.claim_physical_key)
             .and_then(Option::as_ref)
             .ok_or_else(|| Error::config(stage, "manifested evidence claim is missing"))?;
-        let owner = bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(
-            &owner_value,
-        )
-        .map_err(|error| Error::config(stage, format!("owner decode failed: {error}")))?;
+        let owner =
+            bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(owner_value)
+                .map_err(|error| Error::config(stage, format!("owner decode failed: {error}")))?;
         let claim = bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceRef>(
-            &claim_value,
+            claim_value,
         )
         .map_err(|error| Error::config(stage, format!("claim decode failed: {error}")))?;
         validate_governed_evidence_document(&owner)
@@ -536,13 +535,13 @@ pub(super) fn append_thick_scoped_projection_addresses(
     match namespace {
         MEMORY_FACET_POSTING_NAMESPACE if value.get("posting_revisions").is_some() => {
             let manifest =
-                bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexManifest>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexManifest>(value)
                     .map_err(|error| {
-                        Error::config(
-                            "store_scoped_projection",
-                            format!("facet manifest: {error}"),
-                        )
-                    })?;
+                    Error::config(
+                        "store_scoped_projection",
+                        format!("facet manifest: {error}"),
+                    )
+                })?;
             let mounted_subject_id = scope.mounted_subject_id().ok_or_else(|| {
                 Error::config(
                     "store_scoped_projection",
@@ -601,13 +600,13 @@ pub(super) fn append_thick_scoped_projection_addresses(
         }
         "memory_graph_manifests" => {
             let manifest =
-                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphScopeManifest>(value)
                     .map_err(|error| {
-                        Error::config(
-                            "store_scoped_projection",
-                            format!("graph manifest: {error}"),
-                        )
-                    })?;
+                    Error::config(
+                        "store_scoped_projection",
+                        format!("graph manifest: {error}"),
+                    )
+                })?;
             for (dependency_namespace, dependencies) in [
                 ("memory_graph_node_memberships", manifest.node_memberships),
                 ("memory_graph_edge_memberships", manifest.edge_memberships),
@@ -634,7 +633,7 @@ pub(super) fn append_thick_scoped_projection_addresses(
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE => {
             let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 GovernedEvidenceSourceClaimManifest,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     "store_scoped_projection",
@@ -678,7 +677,7 @@ pub(crate) fn scoped_long_term_addresses_from_facet_docs(
         {
             continue;
         }
-        let facet: MemoryFacetIndexDoc = bm_core::compact_runtime::json::from_value_ref(&value)
+        let facet: MemoryFacetIndexDoc = bm_core::compact_runtime::json::from_value_ref(value)
             .map_err(|error| {
                 Error::config(
                     "store_scoped_projection",

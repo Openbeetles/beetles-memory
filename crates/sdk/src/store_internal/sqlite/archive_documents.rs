@@ -25,8 +25,8 @@ fn json(error: serde_json::Error) -> Error {
 fn invalid(code: &'static str) -> Error {
     Error::config_code(STAGE, code)
 }
-fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(json)
+fn decode<T: DeserializeOwned>(value: impl std::borrow::Borrow<Value>) -> Result<T> {
+    bm_core::compact_runtime::json::from_value_ref(value.borrow()).map_err(json)
 }
 fn page_size(capacity: StoreCapacityBudget) -> usize {
     capacity

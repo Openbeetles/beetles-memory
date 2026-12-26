@@ -21,7 +21,7 @@ pub(super) fn validate_recall_index_mutation_closure(
         {
             if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
                 let header: bm_core::memory::TranscriptTurnHeader =
-                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                         Error::config("recall_index_mutation_closure", error.to_string())
                     })?;
                 if header.key.memory_space_id != batch.scope.memory_space_id
@@ -207,10 +207,10 @@ pub(super) fn validate_recall_index_mutation_closure(
         }
     }
 
-    let mut entries_by_index_owner: BTreeMap<
-        (&str, RecallIndexAddressKind, &str, &str),
-        Vec<(&str, &RecallIndexAddress)>,
-    > = BTreeMap::new();
+    type RecallIndexOwnerKey<'a> = (&'a str, RecallIndexAddressKind, &'a str, &'a str);
+    type RecallIndexOwnerEntries<'a> = Vec<(&'a str, &'a RecallIndexAddress)>;
+    let mut entries_by_index_owner: BTreeMap<RecallIndexOwnerKey<'_>, RecallIndexOwnerEntries<'_>> =
+        BTreeMap::new();
     for ((index_ns, root_key), entries) in &indexes {
         for entry in entries {
             entries_by_index_owner
@@ -481,7 +481,7 @@ pub(super) fn expected_json_owner_recall_roots(
             CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
                 let header = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::TranscriptTurnHeader,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config("recall_index_mutation_closure", error.to_string())
                 })?;
@@ -506,12 +506,10 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "conversation_transcript_attr" => {
                 let attr =
-                    bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(
-                        &value,
-                    )
-                    .map_err(|error| {
-                        Error::config("recall_index_mutation_closure", error.to_string())
-                    })?;
+                    bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(value)
+                        .map_err(|error| {
+                            Error::config("recall_index_mutation_closure", error.to_string())
+                        })?;
                 Ok(Some((
                     ConversationTranscriptAuxManifest::build(
                         1,
@@ -528,7 +526,7 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "conversation_transcript_derived_ref" => {
                 let derived =
-                    bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(value)
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
@@ -560,11 +558,10 @@ pub(super) fn expected_json_owner_recall_roots(
                 Ok(Some((stored.scope_index_key()?, true)))
             }
             "task_run" => {
-                let record =
-                    bm_core::compact_runtime::json::from_value_ref::<TaskRunRecord>(&value)
-                        .map_err(|error| {
-                            Error::config("recall_index_mutation_closure", error.to_string())
-                        })?;
+                let record = bm_core::compact_runtime::json::from_value_ref::<TaskRunRecord>(value)
+                    .map_err(|error| {
+                        Error::config("recall_index_mutation_closure", error.to_string())
+                    })?;
                 Ok(Some((
                     ActiveTaskRunByChatIndex::build(
                         1,
@@ -579,7 +576,7 @@ pub(super) fn expected_json_owner_recall_roots(
             }
             "task_learning" => {
                 let record =
-                    bm_core::compact_runtime::json::from_value_ref::<TaskLearningRecord>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<TaskLearningRecord>(value)
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
@@ -830,7 +827,7 @@ pub(super) fn evidence_owner_before_document_for_scope(
             continue;
         }
         let document =
-            bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_evidence_source_ref_closure_invalid",
@@ -891,7 +888,7 @@ pub(super) fn evidence_owner_document_for_mutation(
             ));
         }
     };
-    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
         Error::config(
             "memory_write_transaction_evidence_source_ref_closure_invalid",
             format!("invalid evidence owner document: {error}"),
@@ -1802,8 +1799,7 @@ fn validate_long_term_version_root_post_image_in_tx(
         before,
         after,
         tx_image,
-        memory_space_id,
-        factual_owner_id,
+        (memory_space_id, factual_owner_id),
         max_retained,
         stage,
     )
@@ -1831,7 +1827,7 @@ pub(super) fn validate_long_term_version_scope_image(
         })?;
     let root =
         bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionScopeManifest>(
-            &root_value,
+            root_value,
         )
         .map_err(|error| {
             Error::config(
@@ -1853,7 +1849,7 @@ pub(super) fn validate_long_term_version_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == head_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(value)
                 .map_err(|error| {
                     Error::config(stage, format!("long-term head decode failed: {error}"))
                 })
@@ -1869,7 +1865,7 @@ pub(super) fn validate_long_term_version_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == material_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(value)
                 .map_err(|error| {
                     Error::config(stage, format!("long-term material decode failed: {error}"))
                 })
@@ -1899,7 +1895,7 @@ pub(super) fn validate_long_term_version_scope_image(
         .map(|((_, physical_key), value)| {
             let revision = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryControlRevision,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     stage,
@@ -1958,7 +1954,7 @@ pub(super) fn validate_long_term_version_scope_image(
                 )
             })?;
         let revision =
-            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryControlRevision>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryControlRevision>(value)
                 .map_err(|error| {
                     Error::config(
                         stage,
@@ -2036,28 +2032,28 @@ pub(super) fn validate_long_term_version_store_image(
             namespace if namespace == material_namespace => {
                 let material = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionMaterial,
-                >(&value)
+                >(value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((material.memory_space_id, material.factual_owner_id));
             }
             namespace if namespace == head_namespace => {
                 let head = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryHeadManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((head.memory_space_id, head.factual_owner_id));
             }
             namespace if namespace == root_namespace => {
                 let root = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionScopeManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 scopes.insert((root.memory_space_id, root.factual_owner_id));
             }
             namespace if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE => {
                 let revision = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryControlRevision,
-                >(&value)
+                >(value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 if !matches!(
                     revision.transition.termination,
@@ -2094,7 +2090,7 @@ pub(crate) fn validate_runtime_skill_owner_transitions(
                 continue;
             }
             let decode = |value: &serde_json::Value| {
-                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
                     .map_err(|_| {
                         Error::config(
                             "memory_write_transaction_runtime_skill_post_image_invalid",

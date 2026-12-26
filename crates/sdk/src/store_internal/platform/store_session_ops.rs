@@ -1022,14 +1022,14 @@ impl StorePlatform {
                             MEMORY_MUTATION_RECEIPT_NAMESPACE => {
                                 bm_core::compact_runtime::json::from_value_ref::<
                                     bm_core::memory::MemoryMutationReceipt,
-                                >(&value)
+                                >(value)
                                 .ok()
                                 .map(|receipt| receipt.identity.operation_kind().canonical_key())
                             }
                             MEMORY_MUTATION_AUDIT_NAMESPACE => {
                                 bm_core::compact_runtime::json::from_value_ref::<
                                     bm_core::memory::MemoryMutationAuditRecord,
-                                >(&value)
+                                >(value)
                                 .ok()
                                 .map(|audit| audit.identity.operation_kind().canonical_key())
                             }

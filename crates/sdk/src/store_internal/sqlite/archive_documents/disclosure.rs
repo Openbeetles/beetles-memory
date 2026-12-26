@@ -370,7 +370,7 @@ fn visual_graph(
                 .json
                 .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.to_owned()))
                 .ok_or_else(|| invalid("missing_visual_source_episode"))?;
-            let episode: PerceptionEpisodeEvidenceV1 = decode(value.clone())?;
+            let episode: PerceptionEpisodeEvidenceV1 = decode(value)?;
             let root = owners.expected(key, &episode, &image.state, check)?;
             work.put(
                 PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,

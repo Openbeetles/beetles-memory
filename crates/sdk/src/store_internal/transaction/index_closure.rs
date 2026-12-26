@@ -80,7 +80,7 @@ pub(crate) fn validate_control_plane_manifest_set(
         }
         manifest_count = manifest_count.saturating_add(1);
         let manifest =
-            bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(value)
                 .map_err(|error| {
                     Error::config(
                         "control_plane_scope_manifest",
@@ -190,15 +190,14 @@ pub(crate) fn validate_scoped_control_plane_documents(
         ));
     }
     validate_control_plane_manifest_set(json, max_entries)?;
-    let manifest = bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(
-        &manifest_value,
-    )
-    .map_err(|error| {
-        Error::config(
-            "control_plane_scope_manifest",
-            format!("control-plane manifest decode failed: {error}"),
-        )
-    })?;
+    let manifest =
+        bm_core::compact_runtime::json::from_value_ref::<ControlPlaneScopeManifest>(manifest_value)
+            .map_err(|error| {
+                Error::config(
+                    "control_plane_scope_manifest",
+                    format!("control-plane manifest decode failed: {error}"),
+                )
+            })?;
     manifest.validate(max_entries)?;
     if manifest.physical_key != manifest_key
         || manifest.memory_space_id != scope.memory_space_id
@@ -235,7 +234,7 @@ pub(super) fn scoped_graph_dependency_addresses(
             {
                 let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphNodeMembership,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -252,7 +251,7 @@ pub(super) fn scoped_graph_dependency_addresses(
             {
                 let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphEdgeMembership,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -269,7 +268,7 @@ pub(super) fn scoped_graph_dependency_addresses(
             {
                 let membership = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::MemoryGraphBacklinkMembership,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -769,5 +768,66 @@ pub(super) fn reject_duplicate_mutation(
             "memory_write_transaction_preflight_failed",
             format!("duplicate mutation for {namespace}/{key}"),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn v12_precondition_index_preserves_duplicate_key_precedence() {
+        let v1 = json!({"rev": 1});
+        let v2 = json!({"rev": 2});
+
+        // [Absent, Exact]: first_any sees Absent, has_absent is true, first_exact sees Exact(v1).
+        let absent_then_exact = vec![
+            StoreJsonPrecondition::Absent {
+                namespace: "ns".to_string(),
+                key: "k1".to_string(),
+            },
+            StoreJsonPrecondition::Exact {
+                namespace: "ns".to_string(),
+                key: "k1".to_string(),
+                value: v1.clone(),
+            },
+        ];
+        let idx = PreconditionIndex::new(&absent_then_exact);
+        assert!(matches!(
+            idx.get_any("ns", "k1"),
+            Some(StoreJsonPrecondition::Absent { .. })
+        ));
+        assert!(idx.has_absent("ns", "k1"));
+        assert_eq!(idx.get_exact("ns", "k1"), Some(&v1));
+        assert!(idx.has_exact_value("ns", "k1", &v1));
+        assert!(!idx.has_exact_value("ns", "k1", &v2));
+
+        // [Exact(v1), Absent, Exact(v2)]: first_any & first_exact both pin v1, has_absent is true.
+        let exact_then_absent = vec![
+            StoreJsonPrecondition::Exact {
+                namespace: "ns".to_string(),
+                key: "k1".to_string(),
+                value: v1.clone(),
+            },
+            StoreJsonPrecondition::Absent {
+                namespace: "ns".to_string(),
+                key: "k1".to_string(),
+            },
+            StoreJsonPrecondition::Exact {
+                namespace: "ns".to_string(),
+                key: "k1".to_string(),
+                value: v2.clone(),
+            },
+        ];
+        let idx2 = PreconditionIndex::new(&exact_then_absent);
+        assert!(matches!(
+            idx2.get_any("ns", "k1"),
+            Some(StoreJsonPrecondition::Exact { value, .. }) if value == &v1
+        ));
+        assert!(idx2.has_absent("ns", "k1"));
+        assert_eq!(idx2.get_exact("ns", "k1"), Some(&v1));
+        assert!(idx2.has_exact_value("ns", "k1", &v1));
+        assert!(!idx2.has_exact_value("ns", "k1", &v2));
     }
 }

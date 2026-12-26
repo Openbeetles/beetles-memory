@@ -165,7 +165,7 @@ pub(super) fn previously_erased_runtime_promotion(
                         .ok_or_else(|| {
                             Error::config(stage, "semantic erasure source is missing")
                         })?;
-                    let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+                    let turn: bm_core::memory::TranscriptTurnHeader = decode(&value, stage)?;
                     turn.validate_header()?;
                     if !turn.turn_phase.is_settled()
                         || turn.key != source.key
@@ -268,7 +268,7 @@ pub(super) fn previously_erased_runtime_promotion(
                             &fence.storage_key(),
                         )?
                         .ok_or_else(|| Error::config(stage, "erasure proof source is missing"))?;
-                    let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+                    let turn: bm_core::memory::TranscriptTurnHeader = decode(&value, stage)?;
                     turn.validate_header()?;
                     if !turn.turn_phase.is_settled()
                         || turn.key != fence.key
@@ -634,7 +634,7 @@ pub(super) fn validate_runtime_skill_promotion_sources(
         if namespace != super::super::schema::RUNTIME_SKILL_RECORD_NAMESPACE {
             continue;
         }
-        let owner: RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
+        let owner: RuntimeSkillOwnerRecord = decode(value, stage)?;
         let RuntimeSkillCreationRef::AgentToolExperiencePromotion {
             experience_owner_ref,
         } = &owner.creation_ref
@@ -657,7 +657,7 @@ pub(super) fn validate_runtime_skill_promotion_sources(
                 } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
                     bm_core::compact_runtime::json::from_value_ref::<
                         AgentToolExperienceRevisionMaterialV4,
-                    >(&value)
+                    >(value)
                     .ok()
                     .filter(|material| &material.owner_ref == experience_owner_ref)
                 }
@@ -1005,7 +1005,7 @@ pub(super) fn validate_method_ledger_witnesses(
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
         &fence.storage_key(),
     )?;
-    let turn: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
+    let turn: bm_core::memory::TranscriptTurnHeader = decode(&value, stage)?;
     if !turn.permits_post_turn_learning() {
         if turn.key != fence.key
             || turn.mounted_subject_id != ledger.identity.mounted_subject_id
@@ -1447,8 +1447,7 @@ pub(super) fn validate_new_applied_post_images(
                     owner_revision,
                     content_digest,
                 } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                    let material: AgentToolExperienceRevisionMaterialV4 =
-                        decode(value.clone(), stage)?;
+                    let material: AgentToolExperienceRevisionMaterialV4 = decode(value, stage)?;
                     if matches!(&material.body, bm_core::skills::AgentToolExperienceBodyV1::Method { usage_contributions, .. }
                         if usage_contributions.is_empty() && material.status == bm_core::skills::AgentToolExperienceStatus::Active)
                     {
@@ -1473,8 +1472,7 @@ pub(super) fn validate_new_applied_post_images(
                 ProceduralAppliedOwnerBindingV1::RuntimeSkill { binding }
                     if namespace == super::super::schema::RUNTIME_SKILL_RECORD_NAMESPACE =>
                 {
-                    let owner: bm_core::skills::RuntimeSkillOwnerRecord =
-                        decode(value.clone(), stage)?;
+                    let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value, stage)?;
                     if owner.memory_space_id == ledger.identity.memory_space_id
                         && owner.owning_scope
                             == (bm_core::skills::RuntimeSkillOwningScope::Subject {

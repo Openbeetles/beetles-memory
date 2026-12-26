@@ -89,11 +89,10 @@ impl StorePlatform {
             if namespace != "conversation_transcript_derived_ref" {
                 continue;
             }
-            let derived =
-                bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
-                    .map_err(|error| {
-                        Error::config("conversation_recall_manifest", error.to_string())
-                    })?;
+            let derived = bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(value)
+                .map_err(|error| {
+                    Error::config("conversation_recall_manifest", error.to_string())
+                })?;
             let subject_id = exact_derived_owner_subject(&derived)?.to_owned();
             if derived.source.memory_space_id != batch.scope.memory_space_id
                 || subject_id != batch.scope.subject_id
@@ -1013,7 +1012,7 @@ pub(super) fn validate_mutation_operation_closure(
                 .map(|value| {
                     bm_core::compact_runtime::json::from_value_ref::<
                         SubjectSoulDurableOperationResultV1,
-                    >(&value)
+                    >(value)
                 })
                 .transpose()
                 .map_err(|_| {
@@ -1240,7 +1239,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
             Some(StoreJsonPrecondition::Exact { value, .. }) => {
                 let prior_manifest = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::RelationshipSourceScopeManifestV1,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_relationship_projection_four_cas_invalid",
@@ -1350,7 +1349,7 @@ fn private_fact_link_in_batch(
         return Ok(false);
     };
     let turn: bm_core::memory::TranscriptTurnHeader =
-        bm_core::compact_runtime::json::from_value_ref(&value)
+        bm_core::compact_runtime::json::from_value_ref(value)
             .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
@@ -1363,7 +1362,7 @@ fn private_fact_link_in_batch(
             continue;
         }
         let material: LongTermMemoryVersionMaterial =
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                 Error::config("conversation_recall_manifest", error.to_string())
             })?;
         if material.owner_ref.owner_id == id

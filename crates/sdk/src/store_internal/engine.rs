@@ -301,7 +301,7 @@ pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -
                 MEMORY_MUTATION_RECEIPT_NAMESPACE => {
                     let receipt = bm_core::compact_runtime::json::from_value_ref::<
                         MemoryMutationReceipt,
-                    >(&value)
+                    >(value)
                     .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
                     receipt.validate_contract()?;
                     receipt.identity.operation_kind()
@@ -309,7 +309,7 @@ pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -
                 MEMORY_MUTATION_AUDIT_NAMESPACE => {
                     let audit = bm_core::compact_runtime::json::from_value_ref::<
                         MemoryMutationAuditRecord,
-                    >(&value)
+                    >(value)
                     .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
                     audit.validate_contract()?;
                     audit.identity.operation_kind()

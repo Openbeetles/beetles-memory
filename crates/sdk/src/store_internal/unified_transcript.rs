@@ -298,18 +298,18 @@ pub(crate) fn validate_unified_transcript_json(
 ) -> Result<()> {
     match decoder {
         StoreJsonDecoderKind::ConversationMeta => {
-            let meta: ConversationMeta = bm_core::compact_runtime::json::from_value_ref(&value)
+            let meta: ConversationMeta = bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| invalid(error.to_string()))?;
             validate_conversation_meta(key, &meta, invalid)
         }
         StoreJsonDecoderKind::ConversationTranscriptTurnHeader => {
             let header: TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| invalid(error.to_string()))?;
             validate_transcript_turn_header(key, &header, invalid)
         }
         StoreJsonDecoderKind::ConversationTranscriptItem => {
-            let item: TranscriptItemRecord = bm_core::compact_runtime::json::from_value_ref(&value)
+            let item: TranscriptItemRecord = bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| invalid(error.to_string()))?;
             item.validate_item()
                 .map_err(|error| invalid(error.to_string()))?;
@@ -322,7 +322,7 @@ pub(crate) fn validate_unified_transcript_json(
         }
         StoreJsonDecoderKind::GatewayResponseTurnMap => {
             let record: GatewayResponseTurnMapRecord =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| invalid(error.to_string()))?;
             record
                 .validate()

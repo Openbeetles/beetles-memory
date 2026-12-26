@@ -33,7 +33,7 @@ pub(crate) fn validate_subject_learning_graph(
     for ((namespace, key), value) in &state.json {
         match namespace.as_str() {
             PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
-                let material: ProceduralSubjectInitializationV1 = decode(value.clone(), stage)?;
+                let material: ProceduralSubjectInitializationV1 = decode(value, stage)?;
                 material.validate()?;
                 if material.physical_key != *key {
                     return Err(Error::config(
@@ -44,7 +44,7 @@ pub(crate) fn validate_subject_learning_graph(
                 initializations.insert(key.clone(), Box::new(material));
             }
             PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
-                let root: ProceduralSubjectValidityRootV1 = decode(value.clone(), stage)?;
+                let root: ProceduralSubjectValidityRootV1 = decode(value, stage)?;
                 root.validate(MAX_PROCEDURAL_SUBJECT_SCOPES)?;
                 if root.physical_key != *key {
                     return Err(Error::config(
@@ -55,29 +55,28 @@ pub(crate) fn validate_subject_learning_graph(
                 subject_roots.insert(key.clone(), Box::new(root));
             }
             super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
-                let binding: bm_core::memory::ProceduralProducerBindingV1 =
-                    decode(value.clone(), stage)?;
+                let binding: bm_core::memory::ProceduralProducerBindingV1 = decode(value, stage)?;
                 if !binding.validate_contract() || binding.revision_ref()?.material_key() != *key {
                     return Err(Error::config(stage, "invalid producer revision material"));
                 }
                 producer_materials.insert(key.clone(), Box::new(binding));
             }
             super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
-                let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value.clone(), stage)?;
+                let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value, stage)?;
                 if !head.validate_contract() || head.binding_key != *key {
                     return Err(Error::config(stage, "invalid producer head"));
                 }
                 producer_heads.insert(key.clone(), Box::new(head));
             }
             PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
-                let job: ProceduralFeedbackJobV2 = decode(value.clone(), stage)?;
+                let job: ProceduralFeedbackJobV2 = decode(value, stage)?;
                 if job.job_id != *key || job.validate().is_err() {
                     return Err(Error::config(stage, "invalid procedural feedback job"));
                 }
                 jobs.insert(key.clone(), Box::new(job));
             }
             PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
-                let index: ProceduralFeedbackScopeIndexV2 = decode(value.clone(), stage)?;
+                let index: ProceduralFeedbackScopeIndexV2 = decode(value, stage)?;
                 if index.scope_index_key != *key || index.validate().is_err() {
                     return Err(Error::config(
                         stage,
@@ -87,7 +86,7 @@ pub(crate) fn validate_subject_learning_graph(
                 indexes.insert(key.clone(), Box::new(index));
             }
             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
-                let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value.clone(), stage)?;
+                let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value, stage)?;
                 if ledger.job_id != *key || ledger.validate().is_err() {
                     return Err(Error::config(
                         stage,
@@ -97,15 +96,15 @@ pub(crate) fn validate_subject_learning_graph(
                 ledgers.insert(key.clone(), Box::new(ledger));
             }
             AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
-                let head: AgentToolExperienceOwnerHeadV3 = decode(value.clone(), stage)?;
+                let head: AgentToolExperienceOwnerHeadV3 = decode(value, stage)?;
                 experience_heads.insert(key.clone(), Box::new(head));
             }
             AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                let material: AgentToolExperienceRevisionMaterialV4 = decode(value.clone(), stage)?;
+                let material: AgentToolExperienceRevisionMaterialV4 = decode(value, stage)?;
                 experience_materials.insert(key.clone(), Box::new(material));
             }
             super::super::schema::RUNTIME_SKILL_RECORD_NAMESPACE => {
-                let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
+                let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value, stage)?;
                 if owner.physical_key != *key || !owner.validate_contract().accepted {
                     return Err(Error::config(
                         stage,
@@ -115,12 +114,12 @@ pub(crate) fn validate_subject_learning_graph(
                 runtime_owners.push(owner);
             }
             bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-                let receipt: MemoryMutationReceipt = decode(value.clone(), stage)?;
+                let receipt: MemoryMutationReceipt = decode(value, stage)?;
                 receipt.validate_contract()?;
                 mutation_receipts.insert(key.clone(), Box::new(receipt));
             }
             bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE => {
-                let audit: MemoryMutationAuditRecord = decode(value.clone(), stage)?;
+                let audit: MemoryMutationAuditRecord = decode(value, stage)?;
                 audit.validate_contract()?;
                 mutation_audits.insert(key.clone(), Box::new(audit));
             }
@@ -1100,8 +1099,8 @@ pub(crate) fn permits_reconciliation_root_transition(
     let Some(before_value) = before.json.get(&address) else {
         return Ok(false);
     };
-    let before_root: ProceduralSubjectValidityRootV1 = decode(before_value.clone(), stage)?;
-    let after_root: ProceduralSubjectValidityRootV1 = decode(value.clone(), stage)?;
+    let before_root: ProceduralSubjectValidityRootV1 = decode(before_value, stage)?;
+    let after_root: ProceduralSubjectValidityRootV1 = decode(value, stage)?;
     let Some(reference) = before_root.retained_work.last() else {
         return Ok(false);
     };
@@ -1115,8 +1114,8 @@ pub(crate) fn permits_reconciliation_root_transition(
     let Some(after_job_value) = after.json.get(&job_address) else {
         return Ok(false);
     };
-    let before_job: ProceduralFeedbackJobV2 = decode(before_job_value.clone(), stage)?;
-    let after_job: ProceduralFeedbackJobV2 = decode(after_job_value.clone(), stage)?;
+    let before_job: ProceduralFeedbackJobV2 = decode(before_job_value, stage)?;
+    let after_job: ProceduralFeedbackJobV2 = decode(after_job_value, stage)?;
     let ProceduralLearningWorkV1::Reconcile { source } = &after_job.work else {
         return Ok(false);
     };
@@ -1309,10 +1308,10 @@ pub(super) fn encode<T: Serialize>(value: &T, stage: &'static str) -> Result<ser
 }
 
 pub(super) fn decode<T: serde::de::DeserializeOwned>(
-    value: serde_json::Value,
+    value: impl std::borrow::Borrow<serde_json::Value>,
     stage: &'static str,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value(value)
+    bm_core::compact_runtime::json::from_value_ref(value.borrow())
         .map_err(|error| Error::config(stage, error.to_string()))
 }
 

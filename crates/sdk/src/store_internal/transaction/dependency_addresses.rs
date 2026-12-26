@@ -318,7 +318,7 @@ pub(crate) fn json_document_matches_scoped_projection(
     scope: &crate::StoreScopedProjectionScope,
 ) -> bool {
     if namespace == RUNTIME_SKILL_RECORD_NAMESPACE {
-        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
             .is_ok_and(|record| {
                 record.memory_space_id == scope.memory_space_id
                     && record.owning_scope == scope.runtime_skill_owning_scope()
@@ -332,7 +332,7 @@ pub(crate) fn json_document_matches_scoped_projection(
             });
     }
     if namespace == RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE {
-        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+        return bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(value)
             .is_ok_and(|manifest| {
                 manifest.memory_space_id == scope.memory_space_id
                     && manifest.owning_scope == scope.runtime_skill_owning_scope()
@@ -350,7 +350,7 @@ pub(crate) fn json_document_matches_scoped_projection(
     let long_term_owner_id = scope.memory_space_id.as_str();
     match namespace {
         LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(value)
                 .is_ok_and(|material| {
                     material.memory_space_id == scope.memory_space_id
                         && material.factual_owner_id == long_term_owner_id
@@ -364,7 +364,7 @@ pub(crate) fn json_document_matches_scoped_projection(
                 })
         }
         LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(value)
                 .is_ok_and(|head| {
                     head.memory_space_id == scope.memory_space_id
                         && head.factual_owner_id == long_term_owner_id
@@ -378,7 +378,7 @@ pub(crate) fn json_document_matches_scoped_projection(
         }
         LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionScopeManifest>(
-                &value,
+                value,
             )
             .is_ok_and(|manifest| {
                 manifest.memory_space_id == scope.memory_space_id
@@ -411,7 +411,7 @@ pub(crate) fn json_document_matches_scoped_projection(
         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::SubjectWorkingContinuityV1,
-            >(&value)
+            >(value)
             .is_ok_and(|doc| {
                 doc.validate_contract().is_ok()
                     && doc.memory_space_id == scope.memory_space_id
@@ -424,7 +424,7 @@ pub(crate) fn json_document_matches_scoped_projection(
         }
         TRANSCRIPT_CATALOG_HEAD_NAMESPACE => bm_core::compact_runtime::json::from_value_ref::<
             bm_core::memory::ConversationCatalogHead,
-        >(&value)
+        >(value)
         .is_ok_and(|head| {
             head.validate().is_ok()
                 && head.key.memory_space_id == scope.memory_space_id
@@ -432,7 +432,7 @@ pub(crate) fn json_document_matches_scoped_projection(
                 && catalog_head_key(&head.key, mounted_subject_id) == key
         }),
         TRANSCRIPT_CATALOG_STATE_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<TranscriptCatalogState>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptCatalogState>(value)
                 .is_ok_and(|root| {
                     root.memory_space_id == scope.memory_space_id
                         && root.mounted_subject_id == mounted_subject_id
@@ -446,7 +446,7 @@ pub(crate) fn json_document_matches_scoped_projection(
         crate::store_internal::message_index::NAMESPACE => {
             bm_core::compact_runtime::json::from_value_ref::<
                 crate::store_internal::message_index::MessageIndexRow,
-            >(&value)
+            >(value)
             .is_ok_and(|row| {
                 row.locator.key.memory_space_id == scope.memory_space_id
                     && row.locator.mounted_subject_id == mounted_subject_id
@@ -454,7 +454,7 @@ pub(crate) fn json_document_matches_scoped_projection(
             })
         }
         TRANSCRIPT_QUERY_KEYRING_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(value)
                 .is_ok_and(|keyring| {
                     keyring
                         .validate_for_memory_space(&scope.memory_space_id)
@@ -1059,7 +1059,7 @@ pub(super) fn scoped_relationship_dependency_addresses(
         match namespace.as_str() {
             "relationship_portfolio" => {
                 let portfolio =
-                    bm_core::compact_runtime::json::from_value_ref::<RelationshipPortfolio>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<RelationshipPortfolio>(value)
                         .map_err(|error| {
                             Error::config(
                                 "store_scoped_projection",
@@ -1073,13 +1073,13 @@ pub(super) fn scoped_relationship_dependency_addresses(
             }
             "relationship_topology" => {
                 let topology =
-                    bm_core::compact_runtime::json::from_value_ref::<RelationshipTopology>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<RelationshipTopology>(value)
                         .map_err(|error| {
-                            Error::config(
-                                "store_scoped_projection",
-                                format!("relationship topology: {error}"),
-                            )
-                        })?;
+                        Error::config(
+                            "store_scoped_projection",
+                            format!("relationship topology: {error}"),
+                        )
+                    })?;
                 relationship_ids.extend(topology.entries.into_iter().filter_map(|entry| {
                     let scope_id = entry.scope_id.trim();
                     (!scope_id.is_empty()).then(|| scope_id.to_string())
@@ -1119,7 +1119,7 @@ pub(super) fn scoped_manifest_dependency_addresses(
                 let long_term_owner_id = scope.memory_space_id.as_str();
                 let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionScopeManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -1160,7 +1160,7 @@ pub(super) fn scoped_manifest_dependency_addresses(
                 let long_term_owner_id = scope.memory_space_id.as_str();
                 let head = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryHeadManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -1215,7 +1215,7 @@ pub(super) fn scoped_manifest_dependency_addresses(
             RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE => {
                 let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     RuntimeSkillScopeManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -1250,13 +1250,13 @@ pub(super) fn scoped_manifest_dependency_addresses(
                     key,
                     value,
                     scope,
-                    &namespaces,
+                    namespaces,
                     &mut addresses,
                 )? => {}
             CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE => {
                 let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     ControlPlaneScopeManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",

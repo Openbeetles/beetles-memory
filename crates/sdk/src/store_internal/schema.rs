@@ -841,7 +841,7 @@ fn validate_store_json_value(
             thick_plane_decoders::validate_thick_plane_decoder(decoder, key, value, invalid)
         }
         StoreJsonDecoderKind::GenericSkillMeta => {
-            let names = bm_core::compact_runtime::json::from_value_ref::<Vec<String>>(&value)
+            let names = bm_core::compact_runtime::json::from_value_ref::<Vec<String>>(value)
                 .map_err(|error| invalid(error.to_string()))?;
             admitted_doc::validate_generic_skill_meta(key, &names, invalid)
         }
@@ -859,28 +859,26 @@ fn validate_store_json_value(
         StoreJsonDecoderKind::LongTermVersionMaterial => {
             let material = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryVersionMaterial,
-            >(&value)
+            >(value)
             .map_err(|error| invalid(error.to_string()))?;
             admitted_doc::validate_long_term_version_material(key, &material, invalid)
         }
         StoreJsonDecoderKind::LongTermHeadManifest => {
             let head =
-                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(
-                    &value,
-                )
-                .map_err(|error| invalid(error.to_string()))?;
+                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(value)
+                    .map_err(|error| invalid(error.to_string()))?;
             admitted_doc::validate_long_term_head_manifest(key, &head, invalid)
         }
         StoreJsonDecoderKind::LongTermVersionScopeManifest => {
             let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryVersionScopeManifest,
-            >(&value)
+            >(value)
             .map_err(|error| invalid(error.to_string()))?;
             admitted_doc::validate_long_term_version_scope_manifest(key, &manifest, invalid)
         }
         StoreJsonDecoderKind::RuntimeSkillOwnerRecord => {
             let record =
-                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
                     .map_err(|error| invalid(error.to_string()))?;
             if !record.validate_contract().accepted || record.physical_key != key {
                 return Err(invalid(
@@ -891,7 +889,7 @@ fn validate_store_json_value(
         }
         StoreJsonDecoderKind::RuntimeSkillScopeManifest => {
             let manifest =
-                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(value)
                     .map_err(|error| invalid(error.to_string()))?;
             if validate_runtime_skill_manifest_structure(&manifest, key).is_err() {
                 return Err(invalid(
@@ -1180,7 +1178,7 @@ fn decode_json<T: DeserializeOwned>(
     value: &serde_json::Value,
     invalid: impl Fn(String) -> Error,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value_ref::<T>(&value)
+    bm_core::compact_runtime::json::from_value_ref::<T>(value)
         .map_err(|error| invalid(error.to_string()))
 }
 

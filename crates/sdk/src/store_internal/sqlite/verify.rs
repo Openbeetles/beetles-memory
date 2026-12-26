@@ -43,7 +43,7 @@ pub(in crate::store_internal) fn inspect(
     check_closures: impl FnOnce(&StoreSnapshot, StoreCapacityBudget) -> Result<()>,
 ) -> Result<SqliteVerificationReport> {
     let mut report = SqliteVerificationReport::default();
-    if validate_sqlite_schema_inventory(&tx).is_err() {
+    if validate_sqlite_schema_inventory(tx).is_err() {
         finding(&mut report, "sqlite_schema_inventory", None, None, false);
         return Ok(report);
     }
@@ -57,7 +57,7 @@ pub(in crate::store_internal) fn inspect(
             return Ok(report);
         }
     }
-    let manifest = match read_store_manifest(&tx, Some(config.profile)) {
+    let manifest = match read_store_manifest(tx, Some(config.profile)) {
         Ok(Some(m)) => m,
         _ => {
             finding(&mut report, "sqlite_store_schema", None, None, false);
@@ -68,13 +68,13 @@ pub(in crate::store_internal) fn inspect(
         finding(&mut report, "sqlite_archive_publication", None, None, false);
         return Ok(report);
     }
-    let root = store_root::read(&tx).ok();
+    let root = store_root::read(tx).ok();
     let authority = tx
         .query_row("SELECT physical_store_id FROM bm_schema", [], |r| {
             r.get::<_, [u8; 16]>(0)
         })
         .ok();
-    if root.as_ref().map(|r| r.id) != authority || !store_root::valid_location(&tx).unwrap_or(false)
+    if root.as_ref().map(|r| r.id) != authority || !store_root::valid_location(tx).unwrap_or(false)
     {
         finding(&mut report, "sqlite_store_identity", None, None, false);
     }

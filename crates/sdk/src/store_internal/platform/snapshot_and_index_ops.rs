@@ -143,14 +143,14 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
             let before_job = before
                 .get(&(namespace.clone(), key.clone()))
                 .map(|value| {
-                    bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(value)
                 })
                 .transpose()
                 .map_err(|error| Error::config(stage, error.to_string()))?;
             let after_job = after
                 .get(&(namespace.clone(), key.clone()))
                 .map(|value| {
-                    bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(&value)
+                    bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(value)
                 })
                 .transpose()
                 .map_err(|error| Error::config(stage, error.to_string()))?;
@@ -169,7 +169,7 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                     })?;
                 let index = bm_core::compact_runtime::json::from_value_ref::<
                     PostTurnGovernanceScopeIndexV4,
-                >(&index_value)
+                >(index_value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 let expected = PostTurnGovernanceJobRefV2::from_job(job);
                 let refs = index
@@ -209,7 +209,7 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                     })?;
                 let index = bm_core::compact_runtime::json::from_value_ref::<
                     PostTurnGovernanceScopeIndexV4,
-                >(&index_value)
+                >(index_value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 if index
                     .active_jobs
@@ -263,7 +263,7 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                         })?;
                     let job =
                         bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(
-                            &value,
+                            value,
                         )
                         .map_err(|error| Error::config(stage, error.to_string()))?;
                     if reference != &PostTurnGovernanceJobRefV2::from_job(&job) {
@@ -284,7 +284,7 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                             .map(|value| {
                                 bm_core::compact_runtime::json::from_value_ref::<
                                     PostTurnGovernanceJob,
-                                >(&value)
+                                >(value)
                             })
                             .transpose()
                             .map_err(|error| Error::config(stage, error.to_string()))?;
@@ -334,7 +334,7 @@ pub(super) fn governance_index_refs(
     stage: &'static str,
 ) -> Result<BTreeMap<String, PostTurnGovernanceJobRefV2>> {
     let index =
-        bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceScopeIndexV4>(&value)
+        bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceScopeIndexV4>(value)
             .map_err(|error| Error::config(stage, error.to_string()))?;
     index.validate()?;
     Ok(index
@@ -365,7 +365,7 @@ pub(super) fn validate_touched_bound_job_authority(
         .ok_or_else(|| Error::config(stage, "newly bound job lacks exact binding snapshot"))?;
     let snapshot = bm_core::compact_runtime::json::from_value_ref::<
         PostTurnGovernanceBindingSnapshotV1,
-    >(&snapshot_value)
+    >(snapshot_value)
     .map_err(|error| Error::config(stage, error.to_string()))?;
     snapshot.validate()?;
     let index_value = after
@@ -376,7 +376,7 @@ pub(super) fn validate_touched_bound_job_authority(
         .ok_or_else(|| Error::config(stage, "newly bound job lacks binding revision index"))?;
     let index = bm_core::compact_runtime::json::from_value_ref::<
         PostTurnGovernanceBindingRevisionIndexV1,
-    >(&index_value)
+    >(index_value)
     .map_err(|error| Error::config(stage, error.to_string()))?;
     if !index.revisions.iter().any(|revision| {
         revision.binding_revision == *binding_revision
@@ -412,7 +412,7 @@ pub(super) fn validate_touched_binding_authority(
                 .ok_or_else(|| Error::config(stage, "deleted binding snapshot lacks pre-image"))?;
             let snapshot = bm_core::compact_runtime::json::from_value_ref::<
                 PostTurnGovernanceBindingSnapshotV1,
-            >(&before_snapshot)
+            >(before_snapshot)
             .map_err(|error| Error::config(stage, error.to_string()))?;
             let index_address = (
                 POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE.to_string(),
@@ -427,7 +427,7 @@ pub(super) fn validate_touched_binding_authority(
             if let Some(index_value) = after.get(&index_address) {
                 let index = bm_core::compact_runtime::json::from_value_ref::<
                     PostTurnGovernanceBindingRevisionIndexV1,
-                >(&index_value)
+                >(index_value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 if index
                     .revisions
@@ -450,7 +450,7 @@ pub(super) fn validate_touched_binding_authority(
                 .ok_or_else(|| Error::config(stage, "deleted binding index lacks pre-image"))?;
             let index = bm_core::compact_runtime::json::from_value_ref::<
                 PostTurnGovernanceBindingRevisionIndexV1,
-            >(&before_index)
+            >(before_index)
             .map_err(|error| Error::config(stage, error.to_string()))?;
             for revision in &index.revisions {
                 if revision.referenced {
@@ -482,7 +482,7 @@ pub(super) fn validate_touched_binding_authority(
         }
         let index = bm_core::compact_runtime::json::from_value_ref::<
             PostTurnGovernanceBindingRevisionIndexV1,
-        >(&value)
+        >(value)
         .map_err(|error| Error::config(stage, error.to_string()))?;
         index.validate()?;
         if index.binding_id != *key {
@@ -496,7 +496,7 @@ pub(super) fn validate_touched_binding_authority(
             .map(|value| {
                 bm_core::compact_runtime::json::from_value_ref::<
                     PostTurnGovernanceBindingRevisionIndexV1,
-                >(&value)
+                >(value)
             })
             .transpose()
             .map_err(|error| Error::config(stage, error.to_string()))?;
@@ -517,7 +517,7 @@ pub(super) fn validate_touched_binding_authority(
                 })?;
             let snapshot = bm_core::compact_runtime::json::from_value_ref::<
                 PostTurnGovernanceBindingSnapshotV1,
-            >(&snapshot_value)
+            >(snapshot_value)
             .map_err(|error| Error::config(stage, error.to_string()))?;
             if snapshot.canonical_digest != revision.canonical_digest {
                 return Err(Error::config(
@@ -565,7 +565,7 @@ pub(super) fn validate_touched_binding_authority(
                 })?;
                 let before_snapshot = bm_core::compact_runtime::json::from_value_ref::<
                     PostTurnGovernanceBindingSnapshotV1,
-                >(&before_snapshot)
+                >(before_snapshot)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
                 if before_snapshot.canonical_digest != old.canonical_digest
                     || after.contains_key(&address)
@@ -584,7 +584,7 @@ pub(super) fn validate_touched_binding_authority(
         }
         let snapshot = bm_core::compact_runtime::json::from_value_ref::<
             PostTurnGovernanceBindingSnapshotV1,
-        >(&value)
+        >(value)
         .map_err(|error| Error::config(stage, error.to_string()))?;
         if snapshot.storage_key() != *key {
             return Err(Error::config(
@@ -600,7 +600,7 @@ pub(super) fn validate_touched_binding_authority(
             .ok_or_else(|| Error::config(stage, "binding snapshot lacks revision index"))?;
         let index = bm_core::compact_runtime::json::from_value_ref::<
             PostTurnGovernanceBindingRevisionIndexV1,
-        >(&index_value)
+        >(index_value)
         .map_err(|error| Error::config(stage, error.to_string()))?;
         if !index.revisions.iter().any(|revision| {
             revision.binding_revision == snapshot.binding_revision
@@ -662,7 +662,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         }
         let header = bm_core::compact_runtime::json::from_value_ref::<
             bm_core::memory::TranscriptTurnHeader,
-        >(&value)
+        >(value)
         .map_err(|error| Error::config(stage, error.to_string()))?;
         header.validate_header()?;
         if bm_core::memory::TranscriptTurnHeader::storage_key_for(
@@ -708,7 +708,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         if namespace != "conversation_transcript_attr" {
             continue;
         }
-        let attr = bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(&value)
+        let attr = bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(value)
             .map_err(|error| Error::config(stage, error.to_string()))?;
         attr.validate()?;
         let target = (&attr.target.key, &attr.target.turn_id);
@@ -752,7 +752,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
     for ((namespace, _), value) in json {
         if namespace == TRANSCRIPT_QUERY_KEYRING_NAMESPACE {
             let keyring =
-                bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<TranscriptQueryKeyringV1>(value)
                     .map_err(|error| Error::config(stage, error.to_string()))?;
             keyring
                 .validate_for_memory_space(&keyring.memory_space_id)
@@ -769,7 +769,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         } else if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
             let item = bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::TranscriptItemRecord,
-            >(&value)
+            >(value)
             .map_err(|error| Error::config(stage, error.to_string()))?;
             item.validate_item()?;
             turn_items
@@ -823,7 +823,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
                 ));
             };
             let actual: crate::store_internal::message_index::MessageIndexRow =
-                bm_core::compact_runtime::json::from_value_ref(&raw_actual)
+                bm_core::compact_runtime::json::from_value_ref(raw_actual)
                     .map_err(|e| Error::config(stage, e.to_string()))?;
             let is_blob_backed = expected
                 .locator
@@ -855,8 +855,9 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         if namespace != TRANSCRIPT_CATALOG_HEAD_NAMESPACE {
             continue;
         }
-        let head: ConversationCatalogHead = bm_core::compact_runtime::json::from_value_ref(&value)
-            .map_err(|error| Error::config(stage, error.to_string()))?;
+        let head: ConversationCatalogHead =
+            bm_core::compact_runtime::json::from_value_ref(value)
+                .map_err(|error| Error::config(stage, error.to_string()))?;
         head.validate()?;
         if catalog_head_key(&head.key, &head.mounted_subject_id) != *key {
             return Err(Error::config(
@@ -894,10 +895,8 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
     for ((namespace, physical_key), value) in json {
         if namespace == CONVERSATION_RECALL_MANIFEST_NAMESPACE {
             let head =
-                bm_core::compact_runtime::json::from_value_ref::<ConversationRecallManifest>(
-                    &value,
-                )
-                .map_err(|error| Error::config(stage, error.to_string()))?;
+                bm_core::compact_runtime::json::from_value_ref::<ConversationRecallManifest>(value)
+                    .map_err(|error| Error::config(stage, error.to_string()))?;
             let identity = (
                 head.memory_space_id.clone(),
                 head.mounted_subject_id.clone(),
@@ -930,7 +929,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         }
         if namespace == TRANSCRIPT_CATALOG_STATE_NAMESPACE {
             let state: TranscriptCatalogState =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| Error::config(stage, error.to_string()))?;
             state.validate(
                 &state.memory_space_id,
@@ -979,7 +978,7 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
             ))
             .ok_or_else(|| Error::config(stage, "catalog head has no transcript owner head"))?;
         let head =
-            bm_core::compact_runtime::json::from_value_ref::<ConversationRecallManifest>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<ConversationRecallManifest>(value)
                 .map_err(|error| Error::config(stage, error.to_string()))?;
         let mut expected = canonical_catalogs
             .remove(&catalog_head_key(&key, &subject))

@@ -48,7 +48,7 @@ impl StorePlatform {
                 .map(|value| {
                     bm_core::compact_runtime::json::from_value_ref::<
                         LongTermMemoryVersionScopeManifest,
-                    >(&value)
+                    >(value)
                 })
                 .transpose()
                 .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?

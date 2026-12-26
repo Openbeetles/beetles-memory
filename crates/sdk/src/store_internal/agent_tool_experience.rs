@@ -629,7 +629,7 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
     let lifecycle = batch.mutations.iter().any(|mutation| matches!(mutation,
         StoreMutation::PutJson { namespace, value, .. }
             if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE
-                && bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(&value).is_ok_and(|receipt|
+                && bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(value).is_ok_and(|receipt|
                     receipt.identity.operation_kind() == MemoryMutationOperationKind::ProceduralLifecycle)));
     let mut counts = BTreeMap::<&str, usize>::new();
     for mutation in &batch.mutations {
@@ -715,9 +715,7 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
             } if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE => Some(value),
             _ => None,
         })
-        .map(|value| {
-            bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>(&value)
-        })
+        .map(bm_core::compact_runtime::json::from_value_ref::<MemoryMutationReceipt>)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| {
             Error::config("agent_tool_experience_store_post_image", error.to_string())
@@ -946,7 +944,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     value: &serde_json::Value,
     stage: &'static str,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value_ref(&value)
+    bm_core::compact_runtime::json::from_value_ref(value)
         .map_err(|error| Error::config(stage, error.to_string()))
 }
 

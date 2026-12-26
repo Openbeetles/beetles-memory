@@ -136,7 +136,7 @@ pub(crate) fn validate_snapshot_topology(
             .iter()
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphNodeMembership>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphNodeMembership>(value)
                     .map(|membership| membership.document_key)
                     .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
             })
@@ -145,7 +145,7 @@ pub(crate) fn validate_snapshot_topology(
             .iter()
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphEdgeMembership>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<MemoryGraphEdgeMembership>(value)
                     .map(|membership| membership.document_key)
                     .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
             })
@@ -155,7 +155,7 @@ pub(crate) fn validate_snapshot_topology(
             .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE)
             .map(|(_, value)| {
                 bm_core::compact_runtime::json::from_value_ref::<MemoryGraphBacklinkMembership>(
-                    &value,
+                    value,
                 )
                 .map(|membership| membership.document_key)
                 .map_err(|error| Error::config("store_snapshot_import", error.to_string()))

@@ -160,7 +160,7 @@ pub(super) fn read_optional_current_relationship_source_in_session(
         return Ok(None);
     };
     let manifest: RelationshipSourceScopeManifestV1 =
-        bm_core::compact_runtime::json::from_value_ref(&manifest_value).map_err(|error| {
+        bm_core::compact_runtime::json::from_value_ref(manifest_value).map_err(|error| {
             SubjectSoulStoreFailure::repair(format!(
                 "invalid relationship source manifest: {error}"
             ))
@@ -215,7 +215,7 @@ pub(super) fn decode_required_read<T: DeserializeOwned>(
         .find(|read| read.namespace == namespace && read.key == key)
         .and_then(|read| read.value.as_ref())
         .ok_or_else(|| SubjectSoulStoreFailure::repair(format!("missing {namespace}/{key}")))?;
-    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
         SubjectSoulStoreFailure::repair(format!("invalid {namespace}/{key}: {error}"))
     })
 }

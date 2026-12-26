@@ -445,7 +445,7 @@ pub(crate) fn commit_reconciliation_page(
         if namespace != RUNTIME_SKILL_RECORD_NAMESPACE {
             continue;
         }
-        let record: RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
+        let record: RuntimeSkillOwnerRecord = decode(value, stage)?;
         let binding = RuntimeSkillOwnerBinding::from_record(&record)?;
         let proof = bm_core::memory::ProceduralAppliedOwnerBindingV1::RuntimeSkill {
             binding: binding.clone(),
@@ -727,7 +727,7 @@ fn manifest_pins(
             None => Pin::Absent,
             Some(value) if namespace == AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE => {
                 let manifest: AgentToolExperienceScopeManifestV1 =
-                    decode(value.clone(), "procedural_reconciliation_manifest")?;
+                    decode(value, "procedural_reconciliation_manifest")?;
                 manifest.validate_exact(
                     manifest.bindings.clone(),
                     budget
@@ -750,7 +750,7 @@ fn manifest_pins(
             }
             Some(value) => {
                 let manifest: RuntimeSkillScopeManifest =
-                    decode(value.clone(), "procedural_reconciliation_manifest")?;
+                    decode(value, "procedural_reconciliation_manifest")?;
                 manifest.validate_exact(
                     &scope.memory_space_id,
                     &skill_scope,

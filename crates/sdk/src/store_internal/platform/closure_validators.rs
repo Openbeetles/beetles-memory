@@ -42,7 +42,7 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
             let header = bm_core::compact_runtime::json::from_value_ref::<
                 bm_core::memory::TranscriptTurnHeader,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     "typed_recall_manifest_closure",
@@ -55,7 +55,7 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
         }
         "conversation_transcript_attr" => {
             let attr =
-                bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<TranscriptAttrEnvelope>(value)
                     .map_err(|error| {
                         Error::config(
                             "typed_recall_manifest_closure",
@@ -68,14 +68,13 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
                     == physical_key
         }
         "conversation_transcript_derived_ref" => {
-            let derived =
-                bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(&value)
-                    .map_err(|error| {
-                        Error::config(
-                            "typed_recall_manifest_closure",
-                            format!("conversation derived-ref decode failed: {error}"),
-                        )
-                    })?;
+            let derived = bm_core::compact_runtime::json::from_value_ref::<DerivedMemoryRef>(value)
+                .map_err(|error| {
+                    Error::config(
+                        "typed_recall_manifest_closure",
+                        format!("conversation derived-ref decode failed: {error}"),
+                    )
+                })?;
             let key = ConversationKey::new(
                 &derived.source.memory_space_id,
                 &derived.source.channel_id,
@@ -985,11 +984,11 @@ mod tests {
     #[test]
     fn v10_scoped_control_read_doc_rejects_unknown_and_missing_fields() {
         let mut policy = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": LONG_TERM_CONTROL_SCHEMA_VERSION,
             "policy_revision": 1,
             "memory_space_id": "space-a",
             "policy_id": "pol-1",
-            "kind": "deny_recall",
+            "kind": "suppress_topic",
             "selector": {
                 "memory_space_id": "space-a"
             },
@@ -1004,7 +1003,18 @@ mod tests {
         )
         .expect("policy key");
 
-        // Unknown field must be rejected before typed decode.
+        // Baseline valid policy must decode cleanly (prevents false-green guard).
+        let decoded_policy = MemoryLongTermGovernancePolicy::decode_for_scope(
+            LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+            &policy_key,
+            policy.clone(),
+            "space-a",
+            "space-a",
+        )
+        .expect("baseline valid policy must decode");
+        assert_eq!(decoded_policy.policy_id, "pol-1");
+
+        // Unknown field must be rejected by require_control_object_fields before typed decode.
         let mut policy_unknown = policy.clone();
         policy_unknown
             .as_object_mut()
@@ -1019,8 +1029,12 @@ mod tests {
         )
         .expect_err("unknown policy field must fail");
         assert_eq!(err.stage(), "control_plane_scope_manifest");
+        assert!(
+            err.to_string().contains("exact schema"),
+            "expected exact-schema rejection, got: {err}"
+        );
 
-        // Missing required field must be rejected.
+        // Missing required field must be rejected by require_control_object_fields.
         policy.as_object_mut().expect("object").remove("reason");
         let err = MemoryLongTermGovernancePolicy::decode_for_scope(
             LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
@@ -1031,12 +1045,16 @@ mod tests {
         )
         .expect_err("missing required policy field must fail");
         assert_eq!(err.stage(), "control_plane_scope_manifest");
+        assert!(
+            err.to_string().contains("exact schema"),
+            "expected exact-schema rejection, got: {err}"
+        );
 
         let mut audit = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": LONG_TERM_CONTROL_SCHEMA_VERSION,
             "event_id": "evt-1",
             "transaction_id": "tx-1",
-            "operation": "policy_upsert",
+            "operation": "policy_suppress",
             "effects": [],
             "reason": "test",
             "factual_owner_id": "space-a",
@@ -1050,7 +1068,18 @@ mod tests {
         )
         .expect("audit key");
 
-        // Unknown field on audit must be rejected.
+        // Baseline valid audit must decode cleanly (prevents false-green guard).
+        let decoded_audit = LongTermMemoryControlAuditEvent::decode_for_scope(
+            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+            &audit_key,
+            audit.clone(),
+            "space-a",
+            "space-a",
+        )
+        .expect("baseline valid audit must decode");
+        assert_eq!(decoded_audit.event_id, "evt-1");
+
+        // Unknown field on audit must be rejected by require_control_object_fields.
         let mut audit_unknown = audit.clone();
         audit_unknown
             .as_object_mut()
@@ -1065,8 +1094,12 @@ mod tests {
         )
         .expect_err("unknown audit field must fail");
         assert_eq!(err.stage(), "control_plane_scope_manifest");
+        assert!(
+            err.to_string().contains("exact schema"),
+            "expected exact-schema rejection, got: {err}"
+        );
 
-        // Missing required field on audit must be rejected.
+        // Missing required field on audit must be rejected by require_control_object_fields.
         audit
             .as_object_mut()
             .expect("object")
@@ -1080,5 +1113,9 @@ mod tests {
         )
         .expect_err("missing required audit field must fail");
         assert_eq!(err.stage(), "control_plane_scope_manifest");
+        assert!(
+            err.to_string().contains("exact schema"),
+            "expected exact-schema rejection, got: {err}"
+        );
     }
 }

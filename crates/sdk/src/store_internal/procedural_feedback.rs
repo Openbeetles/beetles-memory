@@ -683,14 +683,14 @@ impl ProceduralProducerControlAuthorization {
                     && !current.contains_key(&(namespace.clone(), key.clone()))
                     && bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::ProceduralProducerBindingV1,
-                    >(&value)
+                    >(value)
                     .is_ok_and(|binding| binding == self.binding)
             }
             HEAD => {
                 key == &reference.binding_key
                     && bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::ProceduralProducerHeadV1,
-                    >(&value)
+                    >(value)
                     .is_ok_and(|head| {
                         head.validate_contract()
                             && head.current == reference
@@ -701,7 +701,7 @@ impl ProceduralProducerControlAuthorization {
                 key == &self.subject_root.physical_key
                     && bm_core::compact_runtime::json::from_value_ref::<
                         ProceduralSubjectValidityRootV1,
-                    >(&value)
+                    >(value)
                     .is_ok_and(|root| root == self.subject_root)
             }
             PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
@@ -710,7 +710,7 @@ impl ProceduralProducerControlAuthorization {
                         key == &material.physical_key
                             && bm_core::compact_runtime::json::from_value_ref::<
                                 ProceduralSubjectInitializationV1,
-                            >(&value)
+                            >(value)
                             .is_ok_and(|value| value == *material)
                     })
             }
@@ -1119,30 +1119,29 @@ pub(crate) fn procedural_dependency_node(
     let mut subject_scope = None;
     match namespace {
         PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
-            let root: ProceduralSubjectValidityRootV1 = decode(value.clone(), stage)?;
+            let root: ProceduralSubjectValidityRootV1 = decode(value, stage)?;
             subject_scope = Some(root.scope);
         }
         PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
-            let initialization: ProceduralSubjectInitializationV1 = decode(value.clone(), stage)?;
+            let initialization: ProceduralSubjectInitializationV1 = decode(value, stage)?;
             subject_scope = Some(initialization.scope);
         }
         super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
-            let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value.clone(), stage)?;
+            let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value, stage)?;
             subject_scope = Some(ProceduralSubjectScopeV1 {
                 memory_space_id: head.scope.memory_space_id,
                 mounted_subject_id: head.scope.mounted_subject_id,
             });
         }
         super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
-            let producer: bm_core::memory::ProceduralProducerBindingV1 =
-                decode(value.clone(), stage)?;
+            let producer: bm_core::memory::ProceduralProducerBindingV1 = decode(value, stage)?;
             subject_scope = Some(ProceduralSubjectScopeV1 {
                 memory_space_id: producer.spec.scope.memory_space_id,
                 mounted_subject_id: producer.spec.scope.mounted_subject_id,
             });
         }
         RUNTIME_SKILL_RECORD_NAMESPACE => {
-            let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
+            let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value, stage)?;
             if let bm_core::skills::RuntimeSkillOwningScope::Subject { mounted_subject_id } =
                 &owner.owning_scope
             {
@@ -1172,7 +1171,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
-            let header: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
+            let header: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
             if header.turn_phase.is_settled() {
                 subject_scope = Some(ProceduralSubjectScopeV1 {
                     memory_space_id: header.key.memory_space_id.clone(),
@@ -1213,7 +1212,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
-            let index: ProceduralFeedbackScopeIndexV2 = decode(value.clone(), stage)?;
+            let index: ProceduralFeedbackScopeIndexV2 = decode(value, stage)?;
             subject_scope = Some(ProceduralSubjectScopeV1 {
                 memory_space_id: index.memory_space_id.clone(),
                 mounted_subject_id: index.mounted_subject_id.clone(),
@@ -1227,7 +1226,7 @@ pub(crate) fn procedural_dependency_node(
             );
         }
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
-            let job: ProceduralFeedbackJobV2 = decode(value.clone(), stage)?;
+            let job: ProceduralFeedbackJobV2 = decode(value, stage)?;
             addresses.extend(method_reconciliation::dependencies(&job)?);
             if let Some(authority) = &job.checkpoint_authority {
                 let key = authority.operation.storage_key();
@@ -1282,7 +1281,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
-            let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value.clone(), stage)?;
+            let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value, stage)?;
             let ledger_subject = ProceduralSubjectScopeV1 {
                 memory_space_id: ledger.identity.memory_space_id.clone(),
                 mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
@@ -1319,7 +1318,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE => {
-            let manifest: AgentToolExperienceScopeManifestV1 = decode(value.clone(), stage)?;
+            let manifest: AgentToolExperienceScopeManifestV1 = decode(value, stage)?;
             let AgentToolExperienceOwningScopeV1::Subject { mounted_subject_id } =
                 &manifest.owning_scope;
             subject_scope = Some(ProceduralSubjectScopeV1 {
@@ -1342,7 +1341,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
-            let head: AgentToolExperienceOwnerHeadV3 = decode(value.clone(), stage)?;
+            let head: AgentToolExperienceOwnerHeadV3 = decode(value, stage)?;
             let AgentToolExperienceOwningScopeV1::Subject { mounted_subject_id } =
                 &head.owning_scope;
             subject_scope = Some(ProceduralSubjectScopeV1 {
@@ -1381,7 +1380,7 @@ pub(crate) fn procedural_dependency_node(
             }
         }
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-            let material: AgentToolExperienceRevisionMaterialV4 = decode(value.clone(), stage)?;
+            let material: AgentToolExperienceRevisionMaterialV4 = decode(value, stage)?;
             let AgentToolExperienceOwningScopeV1::Subject { mounted_subject_id } =
                 &material.owning_scope;
             subject_scope = Some(ProceduralSubjectScopeV1 {
@@ -1408,14 +1407,14 @@ pub(crate) fn procedural_dependency_node(
             ));
         }
         bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-            let receipt: MemoryMutationReceipt = decode(value.clone(), stage)?;
+            let receipt: MemoryMutationReceipt = decode(value, stage)?;
             subject_scope = Some(ProceduralSubjectScopeV1 {
                 memory_space_id: receipt.identity.memory_space_id().into(),
                 mounted_subject_id: receipt.identity.mounted_subject_id().into(),
             });
         }
         bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE => {
-            let audit: MemoryMutationAuditRecord = decode(value.clone(), stage)?;
+            let audit: MemoryMutationAuditRecord = decode(value, stage)?;
             subject_scope = Some(ProceduralSubjectScopeV1 {
                 memory_space_id: audit.identity.memory_space_id().into(),
                 mounted_subject_id: audit.identity.mounted_subject_id().into(),
@@ -1442,7 +1441,7 @@ pub(crate) fn producer_dependency_addresses(
     let mut addresses = Vec::new();
     match namespace {
         super::schema::RUNTIME_SKILL_RECORD_NAMESPACE => {
-            let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
+            let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value, stage)?;
             if !owner.validate_contract().accepted {
                 return Err(Error::config(stage, "invalid runtime usage owner"));
             }
@@ -1458,7 +1457,7 @@ pub(crate) fn producer_dependency_addresses(
             }
         }
         PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
-            let material: ProceduralSubjectInitializationV1 = decode(value.clone(), stage)?;
+            let material: ProceduralSubjectInitializationV1 = decode(value, stage)?;
             material.validate()?;
             addresses.push((
                 PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.to_owned(),
@@ -1467,7 +1466,7 @@ pub(crate) fn producer_dependency_addresses(
             addresses.push((MATERIAL.to_owned(), material.first_producer.material_key()));
         }
         PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
-            let root: ProceduralSubjectValidityRootV1 = decode(value.clone(), stage)?;
+            let root: ProceduralSubjectValidityRootV1 = decode(value, stage)?;
             root.validate(MAX_PROCEDURAL_SUBJECT_SCOPES)?;
             addresses.push((
                 PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE.to_owned(),
@@ -1492,7 +1491,7 @@ pub(crate) fn producer_dependency_addresses(
             );
         }
         PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
-            let index: ProceduralFeedbackScopeIndexV2 = decode(value.clone(), stage)?;
+            let index: ProceduralFeedbackScopeIndexV2 = decode(value, stage)?;
             index.validate()?;
             if !index.producer_heads.is_empty() {
                 addresses.push((
@@ -1512,7 +1511,7 @@ pub(crate) fn producer_dependency_addresses(
             );
         }
         HEAD => {
-            let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value.clone(), stage)?;
+            let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value, stage)?;
             if !head.validate_contract() {
                 return Err(Error::config(stage, "invalid producer head"));
             }
@@ -1527,8 +1526,7 @@ pub(crate) fn producer_dependency_addresses(
             );
         }
         MATERIAL => {
-            let binding: bm_core::memory::ProceduralProducerBindingV1 =
-                decode(value.clone(), stage)?;
+            let binding: bm_core::memory::ProceduralProducerBindingV1 = decode(value, stage)?;
             if !binding.validate_contract() {
                 return Err(Error::config(stage, "invalid producer material"));
             }
@@ -1628,7 +1626,7 @@ impl<'a> TranscriptLearningSource<'a> {
         value: &serde_json::Value,
     ) -> Result<bm_core::memory::TranscriptTurnHeader> {
         let stage = "post_turn_learning_source_fence";
-        let header: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
+        let header: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
         if !header.turn_phase.is_settled()
             || header.key != self.key
             || header.mounted_subject_id != self.subject_id

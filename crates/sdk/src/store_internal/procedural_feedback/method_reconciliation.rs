@@ -521,7 +521,7 @@ fn task_is_retained(
         crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
         &fence.storage_key(),
     )?;
-    let turn: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), STAGE)?;
+    let turn: bm_core::memory::TranscriptTurnHeader = decode(&value, STAGE)?;
     let transcript_pin = dependencies
         .iter()
         .find(|pin| matches!(pin, Pin::Transcript { identity, .. } if identity == &ledger.identity))

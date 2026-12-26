@@ -43,16 +43,15 @@ pub(super) fn validate_runtime_skill_owner_post_image(
                 continue;
             }
             if namespace == owner_namespace {
-                if let Ok(record) = bm_core::compact_runtime::json::from_value_ref::<
-                    RuntimeSkillOwnerRecord,
-                >(&value)
+                if let Ok(record) =
+                    bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
                 {
                     scopes.insert((record.memory_space_id, record.owning_scope));
                 }
             } else if namespace == manifest_namespace {
                 if let Ok(manifest) = bm_core::compact_runtime::json::from_value_ref::<
                     RuntimeSkillScopeManifest,
-                >(&value)
+                >(value)
                 {
                     scopes.insert((manifest.memory_space_id, manifest.owning_scope));
                 }
@@ -108,7 +107,7 @@ pub(super) fn validate_runtime_skill_scope_image(
         .iter()
         .filter(|((namespace, _), _)| namespace == owner_namespace)
         .map(|(_, value)| {
-            bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
                 .map_err(|error| {
                     Error::config(stage, format!("runtime skill owner decode failed: {error}"))
                 })
@@ -142,15 +141,14 @@ pub(super) fn validate_runtime_skill_scope_image(
             "runtime skill owners require their exact scope manifest",
         )
     })?;
-    let manifest = bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(
-        &manifest_value,
-    )
-    .map_err(|error| {
-        Error::config(
-            stage,
-            format!("runtime skill scope manifest decode failed: {error}"),
-        )
-    })?;
+    let manifest =
+        bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(manifest_value)
+            .map_err(|error| {
+                Error::config(
+                    stage,
+                    format!("runtime skill scope manifest decode failed: {error}"),
+                )
+            })?;
     manifest
         .validate_exact(memory_space_id, owning_scope, bindings, max_owners)
         .map_err(|error| Error::config(stage, error.to_string()))
@@ -173,12 +171,12 @@ pub(crate) fn validate_runtime_skill_store_image(
     for ((namespace, _), value) in &state.json {
         if namespace == owner_namespace {
             let record =
-                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillOwnerRecord>(value)
                     .map_err(|error| Error::config(stage, error.to_string()))?;
             scopes.insert((record.memory_space_id, record.owning_scope));
         } else if namespace == manifest_namespace {
             let manifest =
-                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<RuntimeSkillScopeManifest>(value)
                     .map_err(|error| Error::config(stage, error.to_string()))?;
             scopes.insert((manifest.memory_space_id, manifest.owning_scope));
         }
@@ -330,7 +328,7 @@ pub(super) fn decode_transaction_dependency<T: DeserializeOwned>(
     value: &serde_json::Value,
     label: &str,
 ) -> Result<T> {
-    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
         Error::config(
             "memory_write_transaction_dependency_read_set",
             format!("invalid {label}: {error}"),
@@ -416,13 +414,13 @@ pub(super) fn long_term_current_material_in_state(
         return Ok(None);
     };
     let head =
-        bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(&head_value)
+        bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryHeadManifest>(head_value)
             .map_err(|error| {
-            Error::config(
-                "memory_write_transaction_typed_owner_resolver_failed",
-                format!("invalid long-term head {head_key}: {error}"),
-            )
-        })?;
+                Error::config(
+                    "memory_write_transaction_typed_owner_resolver_failed",
+                    format!("invalid long-term head {head_key}: {error}"),
+                )
+            })?;
     if !head.validate_contract().accepted
         || head.memory_space_id != memory_space_id
         || head.factual_owner_id != factual_owner_id
@@ -465,7 +463,7 @@ pub(super) fn long_term_current_material_in_state(
             )
         })?;
     let material = bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(
-        &material_value,
+        material_value,
     )
     .map_err(|error| {
         Error::config(
@@ -668,7 +666,7 @@ pub(in super::super) fn batch_json_keys(
 
 pub(crate) fn governance_policy_identity(value: &serde_json::Value) -> Result<String> {
     let policy: MemoryLongTermGovernancePolicy =
-        bm_core::compact_runtime::json::from_value_ref(&value)
+        bm_core::compact_runtime::json::from_value_ref(value)
             .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
     bm_core::compact_runtime::json::to_string(&(
         &policy.memory_space_id,
@@ -834,7 +832,7 @@ pub(crate) fn validate_control_document_for_scope(
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
             let revision = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryControlRevision,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -853,13 +851,13 @@ pub(crate) fn validate_control_document_for_scope(
         }
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
             let tombstone =
-                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryTombstone>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryTombstone>(value)
                     .map_err(|error| {
-                    Error::config(
-                        "control_plane_scope_manifest",
-                        format!("control tombstone decode failed: {error}"),
-                    )
-                })?;
+                        Error::config(
+                            "control_plane_scope_manifest",
+                            format!("control tombstone decode failed: {error}"),
+                        )
+                    })?;
             tombstone.validate_contract().map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -879,7 +877,7 @@ pub(crate) fn validate_control_document_for_scope(
         LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => {
             let policy = bm_core::compact_runtime::json::from_value_ref::<
                 MemoryLongTermGovernancePolicy,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -899,7 +897,7 @@ pub(crate) fn validate_control_document_for_scope(
         LONG_TERM_CONTROL_AUDIT_NAMESPACE => {
             let audit = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryControlAuditEvent,
-            >(&value)
+            >(value)
             .map_err(|error| {
                 Error::config(
                     "control_plane_scope_manifest",
@@ -1080,7 +1078,7 @@ pub(super) fn validate_control_audit_closure(
                 };
                 let audit = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryControlAuditEvent,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",

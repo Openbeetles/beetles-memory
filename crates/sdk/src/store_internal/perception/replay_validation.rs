@@ -171,7 +171,7 @@ pub(super) fn replay_owner_available_in_state(
                 return Ok(false);
             };
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| invalid(error.to_string()))?;
             if !header.turn_phase.is_settled() {
                 return Ok(false);
@@ -215,10 +215,10 @@ pub(super) fn replay_owner_available_in_state(
                 return Ok(false);
             };
             let head: bm_core::memory::LongTermMemoryHeadManifest =
-                bm_core::compact_runtime::json::from_value_ref(&head_value)
+                bm_core::compact_runtime::json::from_value_ref(head_value)
                     .map_err(|error| invalid(error.to_string()))?;
             let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                bm_core::compact_runtime::json::from_value_ref(&material_value)
+                bm_core::compact_runtime::json::from_value_ref(material_value)
                     .map_err(|error| invalid(error.to_string()))?;
             let owner_ref = bm_core::memory::GovernedMemoryOwnerRef::new(
                 bm_core::memory::GovernedMemoryOwnerPlane::LongTerm,
@@ -272,7 +272,7 @@ pub(super) fn validate_replayed_source_in_state(
         .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), episode_key))
         .ok_or_else(|| invalid("replayed episode is missing"))?;
     let episode: PerceptionEpisodeEvidenceV1 =
-        bm_core::compact_runtime::json::from_value_ref(&episode_value)
+        bm_core::compact_runtime::json::from_value_ref(episode_value)
             .map_err(|error| invalid(error.to_string()))?;
     episode.validate_contract()?;
     if episode.source_ref()? != *source {
@@ -297,7 +297,7 @@ pub(super) fn validate_replayed_source_in_state(
         ))
         .ok_or_else(|| invalid("replayed episode lacks historical authorization"))?;
     let historical: PerceptionHistoricalAuthorizationV1 =
-        bm_core::compact_runtime::json::from_value_ref(&historical_value)
+        bm_core::compact_runtime::json::from_value_ref(historical_value)
             .map_err(|error| invalid(error.to_string()))?;
     historical.validate_episode(&episode)?;
     if state.json.contains_key(&(
@@ -367,7 +367,7 @@ pub(super) fn validate_transcript_external_visual_inventory(
                     .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key))
                     .ok_or_else(|| invalid("external visual source episode is absent"))?;
                 let episode: PerceptionEpisodeEvidenceV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
+                    bm_core::compact_runtime::json::from_value_ref(value)
                         .map_err(|error| invalid(error.to_string()))?;
                 episode.validate_contract()?;
                 let delivery = episode
@@ -442,7 +442,7 @@ pub(super) fn append_live_long_term_edges(
             continue;
         }
         let material: bm_core::memory::LongTermMemoryVersionMaterial =
-            bm_core::compact_runtime::json::from_value_ref(&value)
+            bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| invalid(error.to_string()))?;
         if !material
             .governed_content
@@ -483,7 +483,7 @@ pub(super) fn live_soul_edges_for_source(
             continue;
         }
         let manifest: SubjectSoulScopeManifestV1 =
-            bm_core::compact_runtime::json::from_value_ref(&value)
+            bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| invalid(error.to_string()))?;
         manifest
             .validate_contract()
@@ -500,7 +500,7 @@ pub(super) fn live_soul_edges_for_source(
             ))
             .ok_or_else(|| invalid("visual Soul manifest lacks lifecycle head"))?;
         let head: SubjectSoulLifecycleHeadV1 =
-            bm_core::compact_runtime::json::from_value_ref(&head_value)
+            bm_core::compact_runtime::json::from_value_ref(head_value)
                 .map_err(|error| invalid(error.to_string()))?;
         head.validate_contract()
             .map_err(|error| invalid(error.to_string()))?;
@@ -526,7 +526,7 @@ pub(super) fn live_soul_edges_for_source(
                 .get(&(entry.namespace.clone(), entry.physical_key.clone()))
                 .ok_or_else(|| invalid("visual Soul revision material is missing"))?;
             let material: SubjectSoulRevisionMaterialV1 =
-                bm_core::compact_runtime::json::from_value_ref(&material_value)
+                bm_core::compact_runtime::json::from_value_ref(material_value)
                     .map_err(|error| invalid(error.to_string()))?;
             material
                 .validate_contract()
@@ -625,7 +625,7 @@ pub(crate) fn append_perception_soul_source_closure(
             } if namespace == SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE => {
                 material_keys.insert(key.clone());
                 let material: SubjectSoulRevisionMaterialV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
+                    bm_core::compact_runtime::json::from_value_ref(value)
                         .map_err(|error| invalid(error.to_string()))?;
                 scope_keys.insert(crate::store_internal::schema::subject_soul_scope_key(
                     &material.memory_space_id,
@@ -692,12 +692,12 @@ pub(crate) fn append_perception_soul_source_closure(
         let mut add_sources = |namespace: &str, value: &serde_json::Value| -> Result<()> {
             let sources = if namespace == SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE {
                 let material: SubjectSoulRevisionMaterialV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
+                    bm_core::compact_runtime::json::from_value_ref(value)
                         .map_err(|error| invalid(error.to_string()))?;
                 material.source_lineage
             } else {
                 let manifest: SubjectSoulScopeManifestV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
+                    bm_core::compact_runtime::json::from_value_ref(value)
                         .map_err(|error| invalid(error.to_string()))?;
                 manifest
                     .entries

@@ -5,7 +5,7 @@ pub(crate) fn decode_episode_source_identity(
     value: &serde_json::Value,
 ) -> Result<(PerceptionEpisodeSourceRef, String, String)> {
     let episode: PerceptionEpisodeEvidenceV1 =
-        bm_core::compact_runtime::json::from_value_ref(&value)
+        bm_core::compact_runtime::json::from_value_ref(value)
             .map_err(|error| invalid(error.to_string()))?;
     Ok((
         episode.source_ref()?,

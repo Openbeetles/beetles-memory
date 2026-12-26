@@ -439,7 +439,7 @@ pub(crate) fn plan_transcript_learning_lifecycle(
                 .next()
                 .ok_or_else(|| Error::config(stage, "retained experience material is missing"))?;
             let typed_material: AgentToolExperienceRevisionMaterialV4 =
-                decode(material.value.clone(), stage)?;
+                decode(&material.value, stage)?;
             if AgentToolExperienceRetainedRevisionDigestV3::from_material(&typed_material)?
                 != *retained
                 || typed_material.memory_space_id != scope.memory_space_id
@@ -1309,7 +1309,7 @@ pub(crate) fn complete_procedural_feedback_job(
             )
         })?;
     let source: bm_core::memory::TranscriptTurnHeader =
-        decode(source_value.clone(), "procedural_feedback_complete")?;
+        decode(source_value, "procedural_feedback_complete")?;
     let evidence = source.learning_evidence.as_deref().ok_or_else(|| {
         Error::conflict("procedural_feedback_complete", "source evidence is missing")
     })?;
@@ -1369,7 +1369,7 @@ pub(crate) fn complete_procedural_feedback_job(
                         "adopted method requires an exact prior material fence",
                     )
                 })?;
-            decode(value.clone(), "procedural_feedback_complete")
+            decode(value, "procedural_feedback_complete")
         })?;
     let validity = required_subject_root(
         platform,
@@ -1400,7 +1400,7 @@ pub(crate) fn complete_procedural_feedback_job(
         {
             if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE {
                 let material: AgentToolExperienceRevisionMaterialV4 =
-                    decode(value.clone(), "method_application_reduction")?;
+                    decode(value, "method_application_reduction")?;
                 validate_method_application_state(
                     &material,
                     &ledger,

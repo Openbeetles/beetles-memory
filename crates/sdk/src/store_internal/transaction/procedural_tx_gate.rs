@@ -44,7 +44,7 @@ pub(super) fn validate_procedural_feedback_mutations(
         {
             if namespace == PROCEDURAL_FEEDBACK_JOB_NAMESPACE {
                 let after_job: ProceduralFeedbackJobV2 =
-                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| {
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| {
                         Error::config(
                             "procedural_reconciliation_authority",
                             "invalid durable work",
@@ -58,7 +58,7 @@ pub(super) fn validate_procedural_feedback_mutations(
                             .map(|v| {
                                 bm_core::compact_runtime::json::from_value_ref::<
                                     ProceduralFeedbackJobV2,
-                                >(&v)
+                                >(v)
                             })
                             .transpose()
                             .map_err(|_| {
@@ -230,8 +230,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let manifest: AgentToolExperienceScopeManifestV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 for binding in manifest.bindings {
                     let expected = agent_tool_experience_head_key(
                         &scope.memory_space_id,
@@ -258,8 +257,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let head: AgentToolExperienceOwnerHeadV3 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 if head.state == AgentToolExperienceHeadStateV3::Active
                     && namespaces.contains(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
                 {
@@ -312,8 +310,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let material: AgentToolExperienceRevisionMaterialV4 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 if namespaces.contains(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE) {
                     addresses.insert((
                         AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.into(),
@@ -355,8 +352,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let ledger: ProceduralFeedbackApplicationLedgerV3 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
                     addresses.insert((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), ledger.job_id));
                     if let Some(reconcile_job_id) = ledger.validity_reconciliation_job_id {
@@ -382,8 +378,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let index: ProceduralFeedbackScopeIndexV2 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
                     addresses.extend(
                         index
@@ -401,8 +396,7 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     return Err(invalid());
                 }
                 let job: ProceduralFeedbackJobV2 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
-                        .map_err(|_| invalid())?;
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
                 let anchor_namespace = match &job.work {
                     ProceduralLearningWorkV1::Feedback { .. } => {
                         PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE

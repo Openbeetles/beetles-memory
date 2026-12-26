@@ -148,7 +148,7 @@ pub(super) fn validate(
         cap,
         checkpoint,
         |key, value| {
-            let attr: TranscriptAttrEnvelope = decode(value.clone())?;
+            let attr: TranscriptAttrEnvelope = decode(&value)?;
             attr.validate()?;
             transcript_page::verify_attr_membership(&attr, graph.subject, key, &value, read)
         },

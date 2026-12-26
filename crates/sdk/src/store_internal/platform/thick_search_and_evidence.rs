@@ -480,7 +480,7 @@ pub(super) fn validate_snapshot_evidence_documents(
     for ((namespace, key), value) in json {
         if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
             let document =
-                bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceDocument>(value)
                     .map_err(|error| Error::config("store_snapshot_import", error.to_string()))?;
             validate_governed_evidence_document(&document)
                 .map_err(|error| Error::config("store_snapshot_import", format!("{error:?}")))?;
@@ -493,7 +493,7 @@ pub(super) fn validate_snapshot_evidence_documents(
             evidence_documents.insert(document.physical_key.clone(), document);
         } else if namespace == GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE {
             let source_claim =
-                bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceRef>(&value)
+                bm_core::compact_runtime::json::from_value_ref::<GovernedEvidenceSourceRef>(value)
                     .map_err(|error| Error::config("store_snapshot_import", error.to_string()))?;
             if source_claim.physical_key != *key {
                 return Err(Error::config(
@@ -505,7 +505,7 @@ pub(super) fn validate_snapshot_evidence_documents(
         } else if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE {
             let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 GovernedEvidenceSourceClaimManifest,
-            >(&value)
+            >(value)
             .map_err(|error| Error::config("store_snapshot_import", error.to_string()))?;
             if manifest.physical_key != *key {
                 return Err(Error::config(

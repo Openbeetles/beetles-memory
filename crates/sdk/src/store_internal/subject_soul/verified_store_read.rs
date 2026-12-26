@@ -184,7 +184,7 @@ impl SubjectSoulVerifiedStoreRead {
                     )
                 })?;
             let projection: SubjectSoulRelationshipProjectionV1 =
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                     SubjectSoulStoreFailure::repair(format!(
                         "invalid relationship projection purge document: {error}"
                     ))
@@ -269,7 +269,7 @@ impl SubjectSoulVerifiedStoreRead {
                 continue;
             }
             let projection: SubjectSoulRelationshipProjectionV1 =
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                     SubjectSoulStoreFailure::repair(format!(
                         "invalid relationship projection in verified closure: {error}"
                     ))
@@ -314,7 +314,7 @@ impl SubjectSoulVerifiedStoreRead {
                 }
                 bm_core::compact_runtime::json::from_value_ref::<
                         SubjectSoulRelationshipProjectionV1,
-                    >(&value)
+                    >(value)
                     .ok()
                     .filter(|projection| projection.relationship_id == relationship_id)
             });
@@ -338,7 +338,7 @@ impl SubjectSoulVerifiedStoreRead {
                     return None;
                 }
                 bm_core::compact_runtime::json::from_value_ref::<SubjectSoulRevisionMaterialV1>(
-                    &value,
+                    value,
                 )
                 .ok()
                 .filter(|material| {
@@ -516,7 +516,7 @@ pub(super) fn validate_relationship_projection_plan_binding(
             ));
         };
         let prior: SubjectSoulRelationshipProjectionV1 =
-            bm_core::compact_runtime::json::from_value_ref(&value)
+            bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
         if prior.memory_space_id != relationship_source.memory_space_id
             || prior.subject_id != relationship_source.mounted_subject_id
@@ -651,7 +651,7 @@ impl RelationshipSourceStoreMutationPlan {
                     ));
                 };
                 let prior_manifest: RelationshipSourceScopeManifestV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                         SubjectSoulStoreFailure::repair(format!(
                             "invalid prior relationship manifest: {error}"
                         ))
@@ -675,7 +675,7 @@ impl RelationshipSourceStoreMutationPlan {
                     ));
                 };
                 let prior_source: RelationshipSourceConstitutionV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&prior_value).map_err(
+                    bm_core::compact_runtime::json::from_value_ref(prior_value).map_err(
                         |error| {
                             SubjectSoulStoreFailure::repair(format!(
                                 "invalid prior relationship source: {error}"
@@ -907,10 +907,10 @@ impl StorePlatform {
             (None, None, None) => Ok(None),
             (Some(receipt), Some(audit), Some(result)) => {
                 let receipt: MemoryMutationReceipt =
-                    bm_core::compact_runtime::json::from_value_ref(&receipt)
+                    bm_core::compact_runtime::json::from_value_ref(receipt)
                         .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
                 let audit: MemoryMutationAuditRecord =
-                    bm_core::compact_runtime::json::from_value_ref(&audit)
+                    bm_core::compact_runtime::json::from_value_ref(audit)
                         .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
                 receipt
                     .classify_replay(identity, intent_digest)
@@ -918,7 +918,7 @@ impl StorePlatform {
                 receipt
                     .validate_pair_with_audit(&audit)
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
-                bm_core::compact_runtime::json::from_value_ref(&result)
+                bm_core::compact_runtime::json::from_value_ref(result)
                     .map(|result| Some((result, receipt.transaction_id)))
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))
             }
@@ -1459,11 +1459,11 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
         ));
     };
     let head: SubjectSoulLifecycleHeadV1 =
-        bm_core::compact_runtime::json::from_value_ref(&head_value).map_err(|error| {
+        bm_core::compact_runtime::json::from_value_ref(head_value).map_err(|error| {
             SubjectSoulStoreFailure::repair(format!("invalid Soul head: {error}"))
         })?;
     let manifest: SubjectSoulScopeManifestV1 =
-        bm_core::compact_runtime::json::from_value_ref(&manifest_value).map_err(|error| {
+        bm_core::compact_runtime::json::from_value_ref(manifest_value).map_err(|error| {
             SubjectSoulStoreFailure::repair(format!("invalid Soul manifest: {error}"))
         })?;
     head.validate_contract()
@@ -1613,7 +1613,7 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
                 .as_ref()
                 .ok_or_else(|| SubjectSoulStoreFailure::repair("projection disappeared"))
                 .and_then(|value| {
-                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                         SubjectSoulStoreFailure::repair(format!(
                             "invalid relationship projection: {error}"
                         ))
@@ -1754,7 +1754,7 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
             ))
             .ok_or_else(|| SubjectSoulStoreFailure::repair("selected material is missing"))?;
         let material: SubjectSoulRevisionMaterialV1 =
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                 SubjectSoulStoreFailure::repair(format!("invalid selected material: {error}"))
             })?;
         if &material.content_digest != digest {
@@ -1780,7 +1780,7 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
         };
         if entry.namespace == "self_authored_core" {
             let envelope: SubjectSoulOwnedDocumentV1 =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
             current_core = Some(
                 bm_core::compact_runtime::json::from_value_ref(&envelope.body).map_err(
@@ -1792,7 +1792,7 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
             current_core_document = Some(envelope);
         } else if entry.namespace == "core_revision_ledger" {
             let envelope: SubjectSoulOwnedDocumentV1 =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
             current_ledger = Some(
                 bm_core::compact_runtime::json::from_value_ref::<CoreRevisionLedger>(
@@ -1807,7 +1807,7 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
     }
     let current_material = head.current_revision.and_then(|revision| {
         closure_map.values().find_map(|value| {
-            bm_core::compact_runtime::json::from_value_ref::<SubjectSoulRevisionMaterialV1>(&value)
+            bm_core::compact_runtime::json::from_value_ref::<SubjectSoulRevisionMaterialV1>(value)
                 .ok()
                 .filter(|material| {
                     material.generation == head.generation && material.revision == revision

@@ -273,7 +273,7 @@ pub(crate) fn verify_receipt_in_json(
         .get(&(NAMESPACE.to_owned(), key.clone()))
         .ok_or_else(invalid)?;
     let authority: ProceduralSelectionAuthority =
-        bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
+        bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
     authority.validate(&key)?;
     authority.verify(receipt)
 }
@@ -283,13 +283,13 @@ pub(crate) fn validate_store_image(json: &BTreeMap<(String, String), Value>) -> 
     for ((namespace, key), value) in json {
         if namespace == NAMESPACE {
             let authority: ProceduralSelectionAuthority =
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
             authority.validate(key)?;
         } else if namespace
             == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         {
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
             header.validate_header()?;
             if header.turn_phase.is_open() {
                 if header.learning_evidence.is_some() {
@@ -437,7 +437,7 @@ pub(crate) fn validate_new_intakes(
             == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
     }) {
         let header: bm_core::memory::TranscriptTurnHeader =
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|_| invalid())?;
+            bm_core::compact_runtime::json::from_value_ref(value).map_err(|_| invalid())?;
         if header.turn_phase.is_open() {
             if header.learning_evidence.is_some() {
                 return Err(invalid());
@@ -449,7 +449,7 @@ pub(crate) fn validate_new_intakes(
         };
         if let Some(previous_val) = before.get(address) {
             let previous: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value_ref(&previous_val)
+                bm_core::compact_runtime::json::from_value_ref(previous_val)
                     .map_err(|_| invalid())?;
             if previous.turn_phase.is_settled() {
                 if previous.learning_evidence == header.learning_evidence {
@@ -586,9 +586,9 @@ fn validate_soul_turn_admission(
         }
         (Some(head), Some(manifest)) => {
             let head: SubjectSoulLifecycleHeadV1 =
-                bm_core::compact_runtime::json::from_value_ref(&head).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(head).map_err(|_| invalid())?;
             let manifest: SubjectSoulScopeManifestV1 =
-                bm_core::compact_runtime::json::from_value_ref(&manifest).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_value_ref(manifest).map_err(|_| invalid())?;
             head.validate_contract().map_err(|_| invalid())?;
             manifest.validate_contract().map_err(|_| invalid())?;
             if head.memory_space_id != owner.memory_space_id

@@ -2070,9 +2070,9 @@ pub(crate) fn apply_transaction(
                     && current.json.get(&(namespace.clone(), key.clone())) != Some(value)
                 {
                     let revision: bm_core::memory::LongTermMemoryControlRevision =
-                        bm_core::compact_runtime::json::from_value_ref(&value).map_err(
-                            |error| Error::config("long_term_control_authority", error.to_string()),
-                        )?;
+                        bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
+                            Error::config("long_term_control_authority", error.to_string())
+                        })?;
                     if matches!(
                         revision.basis,
                         bm_core::memory::LongTermTransitionBasis::ExplicitControl

@@ -39,7 +39,7 @@ impl StorePlatform {
         )?;
         let meta = meta_before
             .as_ref()
-            .map(|raw| bm_core::compact_runtime::json::from_value_ref::<ConversationMeta>(&raw))
+            .map(bm_core::compact_runtime::json::from_value_ref::<ConversationMeta>)
             .transpose()
             .map_err(|error| Error::config("conversation_meta", error.to_string()))?;
         let mut final_sequence = head.as_ref().map_or(0, |h| h.last_sequence);

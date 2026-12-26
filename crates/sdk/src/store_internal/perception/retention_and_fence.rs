@@ -15,7 +15,7 @@ impl StorePlatform {
                     namespace, value, ..
                 } if namespace == PERCEPTION_EPISODE_NAMESPACE => {
                     let episode: PerceptionEpisodeEvidenceV1 =
-                        bm_core::compact_runtime::json::from_value_ref(&value)
+                        bm_core::compact_runtime::json::from_value_ref(value)
                             .map_err(|error| invalid(error.to_string()))?;
                     episode.validate_contract()?;
                     (episode, 1_i128)
@@ -68,7 +68,7 @@ impl StorePlatform {
             let (old_revision, old_count) = match &old_value {
                 Some(value) => {
                     let old: PerceptionSourceEpisodeCountV1 =
-                        bm_core::compact_runtime::json::from_value_ref(&value)
+                        bm_core::compact_runtime::json::from_value_ref(value)
                             .map_err(|error| invalid(error.to_string()))?;
                     old.validate_contract()?;
                     if old.key()? != key {
@@ -232,7 +232,7 @@ impl StorePlatform {
                     .map(|value| {
                         bm_core::compact_runtime::json::from_value_ref::<
                             PerceptionSourceRetentionBanV1,
-                        >(&value)
+                        >(value)
                     })
                     .transpose()
                     .map_err(|error| invalid(error.to_string()))?;
@@ -443,7 +443,7 @@ impl StorePlatform {
             .map(|document| document.value);
         if let Some(value) = &old_value {
             let old: PerceptionSourceAuthorizationV1 =
-                bm_core::compact_runtime::json::from_value_ref(&value)
+                bm_core::compact_runtime::json::from_value_ref(value)
                     .map_err(|error| invalid(error.to_string()))?;
             old.validate_contract()?;
             if old.key()? != key {
@@ -614,7 +614,7 @@ impl StorePlatform {
                 .map(|document| document.value);
             if let Some(value) = &prior_value {
                 let prior: PerceptionSourceFenceV1 =
-                    bm_core::compact_runtime::json::from_value_ref(&value)
+                    bm_core::compact_runtime::json::from_value_ref(value)
                         .map_err(|error| invalid(error.to_string()))?;
                 prior.validate_contract()?;
                 if prior.key()? != key {
@@ -812,7 +812,7 @@ impl StorePlatform {
                     key,
                     bm_core::compact_runtime::json::from_value_ref::<
                         bm_core::memory::LongTermMemoryVersionMaterial,
-                    >(&value)
+                    >(value)
                     .map_err(|error| invalid(error.to_string()))?,
                     true,
                 ),
@@ -1011,7 +1011,7 @@ impl StorePlatform {
             .next()
             .map(|doc| doc.value);
         let mut taint = if let Some(value) = &before {
-            let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(&value)
+            let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value_ref(value)
                 .map_err(|error| invalid(error.to_string()))?;
             old.validate_contract()?;
             if old.memory_space_id != scope.memory_space_id

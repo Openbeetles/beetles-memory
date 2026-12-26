@@ -14,7 +14,7 @@ pub(in crate::store_internal::transaction) fn scoped_transcript_query_dependency
         match namespace.as_str() {
             TRANSCRIPT_CATALOG_HEAD_NAMESPACE => {
                 let head: bm_core::memory::ConversationCatalogHead =
-                    bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                         Error::config("store_scoped_projection", error.to_string())
                     })?;
                 head.validate()?;
@@ -57,7 +57,7 @@ pub(in crate::store_internal::transaction) fn scoped_transcript_query_dependency
             CONVERSATION_RECALL_MANIFEST_NAMESPACE => {
                 let manifest = bm_core::compact_runtime::json::from_value_ref::<
                     ConversationRecallManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "store_scoped_projection",
@@ -91,7 +91,7 @@ pub(in crate::store_internal::transaction) fn scoped_transcript_query_dependency
             crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
                 let header = bm_core::compact_runtime::json::from_value_ref::<
                     bm_core::memory::TranscriptTurnHeader,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config("store_scoped_projection", format!("transcript: {error}"))
                 })?;

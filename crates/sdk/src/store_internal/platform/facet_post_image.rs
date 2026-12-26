@@ -79,10 +79,8 @@ fn facet_post_image_in_tx(
                     .json
                     .get(&(MEMORY_FACET_INDEX_NAMESPACE.to_string(), key.clone()))
                     .and_then(|value| {
-                        bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexDoc>(
-                            &value,
-                        )
-                        .ok()
+                        bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexDoc>(value)
+                            .ok()
                     })
                     .is_some_and(|doc| {
                         doc.owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
@@ -96,11 +94,11 @@ fn facet_post_image_in_tx(
                     .get(&(MEMORY_FACET_POSTING_NAMESPACE.to_string(), key.clone()));
                 value.is_some_and(|value| {
                     bm_core::compact_runtime::json::from_value_ref::<MemoryFacetIndexManifest>(
-                        &value,
+                        value,
                     )
                     .is_ok_and(|manifest| manifest.subject_id == memory_space_id)
                         || bm_core::compact_runtime::json::from_value_ref::<MemoryFacetPostingDoc>(
-                            &value,
+                            value,
                         )
                         .is_ok_and(|posting| posting.subject_id == memory_space_id)
                 })
@@ -167,7 +165,7 @@ fn facet_post_image_in_tx(
             {
                 let material = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryVersionMaterial,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_post_image_decode_failed",
@@ -181,7 +179,7 @@ fn facet_post_image_in_tx(
             } if namespace == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
                 let head = bm_core::compact_runtime::json::from_value_ref::<
                     LongTermMemoryHeadManifest,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_post_image_decode_failed",
@@ -197,7 +195,7 @@ fn facet_post_image_in_tx(
                 if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
                     if let Ok(head) = bm_core::compact_runtime::json::from_value_ref::<
                         LongTermMemoryHeadManifest,
-                    >(&value)
+                    >(value)
                     {
                         owner_refs.insert(head.owner_ref);
                     }
@@ -208,7 +206,7 @@ fn facet_post_image_in_tx(
             } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
                 let owner = bm_core::compact_runtime::json::from_value_ref::<
                     GovernedEvidenceDocument,
-                >(&value)
+                >(value)
                 .map_err(|error| {
                     Error::config(
                         "memory_write_transaction_post_image_decode_failed",
@@ -226,7 +224,7 @@ fn facet_post_image_in_tx(
                 if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
                     if let Ok(owner) = bm_core::compact_runtime::json::from_value_ref::<
                         GovernedEvidenceDocument,
-                    >(&value)
+                    >(value)
                     {
                         owner_refs.insert(GovernedMemoryOwnerRef::new(
                             GovernedMemoryOwnerPlane::EvidenceDocument,

@@ -39,11 +39,11 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
     before: &BackendTransactionState,
     after: &BackendTransactionState,
     tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
-    memory_space_id: &str,
-    factual_owner_id: &str,
+    scope: (&str, &str),
     max_retained: usize,
     stage: &'static str,
 ) -> Result<()> {
+    let (memory_space_id, factual_owner_id) = scope;
     let material_ns = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
     let head_ns = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
     let root_ns = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
@@ -71,7 +71,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                 )
             })
             .and_then(|value| {
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|e| {
                     Error::config(stage, format!("long-term scope root decode failed: {e}"))
                 })
             })?
@@ -106,7 +106,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             .json
             .get(&(root_ns.to_string(), root_key))
             .map(|value| {
-                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
+                bm_core::compact_runtime::json::from_value_ref(value).map_err(|e| {
                     Error::config(
                         stage,
                         format!("before long-term scope root decode failed: {e}"),
@@ -165,7 +165,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         for state in [before, after] {
             if let Some(val) = state.json.get(&(head_ns.to_string(), key.clone())) {
                 let h: LongTermMemoryHeadManifest =
-                    bm_core::compact_runtime::json::from_value_ref(&val)
+                    bm_core::compact_runtime::json::from_value_ref(val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if h.memory_space_id == memory_space_id && h.factual_owner_id == factual_owner_id {
                     changed_owners.insert(h.owner_ref);
@@ -177,7 +177,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         for state in [before, after] {
             if let Some(val) = state.json.get(&(material_ns.to_string(), key.clone())) {
                 let m: LongTermMemoryVersionMaterial =
-                    bm_core::compact_runtime::json::from_value_ref(&val)
+                    bm_core::compact_runtime::json::from_value_ref(val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if m.memory_space_id == memory_space_id && m.factual_owner_id == factual_owner_id {
                     changed_owners.insert(m.owner_ref);
@@ -193,7 +193,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             key.clone(),
         )) {
             let rev: LongTermMemoryControlRevision =
-                bm_core::compact_runtime::json::from_value_ref(&val)
+                bm_core::compact_runtime::json::from_value_ref(val)
                     .map_err(|e| Error::config(stage, e.to_string()))?;
             if rev.memory_space_id == memory_space_id && rev.factual_owner_id == factual_owner_id {
                 changed_owners.insert(rev.transition.predecessor.owner_ref.clone());
@@ -338,7 +338,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             .json
             .get(&(head_ns.to_string(), head_key.clone()))
             .map(|v| {
-                bm_core::compact_runtime::json::from_value_ref(&v)
+                bm_core::compact_runtime::json::from_value_ref(v)
                     .map_err(|e| Error::config(stage, e.to_string()))
             })
             .transpose()?;
@@ -352,7 +352,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                 )?;
                 if let Some(mv) = before.json.get(&(material_ns.to_string(), mkey)) {
                     let mat: LongTermMemoryVersionMaterial =
-                        bm_core::compact_runtime::json::from_value_ref(&mv)
+                        bm_core::compact_runtime::json::from_value_ref(mv)
                             .map_err(|e| Error::config(stage, e.to_string()))?;
                     before_materials_by_ref.insert(mat.owner_revision_ref(), mat);
                 }
@@ -365,7 +365,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                     .get(&(head_ns.to_string(), head_key))
                     .ok_or_else(|| Error::config(stage, "changed long-term owner head missing"))?;
                 let head: LongTermMemoryHeadManifest =
-                    bm_core::compact_runtime::json::from_value_ref(&head_val)
+                    bm_core::compact_runtime::json::from_value_ref(head_val)
                         .map_err(|e| Error::config(stage, e.to_string()))?;
                 if head.retained_revision_digests.len() > max_retained
                     || bm_core::memory::LongTermMemoryVersionHeadBinding::from_head(&head)?
@@ -417,7 +417,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
                             Error::config(stage, "retained long-term material missing in after")
                         })?;
                     let mat: LongTermMemoryVersionMaterial =
-                        bm_core::compact_runtime::json::from_value_ref(&mv)
+                        bm_core::compact_runtime::json::from_value_ref(mv)
                             .map_err(|e| Error::config(stage, e.to_string()))?;
                     if !mat.validate_contract().accepted
                         || mat.content_digest != retained.content_digest

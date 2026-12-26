@@ -1674,7 +1674,7 @@ fn closure_error(detail: impl Into<String>) -> Error {
 }
 
 fn decode_value<T: DeserializeOwned>(value: &Value) -> Result<T> {
-    bm_core::compact_runtime::json::from_value_ref(&value)
+    bm_core::compact_runtime::json::from_value_ref(value)
         .map_err(|error| closure_error(format!("typed protected document is invalid: {error}")))
 }
 
@@ -1692,7 +1692,7 @@ fn relationship_roots_from_closure(
             continue;
         }
         let manifest: RelationshipSourceScopeManifestV1 =
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                 SubjectSoulStoreFailure::repair(format!(
                     "invalid relationship manifest in verified Soul closure: {error}"
                 ))
@@ -1729,7 +1729,7 @@ fn relationship_roots_from_closure(
                 )
             })?;
         let source: RelationshipSourceConstitutionV1 =
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|error| {
+            bm_core::compact_runtime::json::from_value_ref(value).map_err(|error| {
                 SubjectSoulStoreFailure::repair(format!(
                     "invalid current relationship source in verified Soul closure: {error}"
                 ))

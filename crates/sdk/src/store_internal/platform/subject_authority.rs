@@ -420,7 +420,7 @@ impl StorePlatform {
                 return Err(invalid());
             };
             let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value_ref(&raw_header)
+                bm_core::compact_runtime::json::from_value_ref(raw_header)
                     .map_err(|_| invalid())?;
             if !turn_header_matches_record(&header, turn)? {
                 return Err(invalid());
