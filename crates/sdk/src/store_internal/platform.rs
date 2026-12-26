@@ -918,8 +918,7 @@ pub(crate) use self::governed_write_plane::validate_runtime_skill_owner_transiti
 pub(crate) use self::governed_write_plane::GovernedTransactionPostImageLimits;
 #[allow(unused_imports)]
 pub(crate) use self::governed_write_plane::{
-    long_term_head_transition_predecessors, long_term_source_dependency_addresses,
-    long_term_source_dependency_addresses_with_decoded,
+    long_term_head_transition_predecessors, long_term_source_dependency_addresses_with_decoded,
 };
 mod soul_keyed_stores;
 #[allow(unused_imports)]

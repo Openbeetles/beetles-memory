@@ -752,16 +752,41 @@ impl StorePlatform {
 
     pub(super) fn json_get<T>(&self, namespace: &str, key: &str) -> Result<Option<T>>
     where
-        T: DeserializeOwned,
+        T: crate::store_internal::schema::AdmittedJsonDoc,
     {
-        let Some(value) = self.engine.get_json_value(namespace, key)? else {
+        let decoded = std::cell::Cell::new(None);
+        let found = self.engine.read_json_for_decode(
+            crate::store_internal::engine::StoreDecodeSeal::new(),
+            namespace,
+            key,
+            &mut |bytes| {
+                let decoder = admit_store_json_address(namespace, key, "store_json_decode")?;
+                decoded.set(Some(T::decode_and_admit_bytes(
+                    decoder,
+                    namespace,
+                    key,
+                    bytes,
+                    "store_json_decode",
+                )?));
+                Ok(())
+            },
+            &mut |value| {
+                let decoder = admit_store_json_address(namespace, key, "store_json_decode")?;
+                decoded.set(Some(T::decode_and_admit_value(
+                    decoder,
+                    namespace,
+                    key,
+                    value,
+                    "store_json_decode",
+                )?));
+                Ok(())
+            },
+        )?;
+        if !found {
             admit_store_json_address(namespace, key, "store_json_decode")?;
             return Ok(None);
-        };
-        admit_store_json_document(namespace, key, &value, "store_json_decode")?;
-        bm_core::compact_runtime::json::from_value(value)
-            .map(Some)
-            .map_err(|error| Error::config("store_json_decode", error.to_string()))
+        }
+        Ok(decoded.into_inner())
     }
 
     pub(super) fn load_typed_recall_index<T: TypedRecallIndex>(

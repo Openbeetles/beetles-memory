@@ -805,6 +805,31 @@ impl StoreEngine for EmbeddedStoreEngine {
         get_decoded_json(&state, namespace, key, "embedded_store_json_read")
     }
 
+    fn read_json_for_decode(
+        &self,
+        _seal: crate::store_internal::engine::StoreDecodeSeal,
+        namespace: &str,
+        key: &str,
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        _on_value: &mut dyn FnMut(&Value) -> Result<()>,
+    ) -> Result<bool> {
+        enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_read")?;
+        let raw = {
+            let state = self.lock_state()?;
+            state
+                .json
+                .get(&(namespace.to_owned(), key.to_owned()))
+                .cloned()
+        };
+        match raw {
+            Some(bytes) => {
+                on_bytes(&bytes)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_write")?;

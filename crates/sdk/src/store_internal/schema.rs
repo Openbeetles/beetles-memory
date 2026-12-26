@@ -1,7 +1,9 @@
 #![allow(unused_imports)]
+mod admitted_doc;
 mod registry;
 #[cfg_attr(feature = "target-esp", path = "schema/thick_plane_decoders_esp.rs")]
 mod thick_plane_decoders;
+pub(crate) use admitted_doc::AdmittedJsonDoc;
 pub(crate) use registry::{
     is_long_term_control_json_namespace, is_memory_graph_json_namespace,
     is_relationship_source_protected_json_namespace, is_subject_global_soul_json_namespace,
@@ -839,31 +841,9 @@ fn validate_store_json_value(
             thick_plane_decoders::validate_thick_plane_decoder(decoder, key, value, invalid)
         }
         StoreJsonDecoderKind::GenericSkillMeta => {
-            if !matches!(key, "order" | "disabled") {
-                return Err(invalid(
-                    "generic skill metadata only admits order or disabled".to_string(),
-                ));
-            }
             let names = bm_core::compact_runtime::json::from_value_ref::<Vec<String>>(&value)
                 .map_err(|error| invalid(error.to_string()))?;
-            if names.iter().any(|name| {
-                name.trim().is_empty()
-                    || name != name.trim()
-                    || name.starts_with(LEGACY_RUNTIME_SKILL_KEY_PREFIX)
-                    || name.starts_with(LEGACY_AGENT_TOOL_EXPERIENCE_KEY_PREFIX)
-                    || name.contains(LEGACY_RUNTIME_SKILL_CONTENT_MARKER)
-            }) {
-                return Err(invalid(
-                    "generic skill metadata must not contain runtime skill identity or markers"
-                        .to_string(),
-                ));
-            }
-            if names.iter().collect_btree_set().len() != names.len() {
-                return Err(invalid(
-                    "generic skill metadata names must be unique".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_generic_skill_meta(key, &names, invalid)
         }
         StoreJsonDecoderKind::LongTermControlRevision
         | StoreJsonDecoderKind::LongTermControlTombstone
@@ -881,22 +861,7 @@ fn validate_store_json_value(
                 LongTermMemoryVersionMaterial,
             >(&value)
             .map_err(|error| invalid(error.to_string()))?;
-            if !material.validate_contract().accepted
-                || long_term_version_material_key(
-                    &material.memory_space_id,
-                    &material.factual_owner_id,
-                    &material.owner_ref,
-                    material.owner_revision,
-                )
-                .ok()
-                .as_deref()
-                    != Some(key)
-            {
-                return Err(invalid(
-                    "long-term material contract or physical key mismatch".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_long_term_version_material(key, &material, invalid)
         }
         StoreJsonDecoderKind::LongTermHeadManifest => {
             let head =
@@ -904,40 +869,14 @@ fn validate_store_json_value(
                     &value,
                 )
                 .map_err(|error| invalid(error.to_string()))?;
-            if !head.validate_contract().accepted
-                || long_term_version_head_key(
-                    &head.memory_space_id,
-                    &head.factual_owner_id,
-                    &head.owner_ref,
-                )
-                .ok()
-                .as_deref()
-                    != Some(key)
-            {
-                return Err(invalid(
-                    "long-term head contract or physical key mismatch".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_long_term_head_manifest(key, &head, invalid)
         }
         StoreJsonDecoderKind::LongTermVersionScopeManifest => {
             let manifest = bm_core::compact_runtime::json::from_value_ref::<
                 LongTermMemoryVersionScopeManifest,
             >(&value)
             .map_err(|error| invalid(error.to_string()))?;
-            if manifest.physical_key != key
-                || bm_core::memory::validate_long_term_scope_manifest_root(
-                    &manifest,
-                    &manifest.memory_space_id,
-                    &manifest.factual_owner_id,
-                )
-                .is_err()
-            {
-                return Err(invalid(
-                    "long-term scope manifest structure or physical key mismatch".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_long_term_version_scope_manifest(key, &manifest, invalid)
         }
         StoreJsonDecoderKind::RuntimeSkillOwnerRecord => {
             let record =
@@ -1043,27 +982,11 @@ fn validate_store_json_value(
         }
         StoreJsonDecoderKind::MemoryMutationReceipt => {
             let receipt = decode_json::<MemoryMutationReceipt>(value, invalid)?;
-            receipt
-                .validate_contract()
-                .map_err(|error| invalid(error.to_string()))?;
-            if receipt.identity.storage_key() != key {
-                return Err(invalid(
-                    "mutation receipt identity does not match its physical key".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_memory_mutation_receipt(key, &receipt, invalid)
         }
         StoreJsonDecoderKind::MemoryMutationAudit => {
             let audit = decode_json::<MemoryMutationAuditRecord>(value, invalid)?;
-            audit
-                .validate_contract()
-                .map_err(|error| invalid(error.to_string()))?;
-            if audit.audit_record_id != key {
-                return Err(invalid(
-                    "mutation audit identity does not match its physical key".to_string(),
-                ));
-            }
-            Ok(())
+            admitted_doc::validate_memory_mutation_audit(key, &audit, invalid)
         }
         StoreJsonDecoderKind::SubjectSoulLifecycleHead => {
             let head = decode_json::<SubjectSoulLifecycleHeadV1>(value, invalid)?;
@@ -1298,6 +1221,52 @@ fn canonical_nonempty(value: &str) -> bool {
     !value.trim().is_empty() && value == value.trim()
 }
 
+const LONG_TERM_GOVERNANCE_POLICY_REQUIRED_FIELDS: &[&str] = &[
+    "schema_version",
+    "policy_revision",
+    "memory_space_id",
+    "policy_id",
+    "kind",
+    "selector",
+    "reason",
+    "created_at",
+    "updated_at",
+];
+const LONG_TERM_GOVERNANCE_POLICY_OPTIONAL_FIELDS: &[&str] = &["duration", "expires_at"];
+const LONG_TERM_CONTROL_AUDIT_REQUIRED_FIELDS: &[&str] = &[
+    "schema_version",
+    "event_id",
+    "transaction_id",
+    "operation",
+    "effects",
+    "reason",
+    "factual_owner_id",
+    "created_at",
+];
+const LONG_TERM_CONTROL_AUDIT_OPTIONAL_FIELDS: &[&str] = &["actor_subject_id", "memory_space_id"];
+
+pub(crate) fn require_control_object_fields(
+    namespace: &str,
+    value: &serde_json::Value,
+    invalid: impl Fn(String) -> Error,
+) -> Result<()> {
+    match namespace {
+        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => require_object_fields(
+            value,
+            LONG_TERM_GOVERNANCE_POLICY_REQUIRED_FIELDS,
+            LONG_TERM_GOVERNANCE_POLICY_OPTIONAL_FIELDS,
+            invalid,
+        ),
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE => require_object_fields(
+            value,
+            LONG_TERM_CONTROL_AUDIT_REQUIRED_FIELDS,
+            LONG_TERM_CONTROL_AUDIT_OPTIONAL_FIELDS,
+            invalid,
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn validate_control_document(
     decoder: StoreJsonDecoderKind,
     key: &str,
@@ -1320,22 +1289,7 @@ fn validate_control_document(
             (tombstone.memory_space_id, tombstone.record_id)
         }
         StoreJsonDecoderKind::LongTermGovernancePolicy => {
-            require_object_fields(
-                value,
-                &[
-                    "schema_version",
-                    "policy_revision",
-                    "memory_space_id",
-                    "policy_id",
-                    "kind",
-                    "selector",
-                    "reason",
-                    "created_at",
-                    "updated_at",
-                ],
-                &["duration", "expires_at"],
-                invalid,
-            )?;
+            require_control_object_fields(LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, value, invalid)?;
             let policy = decode_json::<MemoryLongTermGovernancePolicy>(value, invalid)?;
             policy
                 .validate_contract()
@@ -1343,21 +1297,7 @@ fn validate_control_document(
             (policy.memory_space_id, policy.policy_id)
         }
         StoreJsonDecoderKind::LongTermControlAudit => {
-            require_object_fields(
-                value,
-                &[
-                    "schema_version",
-                    "event_id",
-                    "transaction_id",
-                    "operation",
-                    "effects",
-                    "reason",
-                    "factual_owner_id",
-                    "created_at",
-                ],
-                &["actor_subject_id", "memory_space_id"],
-                invalid,
-            )?;
+            require_control_object_fields(LONG_TERM_CONTROL_AUDIT_NAMESPACE, value, invalid)?;
             let audit = decode_json::<LongTermMemoryControlAuditEvent>(value, invalid)?;
             let memory_space_id = audit.memory_space_id.clone().ok_or_else(|| {
                 invalid("long-term control audit is missing memory-space ownership".to_string())

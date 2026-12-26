@@ -360,10 +360,218 @@ impl bm_core::memory::LongTermMemoryReadStore for ScopedLongTermMemoryStore {
     }
 }
 
+pub(super) trait ScopedControlReadDoc: Sized {
+    const EXPECTED_NAMESPACE: &'static str;
+
+    fn decode_for_scope(
+        namespace: &str,
+        physical_key: &str,
+        value: serde_json::Value,
+        memory_space_id: &str,
+        factual_owner_id: &str,
+    ) -> Result<Self>;
+}
+
+fn ensure_scoped_control_key(
+    namespace: &str,
+    physical_key: &str,
+    memory_space_id: &str,
+    logical_key: &str,
+) -> Result<()> {
+    let expected = scoped_long_term_control_storage_key(memory_space_id, namespace, logical_key)?;
+    if expected != physical_key {
+        return Err(Error::config(
+            "control_plane_scope_manifest",
+            "control-plane document physical key is not canonical",
+        ));
+    }
+    Ok(())
+}
+
+impl ScopedControlReadDoc for LongTermMemoryControlRevision {
+    const EXPECTED_NAMESPACE: &'static str = LONG_TERM_CONTROL_REVISION_NAMESPACE;
+
+    fn decode_for_scope(
+        namespace: &str,
+        physical_key: &str,
+        value: serde_json::Value,
+        memory_space_id: &str,
+        factual_owner_id: &str,
+    ) -> Result<Self> {
+        if namespace != Self::EXPECTED_NAMESPACE {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                format!("unsupported control-plane namespace {namespace}"),
+            ));
+        }
+        let revision = bm_core::compact_runtime::json::from_value::<Self>(value).map_err(|e| {
+            Error::config(
+                "control_plane_scope_manifest",
+                format!("control revision decode failed: {e}"),
+            )
+        })?;
+        if revision.memory_space_id != memory_space_id
+            || revision.factual_owner_id != factual_owner_id
+        {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                "control revision owner scope differs from the manifest scope",
+            ));
+        }
+        ensure_scoped_control_key(
+            namespace,
+            physical_key,
+            memory_space_id,
+            &revision.revision_id,
+        )?;
+        Ok(revision)
+    }
+}
+
+impl ScopedControlReadDoc for LongTermMemoryTombstone {
+    const EXPECTED_NAMESPACE: &'static str = LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE;
+
+    fn decode_for_scope(
+        namespace: &str,
+        physical_key: &str,
+        value: serde_json::Value,
+        memory_space_id: &str,
+        factual_owner_id: &str,
+    ) -> Result<Self> {
+        if namespace != Self::EXPECTED_NAMESPACE {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                format!("unsupported control-plane namespace {namespace}"),
+            ));
+        }
+        let tombstone = bm_core::compact_runtime::json::from_value::<Self>(value).map_err(|e| {
+            Error::config(
+                "control_plane_scope_manifest",
+                format!("control tombstone decode failed: {e}"),
+            )
+        })?;
+        tombstone.validate_contract().map_err(|e| {
+            Error::config(
+                "control_plane_scope_manifest",
+                format!("control tombstone contract failed: {e}"),
+            )
+        })?;
+        if tombstone.memory_space_id != memory_space_id
+            || tombstone.factual_owner_id != factual_owner_id
+        {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                "control tombstone owner scope differs from the manifest scope",
+            ));
+        }
+        ensure_scoped_control_key(
+            namespace,
+            physical_key,
+            memory_space_id,
+            &tombstone.record_id,
+        )?;
+        Ok(tombstone)
+    }
+}
+
+impl ScopedControlReadDoc for MemoryLongTermGovernancePolicy {
+    const EXPECTED_NAMESPACE: &'static str = LONG_TERM_GOVERNANCE_POLICY_NAMESPACE;
+
+    fn decode_for_scope(
+        namespace: &str,
+        physical_key: &str,
+        value: serde_json::Value,
+        memory_space_id: &str,
+        _factual_owner_id: &str,
+    ) -> Result<Self> {
+        if namespace != Self::EXPECTED_NAMESPACE {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                format!("unsupported control-plane namespace {namespace}"),
+            ));
+        }
+        crate::store_internal::schema::require_control_object_fields(
+            namespace,
+            &value,
+            |detail| Error::config("control_plane_scope_manifest", detail),
+        )?;
+        let policy = bm_core::compact_runtime::json::from_value::<Self>(value).map_err(|e| {
+            Error::config(
+                "control_plane_scope_manifest",
+                format!("governance policy decode failed: {e}"),
+            )
+        })?;
+        if policy.memory_space_id != memory_space_id
+            || policy.selector.memory_space_id.as_deref() != Some(memory_space_id)
+        {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                "governance policy must declare the exact memory-space closure",
+            ));
+        }
+        ensure_scoped_control_key(namespace, physical_key, memory_space_id, &policy.policy_id)?;
+        Ok(policy)
+    }
+}
+
+impl ScopedControlReadDoc for LongTermMemoryControlAuditEvent {
+    const EXPECTED_NAMESPACE: &'static str = LONG_TERM_CONTROL_AUDIT_NAMESPACE;
+
+    fn decode_for_scope(
+        namespace: &str,
+        physical_key: &str,
+        value: serde_json::Value,
+        memory_space_id: &str,
+        factual_owner_id: &str,
+    ) -> Result<Self> {
+        if namespace != Self::EXPECTED_NAMESPACE {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                format!("unsupported control-plane namespace {namespace}"),
+            ));
+        }
+        crate::store_internal::schema::require_control_object_fields(
+            namespace,
+            &value,
+            |detail| Error::config("control_plane_scope_manifest", detail),
+        )?;
+        let audit = bm_core::compact_runtime::json::from_value::<Self>(value).map_err(|e| {
+            Error::config(
+                "control_plane_scope_manifest",
+                format!("control audit decode failed: {e}"),
+            )
+        })?;
+        if audit.memory_space_id.as_deref() != Some(memory_space_id)
+            || audit.factual_owner_id != factual_owner_id
+            || audit.effects.iter().any(|effect| match effect {
+                ControlEffectRef::Revision {
+                    factual_owner_id: effect_owner_id,
+                    ..
+                }
+                | ControlEffectRef::Tombstone {
+                    factual_owner_id: effect_owner_id,
+                    ..
+                }
+                | ControlEffectRef::Policy {
+                    factual_owner_id: effect_owner_id,
+                    ..
+                } => effect_owner_id != factual_owner_id,
+            })
+        {
+            return Err(Error::config(
+                "control_plane_scope_manifest",
+                "control audit owner closure differs from the manifest scope",
+            ));
+        }
+        ensure_scoped_control_key(namespace, physical_key, memory_space_id, &audit.event_id)?;
+        Ok(audit)
+    }
+}
+
 impl ScopedLongTermMemoryControlReadStore {
     pub(super) fn list_scoped<T>(&self, namespace: &str) -> Result<Vec<T>>
     where
-        T: DeserializeOwned,
+        T: ScopedControlReadDoc,
     {
         let manifest_key =
             control_plane_scope_manifest_key(&self.memory_space_id, &self.control_owner_id)?;
@@ -433,16 +641,13 @@ impl ScopedLongTermMemoryControlReadStore {
                     )
                 })?;
                 entry.validate_value(&value)?;
-                validate_control_document_for_scope(
+                T::decode_for_scope(
                     namespace,
                     &entry.key,
-                    &value,
+                    value,
                     &self.memory_space_id,
                     &self.control_owner_id,
-                )?;
-                bm_core::compact_runtime::json::from_value(value).map_err(|error| {
-                    Error::config("control_plane_scope_manifest", error.to_string())
-                })
+                )
             })
             .collect()
     }
@@ -771,4 +976,109 @@ pub(super) fn sqlite_engine(
     let observation = engine.open_observation;
     let certificate = engine.soul_certificate.clone();
     Ok((Arc::new(engine), manifest, observation, certificate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v10_scoped_control_read_doc_rejects_unknown_and_missing_fields() {
+        let mut policy = serde_json::json!({
+            "schema_version": 1,
+            "policy_revision": 1,
+            "memory_space_id": "space-a",
+            "policy_id": "pol-1",
+            "kind": "deny_recall",
+            "selector": {
+                "memory_space_id": "space-a"
+            },
+            "reason": "test",
+            "created_at": 100,
+            "updated_at": 100
+        });
+        let policy_key = scoped_long_term_control_storage_key(
+            "space-a",
+            LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+            "pol-1",
+        )
+        .expect("policy key");
+
+        // Unknown field must be rejected before typed decode.
+        let mut policy_unknown = policy.clone();
+        policy_unknown
+            .as_object_mut()
+            .expect("object")
+            .insert("unexpected_extra".to_string(), serde_json::json!(true));
+        let err = MemoryLongTermGovernancePolicy::decode_for_scope(
+            LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+            &policy_key,
+            policy_unknown,
+            "space-a",
+            "space-a",
+        )
+        .expect_err("unknown policy field must fail");
+        assert_eq!(err.stage(), "control_plane_scope_manifest");
+
+        // Missing required field must be rejected.
+        policy.as_object_mut().expect("object").remove("reason");
+        let err = MemoryLongTermGovernancePolicy::decode_for_scope(
+            LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+            &policy_key,
+            policy,
+            "space-a",
+            "space-a",
+        )
+        .expect_err("missing required policy field must fail");
+        assert_eq!(err.stage(), "control_plane_scope_manifest");
+
+        let mut audit = serde_json::json!({
+            "schema_version": 1,
+            "event_id": "evt-1",
+            "transaction_id": "tx-1",
+            "operation": "policy_upsert",
+            "effects": [],
+            "reason": "test",
+            "factual_owner_id": "space-a",
+            "memory_space_id": "space-a",
+            "created_at": 100
+        });
+        let audit_key = scoped_long_term_control_storage_key(
+            "space-a",
+            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+            "evt-1",
+        )
+        .expect("audit key");
+
+        // Unknown field on audit must be rejected.
+        let mut audit_unknown = audit.clone();
+        audit_unknown
+            .as_object_mut()
+            .expect("object")
+            .insert("rogue_field".to_string(), serde_json::json!(123));
+        let err = LongTermMemoryControlAuditEvent::decode_for_scope(
+            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+            &audit_key,
+            audit_unknown,
+            "space-a",
+            "space-a",
+        )
+        .expect_err("unknown audit field must fail");
+        assert_eq!(err.stage(), "control_plane_scope_manifest");
+
+        // Missing required field on audit must be rejected.
+        audit
+            .as_object_mut()
+            .expect("object")
+            .remove("transaction_id");
+        let err = LongTermMemoryControlAuditEvent::decode_for_scope(
+            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+            &audit_key,
+            audit,
+            "space-a",
+            "space-a",
+        )
+        .expect_err("missing required audit field must fail");
+        assert_eq!(err.stage(), "control_plane_scope_manifest");
+    }
 }

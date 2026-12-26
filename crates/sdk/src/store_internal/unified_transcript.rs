@@ -259,6 +259,37 @@ pub(crate) fn scoped_task_learning_key(
     )
 }
 
+pub(crate) fn validate_conversation_meta(
+    key: &str,
+    meta: &ConversationMeta,
+    invalid: impl Fn(String) -> Error,
+) -> Result<()> {
+    meta.validate()
+        .map_err(|error| invalid(error.to_string()))?;
+    if meta.storage_key() != key {
+        return Err(invalid(
+            "conversation_meta physical key mismatch".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_transcript_turn_header(
+    key: &str,
+    header: &TranscriptTurnHeader,
+    invalid: impl Fn(String) -> Error,
+) -> Result<()> {
+    header
+        .validate_header()
+        .map_err(|error| invalid(error.to_string()))?;
+    if header.storage_key() != key {
+        return Err(invalid(
+            "conversation_transcript_turn physical key mismatch".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_unified_transcript_json(
     decoder: StoreJsonDecoderKind,
     key: &str,
@@ -269,28 +300,13 @@ pub(crate) fn validate_unified_transcript_json(
         StoreJsonDecoderKind::ConversationMeta => {
             let meta: ConversationMeta = bm_core::compact_runtime::json::from_value_ref(&value)
                 .map_err(|error| invalid(error.to_string()))?;
-            meta.validate()
-                .map_err(|error| invalid(error.to_string()))?;
-            if meta.storage_key() != key {
-                return Err(invalid(
-                    "conversation_meta physical key mismatch".to_string(),
-                ));
-            }
-            Ok(())
+            validate_conversation_meta(key, &meta, invalid)
         }
         StoreJsonDecoderKind::ConversationTranscriptTurnHeader => {
             let header: TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value_ref(&value)
                     .map_err(|error| invalid(error.to_string()))?;
-            header
-                .validate_header()
-                .map_err(|error| invalid(error.to_string()))?;
-            if header.storage_key() != key {
-                return Err(invalid(
-                    "conversation_transcript_turn physical key mismatch".to_string(),
-                ));
-            }
-            Ok(())
+            validate_transcript_turn_header(key, &header, invalid)
         }
         StoreJsonDecoderKind::ConversationTranscriptItem => {
             let item: TranscriptItemRecord = bm_core::compact_runtime::json::from_value_ref(&value)

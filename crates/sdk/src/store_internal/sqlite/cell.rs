@@ -120,6 +120,16 @@ fn read_limit() -> Error {
     )
 }
 
+pub(super) fn json_raw(
+    db: &Connection,
+    ns: &str,
+    key: &str,
+    max: usize,
+    stage: &'static str,
+) -> Result<Option<String>> {
+    load(db, JSON, ns, key, max, stage, read_limit)
+}
+
 pub(super) fn json(
     db: &Connection,
     ns: &str,

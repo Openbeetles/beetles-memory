@@ -566,7 +566,7 @@ impl StorePlatform {
 
     pub(super) fn json_list<T>(&self, namespace: &str, limit: usize) -> Result<Vec<T>>
     where
-        T: DeserializeOwned,
+        T: crate::store_internal::schema::AdmittedJsonDoc,
     {
         let mut values = Vec::new();
         for key in self.engine.list_json_keys(namespace)? {

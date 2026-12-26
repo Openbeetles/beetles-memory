@@ -1156,14 +1156,6 @@ pub(super) fn batch_withdraws_transcript_sources(batch: &StoreMutationBatch) -> 
     })
 }
 
-pub(crate) fn long_term_source_dependency_addresses(
-    namespace: &str,
-    value: &serde_json::Value,
-    withdrawal: &mut withdrawal::Withdrawal<'_>,
-) -> Result<Vec<(String, String)>> {
-    Ok(long_term_source_dependency_addresses_with_decoded(namespace, value, withdrawal)?.0)
-}
-
 #[allow(clippy::type_complexity)]
 pub(crate) fn long_term_source_dependency_addresses_with_decoded(
     namespace: &str,

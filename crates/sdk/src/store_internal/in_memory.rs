@@ -527,6 +527,25 @@ impl StoreEngine for InMemoryStoreEngine {
             .cloned())
     }
 
+    fn read_json_for_decode(
+        &self,
+        _seal: crate::store_internal::engine::StoreDecodeSeal,
+        namespace: &str,
+        key: &str,
+        _on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_value: &mut dyn FnMut(&Value) -> Result<()>,
+    ) -> Result<bool> {
+        enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_read")?;
+        let state = self.lock_state("in_memory_json_read")?;
+        match state.json.get(&(namespace.to_string(), key.to_string())) {
+            Some(value) => {
+                on_value(value)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_write")?;

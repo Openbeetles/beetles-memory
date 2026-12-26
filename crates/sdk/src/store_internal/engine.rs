@@ -421,6 +421,15 @@ pub struct StoreScopedProjectionReplaceReport {
 pub(crate) use super::manifest::materialize_metric_event_source;
 pub use super::manifest::StoreMetricEventSourceRead;
 
+#[doc(hidden)]
+pub struct StoreDecodeSeal(());
+
+impl StoreDecodeSeal {
+    pub(crate) fn new() -> Self {
+        Self(())
+    }
+}
+
 pub trait StoreEngine: StoreEventLog {
     /// Plans and commits writes under one physical writer fence. An error leaves the committed store unchanged.
     fn with_atomic_write(
@@ -519,6 +528,22 @@ pub trait StoreEngine: StoreEventLog {
         self.replace_scoped_projection(request, &admission)
     }
     fn get_json_value(&self, namespace: &str, key: &str) -> Result<Option<Value>>;
+    fn read_json_for_decode(
+        &self,
+        _seal: StoreDecodeSeal,
+        namespace: &str,
+        key: &str,
+        _on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        on_value: &mut dyn FnMut(&Value) -> Result<()>,
+    ) -> Result<bool> {
+        match self.get_json_value(namespace, key)? {
+            Some(value) => {
+                on_value(&value)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()>;
     fn put_json_value_and_event(

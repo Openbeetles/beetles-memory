@@ -945,6 +945,37 @@ impl StoreEngine for SqliteStoreEngine {
         )
     }
 
+    fn read_json_for_decode(
+        &self,
+        _seal: crate::store_internal::engine::StoreDecodeSeal,
+        namespace: &str,
+        key: &str,
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<()>,
+        _on_value: &mut dyn FnMut(&Value) -> Result<()>,
+    ) -> Result<bool> {
+        enforce_logical_key_budget(self.capacity, namespace, key, "sqlite_store_json_read")?;
+        let raw = {
+            let connection = self
+                .connection
+                .lock()
+                .map_err(|error| Error::config("sqlite_store_json_read", error.to_string()))?;
+            cell::json_raw(
+                &connection,
+                namespace,
+                key,
+                self.capacity.snapshot_max_bytes,
+                "sqlite_store_json_read",
+            )?
+        };
+        match raw {
+            Some(text) => {
+                on_bytes(text.as_bytes())?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         let raw = bm_core::compact_runtime::json::to_string(&value)

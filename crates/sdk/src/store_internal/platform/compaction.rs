@@ -44,6 +44,44 @@ pub(crate) struct CompactionGovernanceSource {
     pub(crate) sequence: u64,
 }
 
+pub(crate) fn validate_stored_checkpoint(key: &str, stored: &StoredCheckpoint) -> Result<()> {
+    stored.checkpoint.validate()?;
+    let cp = &stored.checkpoint;
+    if catalog_head_key(&cp.key, &cp.mounted_subject_id) != key
+        || stored.incarnation.is_empty()
+        || stored.privacy_digest.is_empty()
+        || stored.chat_id.trim().is_empty()
+        || stored
+            .soul_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        || stored.soul_id.is_some() != (stored.subject_generation > 0)
+        || stored
+            .visual_sources
+            .windows(2)
+            .any(|pair| pair[0].source >= pair[1].source)
+        || stored.visual_sources.iter().any(|link| {
+            let source = &link.source;
+            link.message.memory_space_id != cp.key.memory_space_id
+                || link.message.channel_id != cp.key.channel_id
+                || link.message.conversation_id != cp.key.conversation_id
+                || link.message.subject_id.as_deref() != Some(cp.mounted_subject_id.as_str())
+                || link.message.message_id.as_deref().is_none_or(str::is_empty)
+                || link.message.turn_id.is_empty()
+                || source.validate_contract().is_err()
+                || source.memory_space_id != cp.key.memory_space_id
+                || source.subject_id != cp.mounted_subject_id
+                || source.relationship_id != cp.relationship_id
+        })
+    {
+        return Err(Error::config_code(
+            STAGE,
+            "checkpoint_owner_address_mismatch",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_document(
     namespace: &str,
     key: &str,
@@ -51,45 +89,11 @@ pub(crate) fn validate_document(
 ) -> Result<()> {
     match namespace {
         CHECKPOINT => {
-            let stored: StoredCheckpoint = decode(value.clone())?;
-            stored.checkpoint.validate()?;
-            let cp = &stored.checkpoint;
-            if catalog_head_key(&cp.key, &cp.mounted_subject_id) != key
-                || stored.incarnation.is_empty()
-                || stored.privacy_digest.is_empty()
-                || stored.chat_id.trim().is_empty()
-                || stored
-                    .soul_id
-                    .as_deref()
-                    .is_some_and(|id| id.trim().is_empty())
-                || stored.soul_id.is_some() != (stored.subject_generation > 0)
-                || stored
-                    .visual_sources
-                    .windows(2)
-                    .any(|pair| pair[0].source >= pair[1].source)
-                || stored.visual_sources.iter().any(|link| {
-                    let source = &link.source;
-                    link.message.memory_space_id != cp.key.memory_space_id
-                        || link.message.channel_id != cp.key.channel_id
-                        || link.message.conversation_id != cp.key.conversation_id
-                        || link.message.subject_id.as_deref()
-                            != Some(cp.mounted_subject_id.as_str())
-                        || link.message.message_id.as_deref().is_none_or(str::is_empty)
-                        || link.message.turn_id.is_empty()
-                        || source.validate_contract().is_err()
-                        || source.memory_space_id != cp.key.memory_space_id
-                        || source.subject_id != cp.mounted_subject_id
-                        || source.relationship_id != cp.relationship_id
-                })
-            {
-                return Err(Error::config_code(
-                    STAGE,
-                    "checkpoint_owner_address_mismatch",
-                ));
-            }
+            let stored: StoredCheckpoint = decode_ref(value)?;
+            validate_stored_checkpoint(key, &stored)?;
         }
         GOVERNANCE => {
-            let row: CompactionGovernanceSource = decode(value.clone())?;
+            let row: CompactionGovernanceSource = decode_ref(value)?;
             row.operation.validate_contract()?;
             ConversationKey::new(
                 &row.key.memory_space_id,
@@ -113,8 +117,9 @@ pub(crate) fn validate_document(
     Ok(())
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|error| Error::config(STAGE, error.to_string()))
+fn decode_ref<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T> {
+    bm_core::compact_runtime::json::from_value_ref(value)
+        .map_err(|error| Error::config(STAGE, error.to_string()))
 }
 
 pub(crate) fn conflict() -> Error {
@@ -381,7 +386,7 @@ impl StorePlatform {
             return Ok(None);
         };
         validate_document(GOVERNANCE, &key, &value)?;
-        let row: CompactionGovernanceSource = decode(value)?;
+        let row: CompactionGovernanceSource = decode_ref(&value)?;
         if row.operation != req.operation
             || row.key != req.key
             || row.sequence > req.through_sequence
@@ -518,7 +523,7 @@ fn stored_compaction_with_reader(
         return Ok(None);
     };
     validate_document(CHECKPOINT, &address, &value)?;
-    decode(value).map(Some)
+    decode_ref(&value).map(Some)
 }
 
 fn compaction_subject_generation_with_reader(
@@ -537,7 +542,7 @@ fn compaction_subject_generation_with_reader(
     let generation = match value.as_ref() {
         None => Some(1),
         Some(value) => {
-            let head: SubjectSoulLifecycleHeadV1 = decode(value.clone())?;
+            let head: SubjectSoulLifecycleHeadV1 = decode_ref(value)?;
             head.validate_contract()
                 .map_err(|_| Error::config_code(STAGE, "invalid_subject_generation_head"))?;
             if head.soul_id != id || head.subject_id != subject || head.memory_space_id != space {
@@ -642,13 +647,12 @@ pub(crate) fn visible_compaction_with_reader(
     let Some(row) = stored_compaction_with_reader(key, subject, read_json)? else {
         return Ok(None);
     };
-    let head: ConversationCatalogHead = decode(
-        read_json(
-            TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
-            &catalog_head_key(key, subject),
-        )?
-        .ok_or_else(conflict)?,
-    )?;
+    let raw_head = read_json(
+        TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+        &catalog_head_key(key, subject),
+    )?
+    .ok_or_else(conflict)?;
+    let head: ConversationCatalogHead = decode_ref(&raw_head)?;
     head.validate()?;
     if head.key != *key
         || !head.exclusively_owned_by(scope)
@@ -702,7 +706,7 @@ pub(crate) fn stored_checkpoint_matches_live_state(
     else {
         return Ok(false);
     };
-    let head: ConversationCatalogHead = decode(raw_head)?;
+    let head: ConversationCatalogHead = decode_ref(&raw_head)?;
     if head.key != cp.key || head.content_generation != cp.source_revision {
         return Ok(false);
     }
