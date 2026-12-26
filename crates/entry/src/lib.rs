@@ -4,6 +4,7 @@ mod accepted_tcp;
 mod auth;
 mod config;
 mod console;
+mod console_gateway_probe;
 mod endpoint_url;
 mod error;
 mod governance_model;

@@ -306,7 +306,9 @@ export const copy = {
       running: "运行中",
       smokeReasons: {
         available: "本地网关已返回模型能力。",
+        auth_required: "本地网关需要鉴权凭证。",
         check_in_progress: "已有检查正在运行。",
+        non_loopback_endpoint: "仅允许检查本机回环地址，已拦截非本机目标。",
         runner_unavailable: "当前服务无法运行本地检查。",
         timed_out: "本地网关未在限时内响应。",
         request_failed: "无法连接本地网关。",
@@ -827,7 +829,9 @@ export const copy = {
       running: "Running",
       smokeReasons: {
         available: "The local gateway returned provider capabilities.",
+        auth_required: "The local gateway requires authentication credentials.",
         check_in_progress: "A check is already running.",
+        non_loopback_endpoint: "Only local loopback addresses may be probed. Non-loopback target blocked.",
         runner_unavailable: "This service cannot run the local check.",
         timed_out: "The local gateway did not respond in time.",
         request_failed: "Could not connect to the local gateway.",

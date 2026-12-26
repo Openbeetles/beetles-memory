@@ -311,8 +311,15 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
         )
         .expect("update advertised gateway address");
     let updated = runtime.console_llm_gateway();
-    assert_ne!(updated.provider_capabilities_url, provider_check.endpoint);
-    assert_eq!(&updated.smoke_checks, &gateway.smoke_checks);
+    assert_eq!(
+        updated.provider_capabilities_url,
+        "https://gateway.example.test/v1/bm/provider-capabilities"
+    );
+    assert_eq!(
+        updated.smoke_checks[0].endpoint,
+        updated.provider_capabilities_url
+    );
+    assert_eq!(updated.smoke_checks[0].status, "blocked");
 
     for bad_endpoint in [
         "",
@@ -340,14 +347,101 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
         "https://gateway.example.test"
     );
 
-    if !cfg!(feature = "governance-model-client-reqwest") {
+    // Non-loopback endpoint must be blocked before any network call regardless of reqwest feature.
+    let blocked = runtime
+        .console_run_llm_gateway_smoke_check("provider-capabilities")
+        .expect("structured blocked report for non-loopback endpoint");
+    assert_eq!(blocked.status, "blocked");
+    assert_eq!(blocked.reason, "non_loopback_endpoint");
+    assert_eq!(blocked.endpoint, updated.provider_capabilities_url);
+    assert_eq!(blocked.http_status, None);
+
+    // Switching back to a custom loopback port must propagate dynamically to smoke checks.
+    runtime
+        .console_update_transport(
+            "llm-gateway",
+            EntryConsoleTransportUpdate {
+                enabled: None,
+                endpoint: Some("127.0.0.1:18787".to_string()),
+            },
+        )
+        .expect("update gateway to dynamic loopback port");
+    let custom_loopback = runtime.console_llm_gateway();
+    assert_eq!(
+        custom_loopback.smoke_checks[0].endpoint,
+        "http://127.0.0.1:18787/v1/bm/provider-capabilities"
+    );
+
+    #[cfg(not(feature = "governance-model-client-std"))]
+    {
         let unavailable = runtime
             .console_run_llm_gateway_smoke_check("provider-capabilities")
             .expect("structured unavailable report");
         assert_eq!(unavailable.status, "blocked");
         assert_eq!(unavailable.reason, "runner_unavailable");
-        assert_eq!(unavailable.endpoint, provider_check.endpoint);
+        assert_eq!(
+            unavailable.endpoint,
+            "http://127.0.0.1:18787/v1/bm/provider-capabilities"
+        );
         assert_eq!(unavailable.http_status, None);
+    }
+
+    #[cfg(feature = "governance-model-client-std")]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("dynamic loopback listener");
+        let addr = listener.local_addr().expect("dynamic loopback addr");
+        let expected_url = format!("http://{addr}/v1/bm/provider-capabilities");
+        runtime
+            .console_update_transport(
+                "llm-gateway",
+                EntryConsoleTransportUpdate {
+                    enabled: None,
+                    endpoint: Some(addr.to_string()),
+                },
+            )
+            .expect("update gateway to live ephemeral loopback port");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept dynamic probe");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("read timeout");
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("request line");
+            assert_eq!(line, "GET /v1/bm/provider-capabilities HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).expect("header") == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"provider_name":"dynamic-loopback","models":[]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .expect("write response");
+        });
+        let report = runtime
+            .console_run_llm_gateway_smoke_check("provider-capabilities")
+            .expect("live dynamic loopback probe report");
+        assert_eq!(
+            report.status, "ready",
+            "unexpected probe report: {report:?}"
+        );
+        assert_eq!(
+            report.reason, "available",
+            "unexpected probe report: {report:?}"
+        );
+        assert_eq!(report.endpoint, expected_url);
+        assert_eq!(report.http_status, Some(200));
+        server.join().expect("fixture server done");
     }
 
     for id in ["release-integrations", "ollama-native", "not-a-smoke-check"] {
@@ -483,4 +577,70 @@ fn console_transport_validation_and_write_dtos_reject_empty_and_unknown_fields()
         r#"{"locator":{"owning_scope":{"kind":"shared_program"},"owner_id":"s1","owner_revision":1},"title":"T","topic":"t","summary":"s","procedure":"p","unexpected":1}"#,
     )
     .is_err());
+}
+
+#[test]
+fn console_overview_derives_real_capability_rows_from_policy_privacy_and_mount_mode() {
+    let find_row = |overview: &bm_entry::EntryConsoleOverview, title: &str| {
+        overview
+            .capabilities
+            .iter()
+            .find(|row| row.title == title)
+            .cloned()
+            .expect("capability row present")
+    };
+
+    // 1. write_enabled = false -> Write governance is disabled with updated desc.
+    let mut no_write_cfg = config();
+    no_write_cfg.capability.write_enabled = false;
+    let no_write_runtime = EntryRuntime::open(no_write_cfg).expect("no-write runtime");
+    let no_write_overview = no_write_runtime.console_overview().expect("overview");
+    let write_row = find_row(&no_write_overview, "Write governance");
+    assert_eq!(write_row.status, "disabled");
+    assert!(write_row.desc.contains("disabled"));
+    assert_eq!(
+        find_row(&no_write_overview, "Soul and subject memory").status,
+        "ready"
+    );
+
+    // 2. projection_enabled = false -> Soul and subject memory is disabled.
+    let mut no_proj_cfg = config();
+    no_proj_cfg.capability.projection_enabled = false;
+    let no_proj_runtime = EntryRuntime::open(no_proj_cfg).expect("no-proj runtime");
+    let no_proj_overview = no_proj_runtime.console_overview().expect("overview");
+    let soul_disabled = find_row(&no_proj_overview, "Soul and subject memory");
+    assert_eq!(soul_disabled.status, "disabled");
+    assert!(soul_disabled.desc.contains("disabled"));
+
+    // 3. privacy forbids prompt_projection -> Soul and subject memory is blocked.
+    let mut blocked_privacy_cfg = config();
+    blocked_privacy_cfg.privacy.prompt_projection_allowed = false;
+    let blocked_privacy_runtime =
+        EntryRuntime::open(blocked_privacy_cfg).expect("blocked-privacy runtime");
+    let blocked_privacy_overview = blocked_privacy_runtime
+        .console_overview()
+        .expect("overview");
+    let soul_blocked = find_row(&blocked_privacy_overview, "Soul and subject memory");
+    assert_eq!(soul_blocked.status, "blocked");
+    assert!(soul_blocked.desc.contains("blocked"));
+
+    // 4. ReadOnlyCapacity mount -> Write governance is blocked.
+    let base_cfg = config();
+    let base_runtime = EntryRuntime::open(base_cfg.clone()).expect("base runtime");
+    let budget = base_runtime.runtime_budget();
+    let metrics = base_runtime
+        .runtime()
+        .runtime_metrics_report()
+        .expect("metrics");
+    let console_state = bm_entry::EntryConsoleState::new(&base_cfg, &budget);
+    let ro_overview = console_state.overview_with_runtime_metrics_and_budget(
+        &metrics,
+        &budget,
+        bm_sdk::DeferredGovernanceQueueReport::default(),
+        base_runtime.runtime().capabilities(),
+        true,
+    );
+    let ro_write = find_row(&ro_overview, "Write governance");
+    assert_eq!(ro_write.status, "blocked");
+    assert!(ro_write.desc.contains("read-only"));
 }

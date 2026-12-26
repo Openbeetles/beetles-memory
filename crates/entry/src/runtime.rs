@@ -968,10 +968,16 @@ impl EntryRuntime {
         )?;
         let deferred_governance = self.runtime.deferred_governance_report()?;
         let runtime_budget = self.runtime_budget();
+        let read_only_capacity = matches!(
+            self.store.open_report().mount_mode,
+            bm_sdk::StoreMountMode::ReadOnlyCapacity
+        );
         Ok(self.console.overview_with_runtime_metrics_and_budget(
             &metrics,
             &runtime_budget,
             deferred_governance,
+            self.runtime.capabilities(),
+            read_only_capacity,
         ))
     }
 

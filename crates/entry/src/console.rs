@@ -683,6 +683,8 @@ impl EntryConsoleState {
         metrics: &RuntimeMetricsReport,
         runtime_budget: &RuntimeBudgetReport,
         deferred_governance: DeferredGovernanceQueueReport,
+        capabilities: &bm_sdk::MemoryCapabilityCatalog,
+        read_only_capacity: bool,
     ) -> EntryConsoleOverview {
         let inner = lock_recover(&self.inner);
         let active_devices = inner
@@ -740,23 +742,7 @@ impl EntryConsoleState {
                 progress: percentage(active_devices, inner.devices.len()),
             },
             recent_events: recent_events(&inner, enabled_transports),
-            capabilities: vec![
-                EntryConsoleCapabilityRow {
-                    title: "Write governance".to_string(),
-                    status: "ready".to_string(),
-                    desc: "All writes go through the unified memory runtime".to_string(),
-                },
-                EntryConsoleCapabilityRow {
-                    title: "Soul and subject memory".to_string(),
-                    status: "ready".to_string(),
-                    desc: "Projection and subject memory are active".to_string(),
-                },
-                EntryConsoleCapabilityRow {
-                    title: "Device allowlist".to_string(),
-                    status: "draft".to_string(),
-                    desc: "Draft changes do not affect authentication".to_string(),
-                },
-            ],
+            capabilities: derive_console_capability_rows(capabilities, read_only_capacity),
             kernel: vec![
                 EntryConsoleKv {
                     label: "Profile".to_string(),
@@ -818,6 +804,8 @@ impl EntryConsoleState {
         let mcp_streamable_http_url = mcp_streamable_http_url(&mcp.endpoint);
         let gateway_status = gateway.status;
         let mcp_status = mcp.status;
+        let smoke_check =
+            crate::console_gateway_probe::local_provider_capabilities_check_for(&gateway.endpoint);
 
         EntryConsoleLlmGateway {
             enabled: gateway.enabled,
@@ -851,7 +839,7 @@ impl EntryConsoleState {
                 ),
             ],
             rule_exports: rule_exports(&openai_base_url, &mcp_streamable_http_url),
-            smoke_checks: vec![local_provider_capabilities_check()],
+            smoke_checks: vec![smoke_check],
         }
     }
 
@@ -859,11 +847,26 @@ impl EntryConsoleState {
         &self,
         id: &str,
     ) -> Option<EntryConsoleLlmGatewaySmokeRunReport> {
-        if id != LOCAL_GATEWAY_CHECK_ID {
+        if id != crate::console_gateway_probe::LOCAL_GATEWAY_CHECK_ID {
             return None;
         }
         let started = Instant::now();
-        let report = if self
+        let gateway_endpoint = {
+            let inner = lock_recover(&self.inner);
+            inner
+                .transports
+                .iter()
+                .find(|transport| transport.id == "llm-gateway")
+                .map(|transport| transport.endpoint.clone())
+                .unwrap_or_else(|| {
+                    crate::console_gateway_probe::DEFAULT_LOCAL_GATEWAY_ENDPOINT.to_string()
+                })
+        };
+        let target =
+            crate::console_gateway_probe::resolve_local_gateway_probe_target(&gateway_endpoint);
+        let report = if !target.is_loopback {
+            ("non_loopback_endpoint", None)
+        } else if self
             .smoke_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -878,7 +881,7 @@ impl EntryConsoleState {
             }
             let _smoke_guard = SmokeRunGuard(&self.smoke_running);
             #[cfg(feature = "governance-model-client-reqwest")]
-            let outcome = probe_provider_capabilities(LOCAL_GATEWAY_CHECK_URL);
+            let outcome = crate::console_gateway_probe::probe_provider_capabilities(&target.url);
             #[cfg(not(feature = "governance-model-client-reqwest"))]
             let outcome = ("runner_unavailable", None);
             outcome
@@ -892,7 +895,7 @@ impl EntryConsoleState {
                 _ => "blocked",
             }
             .to_string(),
-            endpoint: LOCAL_GATEWAY_CHECK_URL.to_string(),
+            endpoint: target.url,
             http_status,
             duration_ms: started.elapsed().as_millis() as u64,
             reason: reason.to_string(),
@@ -1393,7 +1396,7 @@ fn validate_console_transport_endpoint(id: &str, raw: &str) -> Option<String> {
     None
 }
 
-fn http_base_url(endpoint: &str, fallback: &str) -> String {
+pub(crate) fn http_base_url(endpoint: &str, fallback: &str) -> String {
     let trimmed = endpoint.trim().trim_end_matches('/');
     let endpoint = if trimmed.is_empty() {
         fallback
@@ -1407,7 +1410,7 @@ fn http_base_url(endpoint: &str, fallback: &str) -> String {
     }
 }
 
-fn join_url(base: &str, path: &str) -> String {
+pub(crate) fn join_url(base: &str, path: &str) -> String {
     format!(
         "{}/{}",
         base.trim_end_matches('/'),
@@ -1489,80 +1492,60 @@ fn rule_exports(openai_base_url: &str, mcp_url: &str) -> Vec<EntryConsoleLlmGate
     .collect()
 }
 
-const LOCAL_GATEWAY_CHECK_ID: &str = "provider-capabilities";
-const LOCAL_GATEWAY_CHECK_URL: &str = "http://127.0.0.1:8787/v1/bm/provider-capabilities";
-
-fn local_provider_capabilities_check() -> EntryConsoleLlmGatewaySmokeCheck {
-    EntryConsoleLlmGatewaySmokeCheck {
-        id: LOCAL_GATEWAY_CHECK_ID.to_string(),
-        label: "Local Gateway provider capabilities".to_string(),
-        status: if cfg!(feature = "governance-model-client-reqwest") {
-            "draft"
-        } else {
-            "blocked"
-        }
-        .to_string(),
-        endpoint: LOCAL_GATEWAY_CHECK_URL.to_string(),
-    }
-}
-
-#[cfg(feature = "governance-model-client-reqwest")]
-fn probe_provider_capabilities(endpoint: &str) -> (&'static str, Option<u16>) {
-    use std::io::Read as _;
-
-    const TIMEOUT_MS: u64 = 3_000;
-    const RESPONSE_LIMIT: u64 = 24 * 1024;
-
-    let Ok(builder) = crate::governance_model_client::direct_http_client_builder(TIMEOUT_MS) else {
-        return ("runner_unavailable", None);
-    };
-    let Ok(client) = builder.build() else {
-        return ("runner_unavailable", None);
-    };
-    let response = match client.get(endpoint).send() {
-        Ok(response) => response,
-        Err(error) if error.is_timeout() => return ("timed_out", None),
-        Err(_) => return ("request_failed", None),
-    };
-    let status = response.status();
-    let http_status = Some(status.as_u16());
-    if matches!(status.as_u16(), 401 | 403) {
-        return ("auth_required", http_status);
-    }
-    if !status.is_success() {
-        return ("unexpected_http_status", http_status);
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > RESPONSE_LIMIT)
-    {
-        return ("response_budget_exceeded", http_status);
-    }
-    let mut body = Vec::new();
-    if response
-        .take(RESPONSE_LIMIT + 1)
-        .read_to_end(&mut body)
-        .is_err()
-    {
-        return ("response_read_failed", http_status);
-    }
-    if body.len() as u64 > RESPONSE_LIMIT {
-        return ("response_budget_exceeded", http_status);
-    }
-
-    let valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|report| {
-        report
-            .get("provider_name")
-            .is_some_and(serde_json::Value::is_string)
-            && report
-                .get("models")
-                .is_some_and(serde_json::Value::is_array)
-    });
-    if valid {
-        ("available", http_status)
+fn derive_console_capability_rows(
+    capabilities: &bm_sdk::MemoryCapabilityCatalog,
+    read_only_capacity: bool,
+) -> Vec<EntryConsoleCapabilityRow> {
+    let (write_status, write_desc) = if read_only_capacity {
+        (
+            "blocked",
+            "Store is mounted read-only due to capacity; writes are blocked",
+        )
+    } else if capabilities.write.visible {
+        ("ready", "All writes go through the unified memory runtime")
+    } else if !capabilities.write.privacy_allowed || !capabilities.write.permission_allowed {
+        (
+            "blocked",
+            "Memory writes are blocked by active privacy or permission policy",
+        )
     } else {
-        ("invalid_response", http_status)
-    }
+        (
+            "disabled",
+            "Memory writes are disabled by active profile or policy",
+        )
+    };
+    let (soul_status, soul_desc) = if capabilities.projection.visible {
+        ("ready", "Projection and subject memory are active")
+    } else if !capabilities.projection.privacy_allowed
+        || !capabilities.projection.permission_allowed
+    {
+        (
+            "blocked",
+            "Projection and subject memory are blocked by active privacy or permission policy",
+        )
+    } else {
+        (
+            "disabled",
+            "Projection and subject memory are disabled by active profile or policy",
+        )
+    };
+    vec![
+        EntryConsoleCapabilityRow {
+            title: "Write governance".to_string(),
+            status: write_status.to_string(),
+            desc: write_desc.to_string(),
+        },
+        EntryConsoleCapabilityRow {
+            title: "Soul and subject memory".to_string(),
+            status: soul_status.to_string(),
+            desc: soul_desc.to_string(),
+        },
+        EntryConsoleCapabilityRow {
+            title: "Device allowlist".to_string(),
+            status: "draft".to_string(),
+            desc: "Draft changes do not affect authentication".to_string(),
+        },
+    ]
 }
 
 fn transport(id: &str, enabled: bool, endpoint: &str) -> EntryConsoleTransport {
@@ -1705,63 +1688,5 @@ fn percentage(value: usize, total: usize) -> Option<f32> {
         None
     } else {
         Some((value as f32 / total as f32) * 100.0)
-    }
-}
-
-#[cfg(all(test, feature = "governance-model-client-std"))]
-mod gateway_probe_tests {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-    use std::time::Duration;
-
-    use super::probe_provider_capabilities;
-
-    #[test]
-    fn local_probe_reports_only_bounded_gateway_capability_status() {
-        for (body, expected) in [
-            (
-                r#"{"provider_name":"fixture","models":[]}"#.to_string(),
-                "available",
-            ),
-            ("{}".to_string(), "invalid_response"),
-            (" ".repeat(24 * 1024 + 1), "response_budget_exceeded"),
-        ] {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("fixture listener");
-            let endpoint = format!(
-                "http://{}/v1/bm/provider-capabilities",
-                listener.local_addr().expect("fixture address")
-            );
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("probe request");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .expect("fixture read timeout");
-                let mut request = BufReader::new(&stream);
-                let mut line = String::new();
-                request.read_line(&mut line).expect("request line");
-                assert_eq!(line, "GET /v1/bm/provider-capabilities HTTP/1.1\r\n");
-                loop {
-                    line.clear();
-                    if request.read_line(&mut line).expect("request header") == 0 || line == "\r\n"
-                    {
-                        break;
-                    }
-                }
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .expect("response header");
-                if body.len() <= 24 * 1024 {
-                    stream.write_all(body.as_bytes()).expect("response body");
-                }
-            });
-            assert_eq!(
-                probe_provider_capabilities(&endpoint),
-                (expected, Some(200))
-            );
-            server.join().expect("probe fixture finished");
-        }
     }
 }
