@@ -436,14 +436,6 @@ impl MemoryRuntime {
             subject_working_continuity,
             manifest_closure: _,
         } = materialized_recall;
-        #[cfg(feature = "nonproduction-replay-harness")]
-        let p8_no_execution_authority =
-            crate::P8NoExecutionCounterfactualAuthority::issue_for_capability_free_production_recall(
-                authority.safe_view.authority_ref(),
-                &immutable_session.receipt,
-                immutable_session.exact_closure.session_open_count,
-                immutable_session.exact_closure.receipt_count,
-            )?;
         let mut recall_closure = ProductionRecallClosure {
             agent_tool_selection_bindings,
             report,
@@ -457,8 +449,6 @@ impl MemoryRuntime {
             conversation_key,
             compaction_checkpoint,
             subject_working_continuity,
-            #[cfg(feature = "nonproduction-replay-harness")]
-            p8_no_execution_authority,
         };
         recall_closure
             .immutable_session
@@ -521,23 +511,6 @@ impl MemoryRuntime {
     ) -> Result<MemoryRecallReport> {
         self.recall_closure_with_feature_flags(request, feature_flags, purpose, trigger, None, None)
             .map(|closure| closure.report)
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(super) fn production_recall_closure(
-        &self,
-        request: MemoryRecallRequest,
-        purpose: RecallReadPurpose,
-        trigger: RuntimeLifecycleTrigger,
-    ) -> Result<ProductionRecallClosure> {
-        self.recall_closure_with_feature_flags(
-            request,
-            RecallFeatureFlags::default(),
-            purpose,
-            trigger,
-            None,
-            None,
-        )
     }
 
     pub fn eval_recall(

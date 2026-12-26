@@ -420,10 +420,6 @@ pub(super) struct LongTermMutationExecution {
     pub(super) report: MemoryLongTermMutationReport,
     pub(super) mutation_receipt: Option<MemoryMutationReceipt>,
     pub(super) mutation_replayed: bool,
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(super) transaction: Option<MemoryWriteTransactionReport>,
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(super) deleted_raw_addresses: Vec<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -827,8 +823,6 @@ pub(super) struct MaterializedLongTermRecallClosure {
     pub(super) owner_states: BTreeMap<GovernedMemoryOwnerRef, MaterializedLongTermRecallState>,
     pub(super) subject_visibility_denied_owner_refs: BTreeSet<GovernedMemoryOwnerRef>,
     pub(super) eligibility_report: GovernedRecallEligibilityReport,
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(super) p8_counterfactual_inputs: Vec<crate::P8SemanticLongTermCounterfactualInput>,
 }
 
 pub(super) struct MaterializedRuntimeSkillProjection {
@@ -975,8 +969,6 @@ pub(super) struct ProductionRecallClosure {
     pub(super) conversation_key: bm_core::memory::ConversationKey,
     pub(super) compaction_checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
     pub(super) subject_working_continuity: Option<bm_core::memory::SubjectWorkingContinuityV1>,
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(super) p8_no_execution_authority: crate::P8NoExecutionCounterfactualAuthority,
 }
 
 #[derive(Clone)]

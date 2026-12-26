@@ -624,52 +624,6 @@ impl StorePlatform {
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
-    pub(crate) fn p8_read_json_addresses_with_receipt(
-        &self,
-        addresses: &[(String, String)],
-    ) -> Result<(Vec<StoreSnapshotJsonDoc>, StoreReadReceipt)> {
-        let mut seen = BTreeSet::new();
-        let addresses = addresses
-            .iter()
-            .filter(|(namespace, key)| seen.insert((namespace.as_str(), key.as_str())))
-            .map(|(namespace, key)| {
-                admit_store_json_address(namespace, key, "p8_forget_post_image_read")?;
-                Ok((namespace.clone(), key.clone()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let runtime_budget = self.current_runtime_budget(current_unix_secs());
-        if runtime_budget.resource_snapshot.stale {
-            return Err(Error::config(
-                "p8_forget_post_image_read",
-                "post-Forget exact-zero read requires a fresh runtime budget report",
-            ));
-        }
-        let result = self.engine.read_consistent_known_keys(
-            &addresses,
-            &[],
-            false,
-            StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget),
-        )?;
-        let mut docs = Vec::new();
-        for read in result.json {
-            if let Some(value) = read.value {
-                admit_store_json_document(
-                    &read.namespace,
-                    &read.key,
-                    &value,
-                    "p8_forget_post_image_read",
-                )?;
-                docs.push(StoreSnapshotJsonDoc {
-                    namespace: read.namespace,
-                    key: read.key,
-                    value,
-                });
-            }
-        }
-        Ok((docs, result.receipt))
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
     pub fn export_store_snapshot_with_report(
         &self,
     ) -> Result<(StoreSnapshot, StoreSnapshotExportReport)> {

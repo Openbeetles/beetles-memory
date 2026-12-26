@@ -223,8 +223,6 @@ pub use perception::{
 mod erasure;
 mod instance_mount;
 mod ops;
-#[cfg(feature = "nonproduction-replay-harness")]
-mod p8_semantic_off_run;
 #[path = "runtime/perception_memory_types.rs"]
 mod perception_memory_types;
 #[cfg_attr(feature = "target-esp", path = "runtime_esp.rs")]
@@ -253,8 +251,6 @@ pub use mutation_capability::{
     MemoryMutationCapability, MemoryMutationCapabilityCatalog, MemoryMutationReliability,
     MemoryMutationSurface,
 };
-#[cfg(feature = "nonproduction-replay-harness")]
-pub use p8_semantic_off_run::*;
 #[allow(unused_imports)]
 pub(crate) use store_internal::*;
 

@@ -31,50 +31,6 @@ impl RecallReadView {
             .get(&(memory_space_id.to_string(), owning_scope.clone()))
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub(crate) fn retained_long_term_counterfactual_inputs(
-        &self,
-    ) -> Result<
-        Vec<(
-            LongTermMemoryVersionMaterial,
-            Option<LongTermMemoryControlRevision>,
-        )>,
-    > {
-        let mut materials =
-            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryVersionMaterial>>::new();
-        let mut controls =
-            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryControlRevision>>::new();
-        for closure in self.long_term_owner_closures.values() {
-            for material in closure
-                .owner_materials
-                .iter()
-                .chain(&closure.dependency_materials)
-            {
-                insert_exact(
-                    &mut materials,
-                    material.owner_revision_ref(),
-                    Box::new(material.clone()),
-                    "P8 retained material",
-                )?;
-            }
-            for control in &closure.control_revisions {
-                insert_exact(
-                    &mut controls,
-                    control.transition.predecessor.clone(),
-                    Box::new(control.clone()),
-                    "P8 retained control revision",
-                )?;
-            }
-        }
-        Ok(materials
-            .into_iter()
-            .map(|(revision_ref, material)| {
-                let control = controls.remove(&revision_ref).map(|value| *value);
-                (*material, control)
-            })
-            .collect())
-    }
-
     #[allow(
         dead_code,
         reason = "typed RuntimeSkill read substrate consumed by the next production runtime step"

@@ -1467,26 +1467,6 @@ impl MemoryRuntime {
             now_secs: self.config.clock.now_secs(),
         };
         let (core_report, mutation_plan) = self.plan_long_term_control_mutation(core_request)?;
-        #[cfg(feature = "nonproduction-replay-harness")]
-        let mut deleted_raw_addresses = mutation_plan
-            .mutations
-            .iter()
-            .filter_map(|mutation| match mutation {
-                StoreMutation::DeleteJson { namespace, key, .. }
-                    if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
-                        || namespace
-                            == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
-                {
-                    Some((namespace.clone(), key.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        #[cfg(feature = "nonproduction-replay-harness")]
-        {
-            deleted_raw_addresses.sort();
-            deleted_raw_addresses.dedup();
-        }
         let changed = !core_report.dry_run && !core_report.affected_records.is_empty();
         let lifecycle_summary = format!(
             "{} accepted={} affected={}",
@@ -1555,82 +1535,7 @@ impl MemoryRuntime {
             mutation_replayed: transaction
                 .as_ref()
                 .is_some_and(|transaction| transaction.mutation_replayed),
-            #[cfg(feature = "nonproduction-replay-harness")]
-            transaction,
-            #[cfg(feature = "nonproduction-replay-harness")]
-            deleted_raw_addresses,
         })
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub fn p8_prepare_forgetting_pre_operation(
-        &self,
-        selector: crate::MemoryLongTermSelector,
-    ) -> Result<crate::P8ForgettingPreOperationAuthority> {
-        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
-            let lease = self.acquire_runtime_budget_lease()?;
-            return self.execute_with_runtime_budget_lease(&lease, || {
-                self.p8_prepare_forgetting_pre_operation(selector)
-            });
-        }
-        let preview = self.mutate_long_term_memory(MemoryLongTermMutationRequest {
-            operation: crate::MemoryLongTermMutation::ForgetByQuery {
-                selector: selector.clone(),
-                confirmation_token: None,
-            },
-            reason: "p8_semantic_forgetting_fixture".into(),
-            dry_run: true,
-            mode_input: RuntimeLifecycleModeInput::default(),
-        })?;
-        let confirmation_token = preview.policy_decision.confirmation_token.ok_or_else(|| {
-            Error::config(
-                "p8_forgetting_pre_operation",
-                "Forget preview did not produce its exact confirmation token",
-            )
-        })?;
-        let store_platform = &self.config.store_platform;
-        let committed = self.mutate_long_term_memory_internal(
-            MemoryLongTermMutationRequest {
-                operation: crate::MemoryLongTermMutation::ForgetByQuery {
-                    selector,
-                    confirmation_token: Some(confirmation_token),
-                },
-                reason: "p8_semantic_forgetting_fixture".into(),
-                dry_run: false,
-                mode_input: RuntimeLifecycleModeInput::default(),
-            },
-            None,
-        )?;
-        let transaction = committed.transaction.as_ref().ok_or_else(|| {
-            Error::config(
-                "p8_forgetting_pre_operation",
-                "Forget did not return its committed transaction evidence",
-            )
-        })?;
-        if committed.deleted_raw_addresses.is_empty() {
-            return Err(Error::config(
-                "p8_forgetting_pre_operation",
-                "Forget planner produced no canonical raw material addresses",
-            ));
-        }
-        let (post_forget_known_docs, post_forget_receipt) =
-            store_platform.p8_read_json_addresses_with_receipt(&committed.deleted_raw_addresses)?;
-        if !post_forget_known_docs.is_empty()
-            || post_forget_receipt.json_doc_count != 0
-            || post_forget_receipt.blob_count != 0
-            || post_forget_receipt.entry_count != committed.deleted_raw_addresses.len()
-        {
-            return Err(Error::config(
-                "p8_forgetting_pre_operation",
-                "Forget post-image retained one or more canonical raw addresses",
-            ));
-        }
-        crate::P8ForgettingPreOperationBinding::authority_from_forget_mutation(
-            &committed.report,
-            transaction,
-            &committed.deleted_raw_addresses,
-            &post_forget_receipt,
-        )
     }
 
     pub(super) fn validate_policy_authority(&self) -> Result<()> {

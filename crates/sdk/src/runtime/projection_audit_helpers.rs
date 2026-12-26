@@ -1237,8 +1237,6 @@ impl MemoryRuntime {
             conversation_key: checkpoint_key,
             compaction_checkpoint: checkpoint,
             subject_working_continuity,
-            #[cfg(feature = "nonproduction-replay-harness")]
-                p8_no_execution_authority: _,
         } = recall_closure;
         self.runtime_skill_materializer_resolver
             .validate_dispatch_for_operation(

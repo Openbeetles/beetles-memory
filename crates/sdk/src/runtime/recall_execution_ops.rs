@@ -508,12 +508,6 @@ impl MemoryRuntime {
         operation_time: u64,
     ) -> Result<MaterializedLongTermRecallClosure> {
         let budget = runtime_budget.governed_state_budget;
-        #[cfg(feature = "nonproduction-replay-harness")]
-        let p8_counterfactual_inputs =
-            crate::P8SemanticLongTermCounterfactualInput::from_retained_materials(
-                read_view.retained_long_term_counterfactual_inputs()?,
-                budget.max_validity_joins,
-            )?;
         match temporal_operation {
             crate::MemoryRecallTemporalOperation::Current => {
                 let projections = read_view.current_long_term_projections(
@@ -610,8 +604,6 @@ impl MemoryRuntime {
                     owner_states: states,
                     subject_visibility_denied_owner_refs,
                     eligibility_report,
-                    #[cfg(feature = "nonproduction-replay-harness")]
-                    p8_counterfactual_inputs,
                 })
             }
             crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => {
@@ -746,8 +738,6 @@ impl MemoryRuntime {
                     owner_states: states,
                     subject_visibility_denied_owner_refs,
                     eligibility_report,
-                    #[cfg(feature = "nonproduction-replay-harness")]
-                    p8_counterfactual_inputs,
                 })
             }
         }
