@@ -106,7 +106,7 @@ impl GatewayHttpFront {
             )
             .map_err(|error| GatewayError::invalid_config(error.to_string()))?,
             move |mut stream| {
-                let _ = stream.set_read_timeout(Some(idle_timeout));
+                stream.set_header_read_timeout(Some(idle_timeout));
                 let context = match gateway.begin_request() {
                     Ok(context) => context,
                     Err(error) if error.key() == GatewayErrorKey::CapacityExceeded => {

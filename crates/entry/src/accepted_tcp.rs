@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A TCP stream inseparably bound to peer identity returned by `TcpListener::accept`.
 ///
@@ -10,6 +10,8 @@ use std::time::Duration;
 pub struct EntryAcceptedTcpStream {
     stream: TcpStream,
     peer_addr: SocketAddr,
+    read_deadline: Option<Instant>,
+    header_read_timeout: Option<Duration>,
 }
 
 impl EntryAcceptedTcpStream {
@@ -25,6 +27,8 @@ impl EntryAcceptedTcpStream {
         Ok(Self {
             stream,
             peer_addr: accepted_peer_addr,
+            read_deadline: None,
+            header_read_timeout: None,
         })
     }
 
@@ -32,8 +36,28 @@ impl EntryAcceptedTcpStream {
         self.stream.local_addr()
     }
 
+    pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        self.stream.read_timeout()
+    }
+
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.stream.set_read_timeout(timeout)
+    }
+
+    pub fn set_read_deadline(&mut self, deadline: Option<Instant>) {
+        self.read_deadline = deadline;
+    }
+
+    pub const fn read_deadline(&self) -> Option<Instant> {
+        self.read_deadline
+    }
+
+    pub fn set_header_read_timeout(&mut self, timeout: Option<Duration>) {
+        self.header_read_timeout = timeout;
+    }
+
+    pub const fn header_read_timeout(&self) -> Option<Duration> {
+        self.header_read_timeout
     }
 
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {

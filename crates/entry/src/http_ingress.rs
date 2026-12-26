@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read};
+use std::time::{Duration, Instant};
 
 use crate::{EntryAcceptedTcpStream, EntryAuthDecision, EntryOperationCapability};
 
@@ -106,6 +107,10 @@ impl EntryHttpAuthorization {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryHttpIngressErrorKind {
     InvalidRequest,
+    BadRequest,
+    NotFound,
+    MethodNotAllowed,
+    UnsupportedMediaType,
     PayloadTooLarge,
     Unauthorized,
     Forbidden,
@@ -123,6 +128,22 @@ pub struct EntryHttpIngressError {
 impl EntryHttpIngressError {
     pub fn invalid_request(message: impl Into<String>) -> Self {
         Self::new(EntryHttpIngressErrorKind::InvalidRequest, message)
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(EntryHttpIngressErrorKind::BadRequest, message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(EntryHttpIngressErrorKind::NotFound, message)
+    }
+
+    pub fn method_not_allowed(message: impl Into<String>) -> Self {
+        Self::new(EntryHttpIngressErrorKind::MethodNotAllowed, message)
+    }
+
+    pub fn unsupported_media_type(message: impl Into<String>) -> Self {
+        Self::new(EntryHttpIngressErrorKind::UnsupportedMediaType, message)
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
@@ -244,32 +265,48 @@ pub fn is_loopback_authority(authority: &str) -> bool {
     host_is_loopback && port.is_none_or(valid_authority_port)
 }
 
+/// Strict loopback origin validation without trimming surrounding whitespace.
+///
+/// Accepts only exact `http://` or `https://` origins targeting `localhost`,
+/// `127.0.0.1`, or `[::1]` with an optional canonical non-zero port.
+pub fn is_loopback_origin(origin: &str) -> bool {
+    if origin.is_empty()
+        || !origin.is_ascii()
+        || origin.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+        || origin.eq_ignore_ascii_case("null")
+    {
+        return false;
+    }
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && is_loopback_authority(authority)
+}
+
 pub fn validate_loopback_origin(origin: Option<&str>, host: &str) -> bool {
     let Some(origin) = origin else {
         return true;
     };
-    let clean_ascii = |s: &str| {
-        s.is_ascii()
-            && !s
-                .bytes()
-                .any(|byte| byte == 0x7f || (byte < 0x20 && byte != b'\t'))
-    };
-    if !clean_ascii(origin) || !clean_ascii(host) {
+    if !is_clean_http_header_ascii(origin) || !is_clean_http_header_ascii(host) {
         return false;
     }
     let host = host.trim_matches([' ', '\t']);
     if !is_loopback_authority(host) {
         return false;
     }
-    let normalized = origin.trim_matches([' ', '\t']);
-    if normalized.eq_ignore_ascii_case("null") {
-        return false;
+    is_loopback_origin(origin.trim_matches([' ', '\t']))
+}
+
+pub fn ensure_loopback_host(head: &EntryHttpRequestHead) -> Result<(), EntryHttpIngressError> {
+    let host = head.header("host").unwrap_or("");
+    if is_clean_http_header_ascii(host) && is_loopback_authority(host.trim_matches([' ', '\t'])) {
+        Ok(())
+    } else {
+        Err(EntryHttpIngressError::forbidden(
+            "HTTP Host must be a loopback authority",
+        ))
     }
-    let Some((scheme, authority)) = normalized.split_once("://") else {
-        return false;
-    };
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && is_loopback_authority(authority)
 }
 
 pub fn ensure_loopback_origin(head: &EntryHttpRequestHead) -> Result<(), EntryHttpIngressError> {
@@ -280,6 +317,82 @@ pub fn ensure_loopback_origin(head: &EntryHttpRequestHead) -> Result<(), EntryHt
             "browser Origin must be a loopback origin targeting a loopback Host",
         ))
     }
+}
+
+/// Returns `true` when the HTTP `Content-Type` header media type is
+/// `application/json` (case-insensitive), allowing optional parameters such as
+/// `; charset=utf-8`.
+pub fn is_json_content_type(header_value: &str) -> bool {
+    if !is_clean_http_header_ascii(header_value) {
+        return false;
+    }
+    header_value
+        .split(';')
+        .next()
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn is_clean_http_header_ascii(value: &str) -> bool {
+    value.is_ascii()
+        && !value
+            .bytes()
+            .any(|byte| byte == 0x7f || (byte < 0x20 && byte != b'\t'))
+}
+
+struct ReadTimeoutRestoreGuard<'a> {
+    stream: &'a mut EntryAcceptedTcpStream,
+    original: Option<Duration>,
+    active: bool,
+}
+
+impl<'a> ReadTimeoutRestoreGuard<'a> {
+    fn new(
+        stream: &'a mut EntryAcceptedTcpStream,
+        original: Option<Duration>,
+        active: bool,
+    ) -> Self {
+        Self {
+            stream,
+            original,
+            active,
+        }
+    }
+}
+
+impl Drop for ReadTimeoutRestoreGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.stream.set_read_timeout(self.original);
+        }
+    }
+}
+
+fn effective_read_deadline(stream: &EntryAcceptedTcpStream) -> Option<Instant> {
+    stream.read_deadline().or_else(|| {
+        stream
+            .read_timeout()
+            .ok()
+            .flatten()
+            .and_then(|timeout| Instant::now().checked_add(timeout))
+    })
+}
+
+fn remaining_until_deadline(deadline: Instant) -> io::Result<Duration> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "HTTP read deadline expired",
+        ));
+    }
+    let remaining = deadline.saturating_duration_since(now);
+    if remaining < Duration::from_micros(1) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "HTTP read deadline expired",
+        ));
+    }
+    Ok(remaining)
 }
 
 /// Reads one HTTP/1.1 request in the only permitted ingress order:
@@ -295,12 +408,47 @@ where
         &EntryHttpRequestHead,
     ) -> Result<EntryHttpAuthorization, EntryHttpIngressError>,
 {
-    let head = read_accepted_tcp_head(stream, limits)?;
+    let body_deadline = effective_read_deadline(stream);
+    let head = read_accepted_tcp_head_with_deadline(stream, limits, body_deadline)?;
     let authorization = authorize(stream, &head)?;
+    if head.content_length == 0 {
+        return Ok(EntryAuthorizedHttpRequest {
+            head,
+            body: Vec::new(),
+            auth: authorization.decision,
+        });
+    }
+    let original_timeout = stream.read_timeout().ok().flatten();
+    let guard = ReadTimeoutRestoreGuard::new(stream, original_timeout, body_deadline.is_some());
     let mut body = vec![0_u8; head.content_length];
-    stream.read_exact(&mut body).map_err(|error| {
-        EntryHttpIngressError::invalid_request(format!("truncated HTTP body: {error}"))
-    })?;
+    let mut read_total = 0_usize;
+    while read_total < head.content_length {
+        if let Some(deadline) = body_deadline {
+            let remaining = remaining_until_deadline(deadline).map_err(|error| {
+                EntryHttpIngressError::invalid_request(format!("truncated HTTP body: {error}"))
+            })?;
+            guard
+                .stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|error| {
+                    EntryHttpIngressError::invalid_request(format!("truncated HTTP body: {error}"))
+                })?;
+        }
+        match guard.stream.read(&mut body[read_total..]) {
+            Ok(0) => {
+                return Err(EntryHttpIngressError::invalid_request(
+                    "truncated HTTP body: unexpected EOF",
+                ));
+            }
+            Ok(n) => read_total += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(EntryHttpIngressError::invalid_request(format!(
+                    "truncated HTTP body: {error}"
+                )));
+            }
+        }
+    }
     Ok(EntryAuthorizedHttpRequest {
         head,
         body,
@@ -358,6 +506,32 @@ fn read_accepted_tcp_head(
     stream: &mut EntryAcceptedTcpStream,
     limits: EntryHttpIngressLimits,
 ) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    let body_deadline = effective_read_deadline(stream);
+    read_accepted_tcp_head_with_deadline(stream, limits, body_deadline)
+}
+
+fn read_accepted_tcp_head_with_deadline(
+    stream: &mut EntryAcceptedTcpStream,
+    limits: EntryHttpIngressLimits,
+    body_deadline: Option<Instant>,
+) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    let original_timeout = stream.read_timeout().ok().flatten();
+    let header_only_deadline = stream.header_read_timeout().map(|timeout| {
+        if timeout.is_zero() {
+            Instant::now()
+        } else {
+            Instant::now()
+                .checked_add(timeout)
+                .unwrap_or_else(Instant::now)
+        }
+    });
+    let header_deadline = match (header_only_deadline, body_deadline) {
+        (Some(header), Some(body)) => Some(header.min(body)),
+        (Some(header), None) => Some(header),
+        (None, Some(body)) => Some(body),
+        (None, None) => None,
+    };
+    let guard = ReadTimeoutRestoreGuard::new(stream, original_timeout, header_deadline.is_some());
     let mut bytes = Vec::new();
     let mut buf = [0_u8; 1024];
     loop {
@@ -367,8 +541,15 @@ fn read_accepted_tcp_head(
                 "HTTP headers exceed runtime adapter budget",
             ));
         }
+        if let Some(deadline) = header_deadline {
+            let timeout = remaining_until_deadline(deadline).map_err(EntryHttpIngressError::io)?;
+            guard
+                .stream
+                .set_read_timeout(Some(timeout))
+                .map_err(EntryHttpIngressError::io)?;
+        }
         let read_cap = buf.len().min(remaining);
-        let peeked = match stream.peek(&mut buf[..read_cap]) {
+        let peeked = match guard.stream.peek(&mut buf[..read_cap]) {
             Ok(0) => {
                 return Err(EntryHttpIngressError::invalid_request(
                     "unexpected EOF while reading HTTP headers",
@@ -380,14 +561,16 @@ fn read_accepted_tcp_head(
         };
         match find_header_end_in_chunk(&bytes, &buf[..peeked], limits.header_max_bytes)? {
             Some(consume) => {
-                stream
+                guard
+                    .stream
                     .read_exact(&mut buf[..consume])
                     .map_err(EntryHttpIngressError::io)?;
                 bytes.extend_from_slice(&buf[..consume]);
                 return parse_http_head_bytes(&bytes, limits);
             }
             None => {
-                stream
+                guard
+                    .stream
                     .read_exact(&mut buf[..peeked])
                     .map_err(EntryHttpIngressError::io)?;
                 bytes.extend_from_slice(&buf[..peeked]);

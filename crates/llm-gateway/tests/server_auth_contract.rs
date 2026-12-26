@@ -161,6 +161,61 @@ fn ollama_route_capabilities_are_rejected_before_declared_body_is_read() {
     assert!(!output.contains("truncated HTTP body"), "{output}");
 }
 
+#[test]
+fn loopback_gateway_rejects_dns_rebinding_host_and_cross_port_origin_before_body() {
+    let runtime = GatewayRuntime::open(GatewayConfig::default_for_local_dev()).expect("gateway");
+
+    // DNS Rebinding: no Origin header, non-loopback Host on loopback gateway -> 403.
+    let rebinding = "GET /v1/models HTTP/1.1\r\nhost: evil.example:8787\r\n\r\n";
+    let (mut stream, client) = support::accepted_request(rebinding);
+    serve_llm_gateway_http_accepted_stream(
+        &runtime,
+        &mut MockOpenAiUpstream,
+        &mut MockOllamaUpstream,
+        &mut stream,
+    )
+    .expect("writes dns rebinding 403");
+    drop(stream);
+    let output = support::finish_request(client);
+    assert!(output.contains("403 Forbidden"), "{output}");
+    assert!(output.contains("loopback"), "{output}");
+
+    // Cross-port loopback Origin (not in allowed_origins for 8787) -> 403 before body read.
+    let cross_port = "POST /v1/chat/completions HTTP/1.1\r\nhost: 127.0.0.1:8787\r\norigin: http://127.0.0.1:9999\r\ncontent-type: application/json\r\ncontent-length: 4096\r\n\r\n";
+    let (mut stream, client) = support::accepted_request(cross_port);
+    serve_llm_gateway_http_accepted_stream(
+        &runtime,
+        &mut MockOpenAiUpstream,
+        &mut MockOllamaUpstream,
+        &mut stream,
+    )
+    .expect("writes cross-port origin 403");
+    drop(stream);
+    let output = support::finish_request(client);
+    assert!(output.contains("403 Forbidden"), "{output}");
+    assert!(output.contains("gateway Origin is not allowed"), "{output}");
+    assert!(!output.contains("truncated HTTP body"), "{output}");
+
+    // Non-JSON POST rejected before reading body.
+    let non_json = "POST /v1/chat/completions HTTP/1.1\r\nhost: 127.0.0.1:8787\r\ncontent-type: text/plain\r\ncontent-length: 4096\r\n\r\n";
+    let (mut stream, client) = support::accepted_request(non_json);
+    serve_llm_gateway_http_accepted_stream(
+        &runtime,
+        &mut MockOpenAiUpstream,
+        &mut MockOllamaUpstream,
+        &mut stream,
+    )
+    .expect("writes pre-body 400");
+    drop(stream);
+    let output = support::finish_request(client);
+    assert!(output.contains("400 Bad Request"), "{output}");
+    assert!(
+        output.contains("POST requires content-type application/json"),
+        "{output}"
+    );
+    assert!(!output.contains("truncated HTTP body"), "{output}");
+}
+
 struct MockOpenAiUpstream;
 
 impl OpenAiCompatibleUpstream for MockOpenAiUpstream {

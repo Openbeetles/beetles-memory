@@ -368,6 +368,64 @@ fn front_error_response_uses_mapped_status_code_instead_of_hardcoded_502() {
     assert!(response.contains("malformed gateway payload"), "{response}");
 }
 
+#[test]
+fn slow_body_exceeding_idle_timeout_succeeds_while_slow_header_times_out() {
+    let upstream = MockOllamaServer::start();
+    let front = start_front(
+        upstream.addr(),
+        Duration::from_secs(3),
+        Duration::from_millis(80),
+        2,
+    );
+
+    // 1. Slow POST body (> 80ms idle_timeout, < 3s request_timeout) must return 200 OK.
+    let body = r#"{"name":"qwen2.5:7b"}"#;
+    let head = format!(
+        "POST /api/show HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let mut slow_body_client = TcpStream::connect(front.addr()).expect("connect slow body");
+    slow_body_client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    slow_body_client
+        .write_all(head.as_bytes())
+        .expect("write head");
+    thread::sleep(Duration::from_millis(160));
+    slow_body_client
+        .write_all(body.as_bytes())
+        .expect("write slow body");
+    slow_body_client
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    let mut slow_body_resp = String::new();
+    slow_body_client
+        .read_to_string(&mut slow_body_resp)
+        .expect("read slow body response");
+    assert!(
+        slow_body_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "slow body within request_timeout must succeed, got: {slow_body_resp}"
+    );
+
+    // 2. Slow header that stalls past idle_timeout must be released promptly.
+    let mut slow_head_client = TcpStream::connect(front.addr()).expect("connect slow head");
+    slow_head_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    slow_head_client
+        .write_all(b"GET /api/tags HTTP/1.1\r\nHost: loc")
+        .expect("partial head");
+    let started = std::time::Instant::now();
+    assert_connection_released(&mut slow_head_client);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "slow header should be cut off near idle_timeout, took {:?}",
+        started.elapsed()
+    );
+
+    front.join();
+}
+
 fn get(addr: SocketAddr, path: &str) -> String {
     request(
         addr,

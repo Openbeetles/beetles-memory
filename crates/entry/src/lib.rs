@@ -61,11 +61,11 @@ pub use governance_model_client::{
     ReqwestGovernanceModelConnectionProbe,
 };
 pub use http_ingress::{
-    ensure_loopback_origin, is_loopback_authority, percent_decode_path_segment,
-    percent_decode_query, read_accepted_tcp_http_request_head, read_authorized_http_request,
-    read_http_request_head, validate_loopback_origin, EntryAuthorizedHttpRequest,
-    EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
-    EntryHttpIngressLimits, EntryHttpRequestHead,
+    ensure_loopback_host, ensure_loopback_origin, is_json_content_type, is_loopback_authority,
+    is_loopback_origin, percent_decode_path_segment, percent_decode_query,
+    read_accepted_tcp_http_request_head, read_authorized_http_request, read_http_request_head,
+    validate_loopback_origin, EntryAuthorizedHttpRequest, EntryHttpAuthorization,
+    EntryHttpIngressError, EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead,
 };
 pub use http_wire::{
     http_reason_phrase, write_http_rejection_and_close, write_http_response,

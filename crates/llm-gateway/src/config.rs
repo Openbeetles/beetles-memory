@@ -60,6 +60,12 @@ impl GatewayServerConfig {
         self.allowed_origins = origins;
         Ok(())
     }
+
+    pub fn is_loopback_bind(&self) -> bool {
+        self.bind_addr
+            .parse::<SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback())
+    }
 }
 
 impl Default for GatewayServerConfig {
@@ -201,7 +207,7 @@ impl GatewayConfig {
                 .server
                 .allowed_origins
                 .iter()
-                .any(|origin| !is_exact_local_origin(origin))
+                .any(|origin| !bm_entry::is_loopback_origin(origin))
         {
             return Err(GatewayError::invalid_config(
                 "server.allowed_origins must contain only exact local http(s) origins",
@@ -252,46 +258,6 @@ const fn host_production_gateway_profile() -> ProfileId {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 compile_error!("bm-llm-gateway has no production profile for this target OS");
-
-fn is_exact_local_origin(origin: &str) -> bool {
-    if origin.trim() != origin || origin.bytes().any(|byte| byte.is_ascii_whitespace()) {
-        return false;
-    }
-    let Some((scheme, authority)) = origin.split_once("://") else {
-        return false;
-    };
-    if !matches!(scheme, "http" | "https")
-        || authority.is_empty()
-        || authority
-            .bytes()
-            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@'))
-    {
-        return false;
-    }
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((host, suffix)) = rest.split_once(']') else {
-            return false;
-        };
-        if !suffix.is_empty() && !suffix.strip_prefix(':').is_some_and(valid_origin_port) {
-            return false;
-        }
-        host
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        if !valid_origin_port(port) {
-            return false;
-        }
-        host
-    } else {
-        authority
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
-fn valid_origin_port(port: &str) -> bool {
-    !port.is_empty()
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|port| port != 0)
-}
 
 #[cfg(test)]
 mod host_profile_tests {

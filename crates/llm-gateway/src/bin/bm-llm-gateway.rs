@@ -51,10 +51,86 @@ fn apply_bind_addr_env(config: &mut GatewayConfig) -> bm_llm_gateway::Result<()>
     Ok(())
 }
 
+fn apply_bearer_auth_env(config: &mut GatewayConfig) -> bm_llm_gateway::Result<()> {
+    const TOKEN_ENV: &str = "BM_LLM_GATEWAY_BEARER_TOKEN";
+    const PRINCIPAL_ENV: &str = "BM_LLM_GATEWAY_BEARER_PRINCIPAL_ID";
+    const OWNER_ENV: &str = "BM_LLM_GATEWAY_BEARER_OWNER_ID";
+    const CAPABILITIES_ENV: &str = "BM_LLM_GATEWAY_BEARER_CAPABILITIES";
+
+    let raw_token = std::env::var_os(TOKEN_ENV);
+    let raw_principal = std::env::var_os(PRINCIPAL_ENV);
+    let raw_owner = std::env::var_os(OWNER_ENV);
+    let raw_capabilities = std::env::var_os(CAPABILITIES_ENV);
+
+    if raw_token.is_none()
+        && raw_principal.is_none()
+        && raw_owner.is_none()
+        && raw_capabilities.is_none()
+    {
+        return Ok(());
+    }
+
+    let parse_required = |name: &str,
+                          value: Option<std::ffi::OsString>|
+     -> bm_llm_gateway::Result<String> {
+        let os = value.ok_or_else(|| {
+                GatewayError::invalid_config(format!(
+                    "partial bearer auth env configuration: {name} is required when any BM_LLM_GATEWAY_BEARER_* variable is set"
+                ))
+            })?;
+        let text = os
+            .into_string()
+            .map_err(|_| GatewayError::invalid_config(format!("{name} must be valid UTF-8")))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(GatewayError::invalid_config(format!(
+                "{name} must not be empty or whitespace"
+            )));
+        }
+        Ok(text)
+    };
+
+    let token = parse_required(TOKEN_ENV, raw_token)?;
+    if token.trim() != token {
+        return Err(GatewayError::invalid_config(format!(
+            "{TOKEN_ENV} must not have leading or trailing whitespace"
+        )));
+    }
+    let principal_id = parse_required(PRINCIPAL_ENV, raw_principal)?
+        .trim()
+        .to_string();
+    let owner_id = parse_required(OWNER_ENV, raw_owner)?.trim().to_string();
+    let capabilities_raw = parse_required(CAPABILITIES_ENV, raw_capabilities)?;
+
+    let mut capabilities = Vec::new();
+    for part in capabilities_raw.split(',') {
+        let label = part.trim();
+        if label.is_empty() {
+            return Err(GatewayError::invalid_config(format!(
+                "{CAPABILITIES_ENV} contains an empty capability entry"
+            )));
+        }
+        let capability =
+            bm_entry::EntryOperationCapability::from_str_label(label).ok_or_else(|| {
+                GatewayError::invalid_config(format!(
+                    "{CAPABILITIES_ENV} contains unknown capability: {label}"
+                ))
+            })?;
+        capabilities.push(capability);
+    }
+
+    config.entry.auth = bm_entry::EntryAuthConfig::required_bearer_principal(
+        token,
+        bm_entry::EntryBearerPrincipal::new(principal_id, owner_id, capabilities),
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = GatewayConfig::default_for_local_dev();
     apply_shared_memory_runtime_env(&mut config)?;
     apply_bind_addr_env(&mut config)?;
+    apply_bearer_auth_env(&mut config)?;
     if let Ok(base_url) = std::env::var("BM_LLM_GATEWAY_OPENAI_BASE_URL") {
         let api_key_env = std::env::var("BM_LLM_GATEWAY_OPENAI_API_KEY_ENV").ok();
         config.providers.insert(
@@ -286,5 +362,77 @@ mod tests {
         config
             .validate()
             .expect("config with 11434 origins must validate");
+    }
+
+    fn clear_bearer_env() -> Vec<EnvRestore> {
+        let keys = [
+            "BM_LLM_GATEWAY_BEARER_TOKEN",
+            "BM_LLM_GATEWAY_BEARER_PRINCIPAL_ID",
+            "BM_LLM_GATEWAY_BEARER_OWNER_ID",
+            "BM_LLM_GATEWAY_BEARER_CAPABILITIES",
+        ];
+        let guards = keys.into_iter().map(EnvRestore::new).collect();
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        guards
+    }
+
+    #[test]
+    fn llm_gateway_bearer_env_supports_non_loopback_and_fails_closed_on_malformed_config() {
+        let _lock = store_env_lock();
+        let _bind_guard = EnvRestore::new("BM_LLM_GATEWAY_BIND");
+        let _bearer_guards = clear_bearer_env();
+
+        // All 4 absent keeps local default.
+        let mut config = GatewayConfig::default_for_local_dev();
+        apply_bearer_auth_env(&mut config).expect("absent bearer env keeps local default");
+        assert!(!config.entry.auth.has_bearer_verifier());
+
+        // All 4 valid enables 0.0.0.0 bind validation.
+        std::env::set_var("BM_LLM_GATEWAY_BIND", "0.0.0.0:8787");
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_TOKEN", "prod-token-123");
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_PRINCIPAL_ID", "svc-gateway");
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_OWNER_ID", "owner-prod");
+        std::env::set_var(
+            "BM_LLM_GATEWAY_BEARER_CAPABILITIES",
+            "llm_gateway_protocol,project,maintain",
+        );
+        let mut remote_config = GatewayConfig::default_for_local_dev();
+        apply_bind_addr_env(&mut remote_config).expect("bind addr");
+        apply_bearer_auth_env(&mut remote_config).expect("valid 4-var bearer auth");
+        assert!(remote_config.entry.auth.has_bearer_verifier());
+        remote_config
+            .validate()
+            .expect("0.0.0.0 bind with bearer verifier must validate");
+
+        // Partial configuration (1..3 vars present) must fail closed.
+        std::env::remove_var("BM_LLM_GATEWAY_BEARER_CAPABILITIES");
+        let mut partial = GatewayConfig::default_for_local_dev();
+        assert!(apply_bearer_auth_env(&mut partial).is_err());
+
+        // Only 1 var present (e.g., principal without token) must fail closed.
+        std::env::remove_var("BM_LLM_GATEWAY_BEARER_TOKEN");
+        std::env::remove_var("BM_LLM_GATEWAY_BEARER_OWNER_ID");
+        assert!(apply_bearer_auth_env(&mut partial).is_err());
+
+        // Whitespace-only token must fail closed.
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_TOKEN", "   ");
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_OWNER_ID", "owner-prod");
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_CAPABILITIES", "llm_gateway_protocol");
+        assert!(apply_bearer_auth_env(&mut partial).is_err());
+
+        // Empty or unknown capability must fail closed.
+        std::env::set_var("BM_LLM_GATEWAY_BEARER_TOKEN", "prod-token-123");
+        std::env::set_var(
+            "BM_LLM_GATEWAY_BEARER_CAPABILITIES",
+            "llm_gateway_protocol,",
+        );
+        assert!(apply_bearer_auth_env(&mut partial).is_err());
+        std::env::set_var(
+            "BM_LLM_GATEWAY_BEARER_CAPABILITIES",
+            "llm_gateway_protocol,not_a_capability",
+        );
+        assert!(apply_bearer_auth_env(&mut partial).is_err());
     }
 }

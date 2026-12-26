@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use bm_entry::{
-    read_authorized_http_request, EntryAcceptedTcpStream, EntryHttpAuthorization,
+    ensure_loopback_host, is_json_content_type, is_loopback_origin, read_authorized_http_request,
+    EntryAcceptedTcpStream, EntryHttpAuthorization, EntryHttpIngressError,
     EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryOperationCapability,
 };
 use serde_json::json;
@@ -265,15 +266,49 @@ fn read_http_gateway_request(
             let mut required = vec![EntryOperationCapability::LlmGatewayProtocol];
             required.extend(required_route_capabilities(head.method(), head.target()));
             let authorization = EntryHttpAuthorization::require_all(auth, required)?;
+            if config.server.is_loopback_bind() || !config.entry.auth.requires_auth() {
+                ensure_loopback_host(head)?;
+            }
             if let Some(origin) = head.header("origin") {
-                if !config
-                    .server
-                    .allowed_origins
-                    .iter()
-                    .any(|allowed| allowed == origin)
+                let trimmed = origin.trim_matches([' ', '\t']);
+                if !is_loopback_origin(trimmed)
+                    || !config
+                        .server
+                        .allowed_origins
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
                 {
-                    return Err(bm_entry::EntryHttpIngressError::forbidden(
+                    return Err(EntryHttpIngressError::forbidden(
                         "gateway Origin is not allowed",
+                    ));
+                }
+            }
+            match head.method() {
+                "POST" => {
+                    if head.header("content-length").is_none() {
+                        return Err(EntryHttpIngressError::invalid_request(
+                            "POST requires HTTP content-length",
+                        ));
+                    }
+                    if !head
+                        .header("content-type")
+                        .is_some_and(is_json_content_type)
+                    {
+                        return Err(EntryHttpIngressError::invalid_request(
+                            "POST requires content-type application/json",
+                        ));
+                    }
+                }
+                "GET" | "DELETE" => {
+                    if head.content_length() != 0 {
+                        return Err(EntryHttpIngressError::invalid_request(
+                            "GET and DELETE require zero HTTP content-length",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(EntryHttpIngressError::invalid_request(
+                        "unsupported HTTP method",
                     ));
                 }
             }
@@ -314,29 +349,6 @@ fn read_http_gateway_request(
     };
     let path = head.target().to_string();
     let headers = head.headers().clone();
-    let content_length = headers.get("content-length").map(|_| head.content_length());
-    match method {
-        HttpGatewayMethod::Post => content_length
-            .ok_or_else(|| GatewayError::invalid_request("POST requires HTTP content-length"))?,
-        HttpGatewayMethod::Get | HttpGatewayMethod::Delete => {
-            let content_length = content_length.unwrap_or(0);
-            if content_length != 0 {
-                return Err(GatewayError::invalid_request(
-                    "GET and DELETE require zero HTTP content-length",
-                ));
-            }
-            content_length
-        }
-    };
-    if matches!(method, HttpGatewayMethod::Post)
-        && !headers
-            .get("content-type")
-            .is_some_and(|value| is_json_content_type(value))
-    {
-        return Err(GatewayError::invalid_request(
-            "POST requires content-type application/json",
-        ));
-    }
     let body = if body_bytes.is_empty() {
         None
     } else {
@@ -476,13 +488,6 @@ fn write_streaming_http_response(
             }
         }
     }
-}
-
-fn is_json_content_type(header_value: &str) -> bool {
-    header_value
-        .split(';')
-        .next()
-        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
 }
 
 fn write_error_rejection_and_close(

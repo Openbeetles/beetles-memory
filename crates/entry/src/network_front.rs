@@ -172,7 +172,7 @@ impl EntryTcpNetworkFront {
     /// registered with the absolute read-deadline supervisor.
     pub fn try_dispatch(
         &self,
-        stream: EntryAcceptedTcpStream,
+        mut stream: EntryAcceptedTcpStream,
     ) -> io::Result<EntryTcpDispatchOutcome> {
         let Some(sender) = self.sender.as_ref() else {
             return Ok(EntryTcpDispatchOutcome::RejectedShuttingDown);
@@ -186,6 +186,7 @@ impl EntryTcpNetworkFront {
         let deadline = Instant::now()
             .checked_add(self.connection_read_deadline)
             .ok_or_else(|| invalid_input("connection read deadline overflowed"))?;
+        stream.set_read_deadline(Some(deadline));
         let connection_id = self.next_connection_id.fetch_add(1, Ordering::Relaxed);
         let deadline_stream = stream.try_clone_transport()?;
         let deadline = self
