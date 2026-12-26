@@ -35,6 +35,36 @@ contract_rg_match() {
   exit "$status"
 }
 
+contract_rg_match_multiline() {
+  local pattern="$1"
+  shift
+
+  local hit_file
+  local err_file
+  local status
+
+  hit_file="$(mktemp "${TMPDIR:-/tmp}/bm-contract-hit.XXXXXX")"
+  err_file="$(mktemp "${TMPDIR:-/tmp}/bm-contract-err.XXXXXX")"
+
+  if rg -U -n -- "$pattern" "$@" >"$hit_file" 2>"$err_file"; then
+    cat "$hit_file" >&2
+    rm -f "$hit_file" "$err_file"
+    return 0
+  else
+    status=$?
+  fi
+
+  if [[ "$status" -eq 1 ]]; then
+    rm -f "$hit_file" "$err_file"
+    return 1
+  fi
+
+  cat "$err_file" >&2
+  rm -f "$hit_file" "$err_file"
+  echo "FAIL: rg multiline search failed with status $status for pattern: $pattern" >&2
+  exit "$status"
+}
+
 contract_manifest_has_package_dependency() {
   local manifest="$1"
   local package_pattern="$2"

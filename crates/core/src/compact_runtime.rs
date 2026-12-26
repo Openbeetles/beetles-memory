@@ -593,5 +593,44 @@ mod tests {
         assert_key_parity(&[(0_u64, 1), (u64::MAX, 2)]);
         assert_key_parity(&[(0_u128, 1), (u128::MAX, 2)]);
         assert_key_parity(&[(Some(7_u32), 1), (Some(42_u32), 2)]);
+
+        // Negative parity vectors: malformed integer/bool keys and Option::None key must fail identically.
+        for bad_int in [
+            r#"{"+1":1}"#,
+            r#"{"01":1}"#,
+            r#"{"-01":1}"#,
+            r#"{"-0":1}"#,
+            r#"{"":1}"#,
+            r#"{"999":1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<std::collections::BTreeMap<i8, u32>>(bad_int).is_err(),
+                "serde_json baseline must reject {bad_int}"
+            );
+            assert!(
+                json::from_slice::<std::collections::BTreeMap<i8, u32>>(bad_int.as_bytes())
+                    .is_err(),
+                "compact_runtime::json must reject {bad_int}"
+            );
+        }
+        for bad_uint in [r#"{"+1":1}"#, r#"{"01":1}"#, r#"{"-1":1}"#, r#"{"256":1}"#] {
+            assert!(serde_json::from_str::<std::collections::BTreeMap<u8, u32>>(bad_uint).is_err());
+            assert!(
+                json::from_slice::<std::collections::BTreeMap<u8, u32>>(bad_uint.as_bytes())
+                    .is_err()
+            );
+        }
+        for bad_bool in [r#"{"TRUE":1}"#, r#"{"1":1}"#, r#"{"":1}"#] {
+            assert!(
+                serde_json::from_str::<std::collections::BTreeMap<bool, u32>>(bad_bool).is_err()
+            );
+            assert!(
+                json::from_slice::<std::collections::BTreeMap<bool, u32>>(bad_bool.as_bytes())
+                    .is_err()
+            );
+        }
+        let none_map: std::collections::BTreeMap<Option<u32>, u32> = [(None, 1)].into();
+        assert!(serde_json::to_vec(&none_map).is_err());
+        assert!(json::to_vec(&none_map).is_err());
     }
 }

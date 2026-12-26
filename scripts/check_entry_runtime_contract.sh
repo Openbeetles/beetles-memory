@@ -4,10 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if ! command -v rg >/dev/null 2>&1; then
-  echo "check_entry_runtime_contract: ripgrep (rg) is required" >&2
-  exit 1
-fi
+source "$ROOT/scripts/lib_contract_checks.sh"
 
 hit_file="$(mktemp "${TMPDIR:-/tmp}/bm-entry-contract-hit.XXXXXX")"
 trap 'rm -f "$hit_file"' EXIT
@@ -28,23 +25,20 @@ entry_consumers=(
 )
 
 for crate in "${entry_consumers[@]}"; do
-  if rg -n 'bm_core::|bm_store::|crates/core|crates/store' "$crate/src" >"$hit_file" 2>/dev/null; then
+  if contract_rg_match 'bm_core::|bm_store::|crates/core|crates/store' "$crate/src"; then
     echo "FAIL: entry consumer must not import core/store directly: $crate" >&2
-    cat "$hit_file" >&2
     exit 1
   fi
-  if rg -n '(^|\s)(bm-core|bm-store)\s*=' "$crate/Cargo.toml" >"$hit_file" 2>/dev/null; then
+  if contract_manifest_has_core_store_dependency "$crate/Cargo.toml"; then
     echo "FAIL: entry consumer manifest must not depend on bm-core or bm-store directly: $crate" >&2
-    cat "$hit_file" >&2
     exit 1
   fi
 done
 
-if rg -n 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_source|qq|feishu|wecom|dingtalk' \
-  crates/entry/src crates/entry/tests crates/{cli,http,wss,mcp,a2a}/src crates/{cli,http,wss,mcp,a2a}/tests \
-  >"$hit_file" 2>/dev/null; then
+if contract_rg_match 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_source|qq|feishu|wecom|dingtalk' \
+  crates/entry/src crates/entry/tests crates/cli/src crates/http/src crates/wss/src crates/mcp/src crates/a2a/src \
+  crates/cli/tests crates/http/tests crates/wss/tests crates/mcp/tests crates/a2a/tests; then
   echo "FAIL: entry runtime surface must not contain source-project or product-channel identifiers" >&2
-  cat "$hit_file" >&2
   exit 1
 fi
 

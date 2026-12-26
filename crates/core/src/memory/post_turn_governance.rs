@@ -1105,6 +1105,7 @@ pub struct PostTurnGovernanceAttemptAuthorityV3 {
 impl PostTurnGovernanceAttemptAuthorityV3 {
     pub fn validate(&self) -> Result<()> {
         if self.binding_id.trim().is_empty()
+            || self.binding_id.trim() != self.binding_id
             || self.model_id.trim().is_empty()
             || self.binding_revision == 0
             || self.transcript_lifecycle_revision == 0
@@ -2131,7 +2132,7 @@ mod transcript_commitment_tests {
         )
         .unwrap();
 
-        // 1. apply_claim with mismatched privacy_authority must fail without mutating pending.
+        // 1a. apply_claim with mismatched privacy_authority must fail without mutating pending.
         let bad_authority = PostTurnGovernanceAttemptAuthorityV3 {
             binding_id: "cfg-1".into(),
             binding_revision: 1,
@@ -2143,6 +2144,20 @@ mod transcript_commitment_tests {
         let snap = pending.clone();
         assert!(pending
             .apply_claim("worker-1", 200, bad_authority, 105)
+            .is_err());
+        assert_eq!(pending, snap);
+
+        // 1b. apply_claim with whitespace-padded binding_id on Unbound job must fail atomically.
+        let padded_binding_authority = PostTurnGovernanceAttemptAuthorityV3 {
+            binding_id: " cfg-1 ".into(),
+            binding_revision: 1,
+            model_id: "gpt-5.4-mini".into(),
+            privacy_authority: privacy.clone(),
+            transcript_lifecycle_revision: 1,
+            disclosure_authority_digest: digest.clone(),
+        };
+        assert!(pending
+            .apply_claim("worker-1", 200, padded_binding_authority, 105)
             .is_err());
         assert_eq!(pending, snap);
 
@@ -2208,12 +2223,12 @@ mod transcript_commitment_tests {
             .is_err());
         assert_eq!(pending, leased_snap);
 
-        // 4. apply_dead_letter with overlong reason leaves leased job intact.
+        // 4. apply_dead_letter with non-retryable error class and overlong reason leaves leased job intact.
         assert!(pending
             .apply_dead_letter(
                 "worker-1",
                 1,
-                PostTurnGovernanceErrorClassV2::MalformedModelOutput,
+                PostTurnGovernanceErrorClassV2::SchemaViolation,
                 PostTurnGovernanceFailureStage::ModelResponseDecode,
                 PostTurnGovernanceFailureCode::ResponseJsonInvalid,
                 &overlong,

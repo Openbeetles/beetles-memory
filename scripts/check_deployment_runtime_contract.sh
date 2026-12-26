@@ -75,38 +75,28 @@ cargo test --locked -p bm-a2a --features bridge-http --test a2a_http_contract
 
 removed_axum_feature="server""-axum"
 
-if rg -n "${removed_axum_feature}" \
-  Cargo.toml README.md docs crates examples scripts \
-  >"$hit_file" 2>/dev/null; then
-  echo "FAIL: deployment runtime surface still contains removed placeholder feature names" >&2
-  cat "$hit_file" >&2
-  exit 1
+if contract_rg_match "${removed_axum_feature}" \
+  Cargo.toml README.md docs crates examples scripts; then
+  fail "deployment runtime surface still contains removed placeholder feature names"
 fi
 
 for crate in crates/http crates/wss crates/mcp crates/a2a crates/llm-gateway; do
-  if rg -n 'bm_core::|bm_store::|crates/core|crates/store' "$crate/src" >"$hit_file" 2>/dev/null; then
-    echo "FAIL: transport backend must not import core/store directly: $crate" >&2
-    cat "$hit_file" >&2
-    exit 1
+  if contract_rg_match 'bm_core::|bm_store::|crates/core|crates/store' "$crate/src"; then
+    fail "transport backend must not import core/store directly: $crate"
   fi
   if contract_manifest_has_core_store_dependency "$crate/Cargo.toml"; then
-    echo "FAIL: transport backend manifest must not depend on bm-core or bm-store directly: $crate" >&2
-    exit 1
+    fail "transport backend manifest must not depend on bm-core or bm-store directly: $crate"
   fi
 done
 
-if rg -n 'pub fn serve_.*stream_from_peer|pub fn serve_http_stream[<(]|pub fn serve_mcp_streamable_http_stream[<(]|pub fn serve_a2a_http_stream[<(]|pub peer_is_loopback:|pub authenticated: bool' \
-  crates/{http,mcp,wss,a2a}/src crates/entry/src >"$hit_file" 2>/dev/null; then
-  echo "FAIL: network adapter exposes caller-forgeable local trust" >&2
-  cat "$hit_file" >&2
-  exit 1
+if contract_rg_match 'pub fn serve_.*stream_from_peer|pub fn serve_http_stream[<(]|pub fn serve_mcp_streamable_http_stream[<(]|pub fn serve_a2a_http_stream[<(]|pub peer_is_loopback:|pub authenticated: bool' \
+  crates/http/src crates/mcp/src crates/wss/src crates/a2a/src crates/entry/src; then
+  fail "network adapter exposes caller-forgeable local trust"
 fi
 
-if rg -U -n 'pub fn [^{;]*(\bTcpStream\b|Read[[:space:]]*\+[[:space:]]*Write|Write[[:space:]]*\+[[:space:]]*Read)' \
-  crates/a2a/src >"$hit_file" 2>/dev/null; then
-  echo "FAIL: A2A network API must accept EntryAcceptedTcpStream, not bare TCP or Read + Write" >&2
-  cat "$hit_file" >&2
-  exit 1
+if contract_rg_match_multiline 'pub fn [^{;]*(\bTcpStream\b|Read[[:space:]]*\+[[:space:]]*Write|Write[[:space:]]*\+[[:space:]]*Read)' \
+  crates/a2a/src; then
+  fail "A2A network API must accept EntryAcceptedTcpStream, not bare TCP or Read + Write"
 fi
 
 for required in \
@@ -118,36 +108,36 @@ for required in \
   'pub fn handle_in_process_request' \
   'pub fn handle_mcp_streamable_http_in_process_request'; do
   rg -F -q "$required" crates/http/src crates/mcp/src/lib.rs crates/wss/src/lib.rs crates/a2a/src/lib.rs || {
-    echo "FAIL: explicit transport trust boundary is missing: $required" >&2
-    exit 1
+    fail "explicit transport trust boundary is missing: $required"
   }
 done
 
-if rg -n 'A2aBridge[^\n]*EntryAuthDecision|auth: EntryAuthDecision|request_identity_owner: AdapterRequestIdentityOwner' \
-  crates/a2a/src >"$hit_file" 2>/dev/null; then
-  echo "FAIL: A2A bridge must not cache a network principal across requests" >&2
-  cat "$hit_file" >&2
-  exit 1
+if contract_rg_match 'A2aBridge[^\n]*EntryAuthDecision|auth: EntryAuthDecision|request_identity_owner: AdapterRequestIdentityOwner' \
+  crates/a2a/src; then
+  fail "A2A bridge must not cache a network principal across requests"
 fi
 
-if rg -n 'EntryTransportConfig::all_enabled\(\)' crates/{http,mcp,a2a}/src/bin \
-  >"$hit_file" 2>/dev/null; then
-  echo "FAIL: production transport binary must enable only the transport it serves" >&2
-  cat "$hit_file" >&2
-  exit 1
+transport_bin_dirs=()
+for dir in crates/http/src/bin crates/mcp/src/bin crates/wss/src/bin crates/a2a/src/bin; do
+  if [[ -d "$dir" ]]; then
+    transport_bin_dirs+=("$dir")
+  fi
+done
+if [[ "${#transport_bin_dirs[@]}" -eq 0 ]]; then
+  fail "no production transport binary directories found"
+fi
+if contract_rg_match 'EntryTransportConfig::all_enabled\(\)' "${transport_bin_dirs[@]}"; then
+  fail "production transport binary must enable only the transport it serves"
 fi
 
 rg -F -q 'pub fn accept(listener: &TcpListener)' crates/entry/src/accepted_tcp.rs || {
-  echo "FAIL: accepted TCP authority must be constructed only by listener accept" >&2
-  exit 1
+  fail "accepted TCP authority must be constructed only by listener accept"
 }
 
-if rg -n 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_source|qq|feishu|wecom|dingtalk' \
-  crates/{http,wss,mcp,a2a}/src crates/{http,wss,mcp,a2a}/tests \
-  >"$hit_file" 2>/dev/null; then
-  echo "FAIL: deployment runtime surface must not contain source-project or product-channel identifiers" >&2
-  cat "$hit_file" >&2
-  exit 1
+if contract_rg_match 'adapter-beetle|source_kind.*beetle|beetle_host|beetle_adapter|beetle_source|qq|feishu|wecom|dingtalk' \
+  crates/http/src crates/wss/src crates/mcp/src crates/a2a/src \
+  crates/http/tests crates/wss/tests crates/mcp/tests crates/a2a/tests; then
+  fail "deployment runtime surface must not contain source-project or product-channel identifiers"
 fi
 
 tree="$(cargo tree --locked -p bm-entry --no-default-features --features profile-esp-standalone-memory -e normal,build)"
