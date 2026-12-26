@@ -344,8 +344,7 @@ pub(super) fn decode_optional_governed_doc<T: DeserializeOwned>(
     stage: &'static str,
 ) -> Result<Option<T>> {
     value
-        .cloned()
-        .map(bm_core::compact_runtime::json::from_value)
+        .map(bm_core::compact_runtime::json::from_value_ref)
         .transpose()
         .map_err(|error| Error::config(stage, error.to_string()))
 }
@@ -358,8 +357,7 @@ pub(super) fn governed_image<T: DeserializeOwned>(
 ) -> Result<GovernedDocumentImage<T>> {
     let decode = |value: Option<&serde_json::Value>| {
         value
-            .cloned()
-            .map(bm_core::compact_runtime::json::from_value)
+            .map(bm_core::compact_runtime::json::from_value_ref)
             .transpose()
             .map_err(|error| {
                 Error::config(
@@ -372,6 +370,35 @@ pub(super) fn governed_image<T: DeserializeOwned>(
         physical_key: key.to_string(),
         before: decode(before.json.get(&(namespace.to_string(), key.to_string())))?,
         after: decode(after.json.get(&(namespace.to_string(), key.to_string())))?,
+    })
+}
+
+pub(super) fn governed_image_in_tx<T: DeserializeOwned + Clone + 'static>(
+    namespace: &str,
+    key: &str,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
+) -> Result<GovernedDocumentImage<T>> {
+    let Some(tx) = tx_image else {
+        return governed_image(namespace, key, before, after);
+    };
+    let map_err = |error: serde_json::Error| {
+        Error::config(
+            "memory_write_transaction_post_image_decode_failed",
+            format!("{namespace}/{key}: {error}"),
+        )
+    };
+    let before_doc = tx
+        .before_doc::<T>(namespace, key, map_err)?
+        .map(|rc| (*rc).clone());
+    let after_doc = tx
+        .after_doc::<T>(namespace, key, map_err)?
+        .map(|rc| (*rc).clone());
+    Ok(GovernedDocumentImage {
+        physical_key: key.to_string(),
+        before: before_doc,
+        after: after_doc,
     })
 }
 
@@ -461,17 +488,131 @@ pub(super) fn long_term_current_material_in_state(
     Ok(Some((material_key, material)))
 }
 
-pub(super) fn governed_long_term_material_image(
+fn long_term_current_material_in_tx(
+    tx: &crate::store_internal::transaction::DecodedTxImage<'_>,
+    is_after: bool,
+    memory_space_id: &str,
+    factual_owner_id: &str,
+    owner_ref: &GovernedMemoryOwnerRef,
+) -> Result<Option<(String, LongTermMemoryVersionMaterial)>> {
+    let head_key = long_term_version_head_key(memory_space_id, factual_owner_id, owner_ref)?;
+    let head_ns = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let map_head_err = |error: serde_json::Error| {
+        Error::config(
+            "memory_write_transaction_typed_owner_resolver_failed",
+            format!("invalid long-term head {head_key}: {error}"),
+        )
+    };
+    let head = if is_after {
+        tx.after_doc::<LongTermMemoryHeadManifest>(head_ns, &head_key, map_head_err)?
+    } else {
+        tx.before_doc::<LongTermMemoryHeadManifest>(head_ns, &head_key, map_head_err)?
+    };
+    let Some(head) = head else {
+        return Ok(None);
+    };
+    if !head.validate_contract().accepted
+        || head.memory_space_id != memory_space_id
+        || head.factual_owner_id != factual_owner_id
+        || head.owner_ref != *owner_ref
+    {
+        return Err(Error::config(
+            "memory_write_transaction_typed_owner_resolver_failed",
+            format!("long-term head {head_key} has invalid scope or owner binding"),
+        ));
+    }
+    if head.terminal_transition_ref.is_some() {
+        return Ok(None);
+    }
+    let retained = head
+        .retained_revision_digests
+        .iter()
+        .find(|retained| retained.owner_revision == head.current_revision)
+        .ok_or_else(|| {
+            Error::config(
+                "memory_write_transaction_typed_owner_resolver_failed",
+                format!("long-term head {head_key} has no current retained material"),
+            )
+        })?;
+    let material_key = long_term_version_material_key(
+        memory_space_id,
+        factual_owner_id,
+        owner_ref,
+        head.current_revision,
+    )?;
+    let material_ns = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let map_mat_err = |error: serde_json::Error| {
+        Error::config(
+            "memory_write_transaction_typed_owner_resolver_failed",
+            format!("invalid long-term material {material_key}: {error}"),
+        )
+    };
+    let material = if is_after {
+        tx.after_doc::<LongTermMemoryVersionMaterial>(material_ns, &material_key, map_mat_err)?
+    } else {
+        tx.before_doc::<LongTermMemoryVersionMaterial>(material_ns, &material_key, map_mat_err)?
+    }
+    .ok_or_else(|| {
+        Error::config(
+            "memory_write_transaction_typed_owner_resolver_failed",
+            format!("long-term current material {material_key} is missing"),
+        )
+    })?;
+    if !material.validate_contract().accepted
+        || material.memory_space_id != memory_space_id
+        || material.factual_owner_id != factual_owner_id
+        || material.owner_ref != *owner_ref
+        || material.owner_revision != head.current_revision
+        || material.content_digest != retained.content_digest
+    {
+        return Err(Error::config(
+            "memory_write_transaction_typed_owner_resolver_failed",
+            format!("long-term material {material_key} differs from its exact head binding"),
+        ));
+    }
+    Ok(Some((material_key, (*material).clone())))
+}
+
+pub(super) fn governed_long_term_material_image_in_tx(
     memory_space_id: &str,
     factual_owner_id: &str,
     owner_ref: &GovernedMemoryOwnerRef,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<LongTermMemoryVersionMaterialImage> {
-    let before_material =
-        long_term_current_material_in_state(before, memory_space_id, factual_owner_id, owner_ref)?;
-    let after_material =
-        long_term_current_material_in_state(after, memory_space_id, factual_owner_id, owner_ref)?;
+    let (before_material, after_material) = match tx_image {
+        Some(tx) => (
+            long_term_current_material_in_tx(
+                tx,
+                false,
+                memory_space_id,
+                factual_owner_id,
+                owner_ref,
+            )?,
+            long_term_current_material_in_tx(
+                tx,
+                true,
+                memory_space_id,
+                factual_owner_id,
+                owner_ref,
+            )?,
+        ),
+        None => (
+            long_term_current_material_in_state(
+                before,
+                memory_space_id,
+                factual_owner_id,
+                owner_ref,
+            )?,
+            long_term_current_material_in_state(
+                after,
+                memory_space_id,
+                factual_owner_id,
+                owner_ref,
+            )?,
+        ),
+    };
     Ok(LongTermMemoryVersionMaterialImage {
         before_physical_key: before_material.as_ref().map(|(key, _)| key.clone()),
         before: before_material.map(|(_, material)| material),
@@ -562,6 +703,7 @@ pub(super) fn validate_control_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let control_namespaces = [
         LONG_TERM_CONTROL_REVISION_NAMESPACE,
@@ -582,44 +724,48 @@ pub(super) fn validate_control_post_image(
     let revisions = batch_json_keys(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .into_iter()
         .map(|key| {
-            governed_image::<LongTermMemoryControlRevision>(
+            governed_image_in_tx::<LongTermMemoryControlRevision>(
                 LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 &key,
                 before,
                 after,
+                tx_image,
             )
         })
         .collect::<Result<Vec<_>>>()?;
     let tombstones = batch_json_keys(batch, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)
         .into_iter()
         .map(|key| {
-            governed_image::<LongTermMemoryTombstone>(
+            governed_image_in_tx::<LongTermMemoryTombstone>(
                 LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
                 &key,
                 before,
                 after,
+                tx_image,
             )
         })
         .collect::<Result<Vec<_>>>()?;
     let policies = batch_json_keys(batch, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE)
         .into_iter()
         .map(|key| {
-            governed_image::<MemoryLongTermGovernancePolicy>(
+            governed_image_in_tx::<MemoryLongTermGovernancePolicy>(
                 LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                 &key,
                 before,
                 after,
+                tx_image,
             )
         })
         .collect::<Result<Vec<_>>>()?;
     let audits = batch_json_keys(batch, LONG_TERM_CONTROL_AUDIT_NAMESPACE)
         .into_iter()
         .map(|key| {
-            governed_image::<LongTermMemoryControlAuditEvent>(
+            governed_image_in_tx::<LongTermMemoryControlAuditEvent>(
                 LONG_TERM_CONTROL_AUDIT_NAMESPACE,
                 &key,
                 before,
                 after,
+                tx_image,
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -650,12 +796,13 @@ pub(super) fn validate_control_post_image(
     let owner_records = owner_ids
         .into_iter()
         .map(|owner_id| {
-            governed_long_term_material_image(
+            governed_long_term_material_image_in_tx(
                 memory_space_id,
                 memory_space_id,
                 &GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, owner_id),
                 before,
                 after,
+                tx_image,
             )
         })
         .collect::<Result<Vec<_>>>()?;

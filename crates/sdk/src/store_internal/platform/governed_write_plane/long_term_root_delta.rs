@@ -38,6 +38,7 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
     memory_space_id: &str,
     factual_owner_id: &str,
     max_retained: usize,
@@ -48,20 +49,33 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
     let root_ns = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
     let root_key = long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
 
-    let after_root: LongTermMemoryVersionScopeManifest = after
-        .json
-        .get(&(root_ns.to_string(), root_key.clone()))
+    let after_root: LongTermMemoryVersionScopeManifest = if let Some(tx) = tx_image {
+        tx.after_doc::<LongTermMemoryVersionScopeManifest>(root_ns, &root_key, |e| {
+            Error::config(stage, format!("long-term scope root decode failed: {e}"))
+        })?
+        .map(|rc| (*rc).clone())
         .ok_or_else(|| {
             Error::config(
                 stage,
                 "typed long-term owners require their exact scope root",
             )
-        })
-        .and_then(|value| {
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
-                Error::config(stage, format!("long-term scope root decode failed: {e}"))
+        })?
+    } else {
+        after
+            .json
+            .get(&(root_ns.to_string(), root_key.clone()))
+            .ok_or_else(|| {
+                Error::config(
+                    stage,
+                    "typed long-term owners require their exact scope root",
+                )
             })
-        })?;
+            .and_then(|value| {
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
+                    Error::config(stage, format!("long-term scope root decode failed: {e}"))
+                })
+            })?
+    };
     bm_core::memory::validate_long_term_scope_manifest_root(
         &after_root,
         memory_space_id,
@@ -79,18 +93,28 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
         ));
     }
 
-    let before_root: Option<LongTermMemoryVersionScopeManifest> = before
-        .json
-        .get(&(root_ns.to_string(), root_key))
-        .map(|value| {
-            bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
-                Error::config(
-                    stage,
-                    format!("before long-term scope root decode failed: {e}"),
-                )
+    let before_root: Option<LongTermMemoryVersionScopeManifest> = if let Some(tx) = tx_image {
+        tx.before_doc::<LongTermMemoryVersionScopeManifest>(root_ns, &root_key, |e| {
+            Error::config(
+                stage,
+                format!("before long-term scope root decode failed: {e}"),
+            )
+        })?
+        .map(|rc| (*rc).clone())
+    } else {
+        before
+            .json
+            .get(&(root_ns.to_string(), root_key))
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value_ref(&value).map_err(|e| {
+                    Error::config(
+                        stage,
+                        format!("before long-term scope root decode failed: {e}"),
+                    )
+                })
             })
-        })
-        .transpose()?;
+            .transpose()?
+    };
     if let Some(prev) = before_root.as_ref() {
         bm_core::memory::validate_long_term_scope_manifest_root(
             prev,
@@ -249,21 +273,35 @@ pub(super) fn validate_long_term_version_root_delta_post_image(
             if !visited_tbindings.insert(binding.predecessor.clone()) {
                 continue;
             }
-            let rev_val = after
-                .json
-                .get(&(
-                    LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
-                    binding.control_revision_physical_key.clone(),
-                ))
+            let rev: LongTermMemoryControlRevision = if let Some(tx) = tx_image {
+                tx.after_doc::<LongTermMemoryControlRevision>(
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                    &binding.control_revision_physical_key,
+                    |e| Error::config(stage, e.to_string()),
+                )?
+                .map(|rc| (*rc).clone())
                 .ok_or_else(|| {
                     Error::config(
                         stage,
                         "changed long-term owner transition control revision missing",
                     )
-                })?;
-            let rev: LongTermMemoryControlRevision =
+                })?
+            } else {
+                let rev_val = after
+                    .json
+                    .get(&(
+                        LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                        binding.control_revision_physical_key.clone(),
+                    ))
+                    .ok_or_else(|| {
+                        Error::config(
+                            stage,
+                            "changed long-term owner transition control revision missing",
+                        )
+                    })?;
                 bm_core::compact_runtime::json::from_value_ref(rev_val)
-                    .map_err(|e| Error::config(stage, e.to_string()))?;
+                    .map_err(|e| Error::config(stage, e.to_string()))?
+            };
             if rev.validate_contract().is_err()
                 || rev.memory_space_id != memory_space_id
                 || rev.factual_owner_id != factual_owner_id

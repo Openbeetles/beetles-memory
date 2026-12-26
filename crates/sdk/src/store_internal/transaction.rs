@@ -1,4 +1,9 @@
 #![allow(unused_imports)]
+#[cfg(not(feature = "target-esp"))]
+mod decoded_image;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) use self::decoded_image::DecodedTxImage;
+
 #[cfg_attr(feature = "target-esp", path = "transaction/thick_plane_scope_esp.rs")]
 mod thick_plane_scope;
 
@@ -1747,6 +1752,7 @@ pub(crate) fn apply_transaction(
         request.procedural_mutation_authority.as_ref(),
         &source_fences,
     )?;
+    let tx_image = DecodedTxImage::new(current, &next, &changed_json);
     if !request.procedural_authority_initialization
         && effective_mutations.iter().any(|mutation| matches!(mutation,
             StoreEngineMutation::PutJson { namespace, .. } | StoreEngineMutation::DeleteJson { namespace, .. }
@@ -1931,8 +1937,7 @@ pub(crate) fn apply_transaction(
                     "mutation receipt and audit must be written as exact matching pairs",
                 ));
             }
-            for (key, receipt_value) in receipt_puts {
-                let audit_value = audit_puts[key];
+            for &key in receipt_puts.keys() {
                 if current.json.contains_key(&(
                     MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
                     key.to_string(),
@@ -1945,24 +1950,40 @@ pub(crate) fn apply_transaction(
                         "mutation receipt and audit records are append-only and cannot be overwritten",
                     ));
                 }
-                let receipt: MemoryMutationReceipt =
-                    bm_core::compact_runtime::json::from_value_ref(&receipt_value).map_err(
+                let receipt = tx_image
+                    .after_doc::<MemoryMutationReceipt>(
+                        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                        key,
                         |error| {
                             Error::config(
                                 "memory_mutation_operation_pair_invalid",
                                 error.to_string(),
                             )
                         },
-                    )?;
-                let audit: MemoryMutationAuditRecord =
-                    bm_core::compact_runtime::json::from_value_ref(&audit_value).map_err(
+                    )?
+                    .ok_or_else(|| {
+                        Error::config_code(
+                            "memory_mutation_operation_pair_invalid",
+                            "mutation receipt missing in transaction post-image",
+                        )
+                    })?;
+                let audit = tx_image
+                    .after_doc::<MemoryMutationAuditRecord>(
+                        MEMORY_MUTATION_AUDIT_NAMESPACE,
+                        key,
                         |error| {
                             Error::config(
                                 "memory_mutation_operation_pair_invalid",
                                 error.to_string(),
                             )
                         },
-                    )?;
+                    )?
+                    .ok_or_else(|| {
+                        Error::config_code(
+                            "memory_mutation_operation_pair_invalid",
+                            "mutation audit missing in transaction post-image",
+                        )
+                    })?;
                 if receipt.identity.storage_key() != key {
                     return Err(Error::config_code(
                         "memory_mutation_operation_pair_invalid",
@@ -2072,6 +2093,7 @@ pub(crate) fn apply_transaction(
             batch,
             current,
             &next,
+            &tx_image,
             request.graph_repair_authorized(),
             crate::store_internal::platform::GovernedTransactionPostImageLimits {
                 long_term_retention: request.governed_long_term_retention_limit(),

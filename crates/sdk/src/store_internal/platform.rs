@@ -43,8 +43,8 @@ use graph_facet_post_image::validate_complete_snapshot_facet_graph_closure;
 
 use graph_facet_post_image::{
     graph_effect_event_scope, graph_transaction_scopes, is_graph_namespace,
-    validate_facet_post_image, validate_governed_owner_facet_closure,
-    validate_graph_manifest_closure, validate_graph_post_image,
+    validate_facet_post_image_in_tx, validate_governed_owner_facet_closure,
+    validate_graph_manifest_closure, validate_graph_post_image_in_tx,
 };
 
 #[allow(unused_imports)]
@@ -904,7 +904,7 @@ use self::governed_write_plane::validate_evidence_lifecycle_closure;
 pub(crate) use self::governed_write_plane::validate_governed_transaction_post_image;
 #[allow(unused_imports)]
 use self::governed_write_plane::validate_long_term_factual_clock_post_image;
-#[allow(unused_imports)]
+#[cfg(test)]
 use self::governed_write_plane::validate_long_term_version_root_post_image;
 #[allow(unused_imports)]
 use self::governed_write_plane::validate_long_term_version_scope_image;
@@ -948,7 +948,9 @@ pub(crate) use self::soul_keyed_stores::governance_policy_identity;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::governed_image;
 #[allow(unused_imports)]
-use self::soul_keyed_stores::governed_long_term_material_image;
+use self::soul_keyed_stores::governed_image_in_tx;
+#[allow(unused_imports)]
+use self::soul_keyed_stores::governed_long_term_material_image_in_tx;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::governed_owner_storage_addresses;
 #[allow(unused_imports)]

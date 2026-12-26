@@ -7,18 +7,20 @@ pub(in super::super) enum FacetPostImageMode {
     TransactionDelta,
 }
 
-pub(in super::super) fn validate_facet_post_image(
+pub(in super::super) fn validate_facet_post_image_in_tx(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let mode = if batch_withdraws_transcript_sources(batch) {
         FacetPostImageMode::FullSnapshot
     } else {
         FacetPostImageMode::TransactionDelta
     };
-    facet_post_image(batch, before, after, None, &BTreeSet::new(), mode)
+    facet_post_image_in_tx(batch, before, after, None, &BTreeSet::new(), mode, tx_image)
 }
+
 pub(in super::super) fn facet_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
@@ -26,6 +28,18 @@ pub(in super::super) fn facet_post_image(
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
     mode: FacetPostImageMode,
+) -> Result<()> {
+    facet_post_image_in_tx(batch, before, after, source, external_owners, mode, None)
+}
+
+fn facet_post_image_in_tx(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    source: Option<&dyn FactualSnapshotAuthority>,
+    external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+    mode: FacetPostImageMode,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let source_withdrawal = batch_withdraws_transcript_sources(batch);
     let facet_touched = !external_owners.is_empty()
@@ -290,6 +304,7 @@ pub(in super::super) fn facet_post_image(
             .entry(&facet.owner_ref)
             .or_insert(facet);
     }
+    let owner_tx = if source.is_some() { None } else { tx_image };
     for owner_ref in owner_refs {
         let physical = source
             .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
@@ -298,12 +313,13 @@ pub(in super::super) fn facet_post_image(
         let after = physical.as_ref().unwrap_or(after);
         match owner_ref.owner_plane {
             GovernedMemoryOwnerPlane::LongTerm => {
-                let image = governed_long_term_material_image(
+                let image = governed_long_term_material_image_in_tx(
                     memory_space_id,
                     memory_space_id,
                     &owner_ref,
                     before,
                     after,
+                    owner_tx,
                 )?;
                 let projection = image
                     .after
@@ -341,11 +357,12 @@ pub(in super::super) fn facet_post_image(
             GovernedMemoryOwnerPlane::EvidenceDocument => {
                 let key =
                     scoped_governed_evidence_document_key(memory_space_id, &owner_ref.owner_id)?;
-                let image = governed_image::<GovernedEvidenceDocument>(
+                let image = governed_image_in_tx::<GovernedEvidenceDocument>(
                     GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                     &key,
                     before,
                     after,
+                    owner_tx,
                 )?;
                 if source.is_some() || image.before.is_some() || image.after.is_some() {
                     observed.observe_evidence(&image, memory_space_id, subject_id);

@@ -77,6 +77,15 @@ pub(super) fn validate_facet_post_image(
     validate_governed_owner_facet_closure(batch, &[])
 }
 
+pub(super) fn validate_facet_post_image_in_tx(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    _tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
+) -> Result<()> {
+    validate_facet_post_image(batch, before, after)
+}
+
 pub(super) fn validate_graph_post_image(
     batch: &StoreMutationBatch,
     _before: &BackendTransactionState,
@@ -84,6 +93,16 @@ pub(super) fn validate_graph_post_image(
     _graph_repair_authorized: bool,
 ) -> Result<()> {
     validate_graph_manifest_closure(batch, &[])
+}
+
+pub(super) fn validate_graph_post_image_in_tx(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    graph_repair_authorized: bool,
+    _tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
+) -> Result<()> {
+    validate_graph_post_image(batch, before, after, graph_repair_authorized)
 }
 
 pub(super) fn validate_complete_snapshot_facet_graph_closure(

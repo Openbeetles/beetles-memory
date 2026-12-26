@@ -59,7 +59,7 @@ fn scoped_graph_state_keys(
 
 #[path = "facet_post_image.rs"]
 mod facet;
-pub(super) use facet::{facet_post_image, validate_facet_post_image, FacetPostImageMode};
+pub(super) use facet::{facet_post_image, validate_facet_post_image_in_tx, FacetPostImageMode};
 
 #[derive(Default)]
 struct GraphDependencyKeys {
@@ -102,21 +102,24 @@ fn graph_dependency_keys(manifests: &[&Option<MemoryGraphScopeManifest>]) -> Gra
     keys
 }
 
-pub(super) fn validate_graph_post_image(
+pub(super) fn validate_graph_post_image_in_tx(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
     graph_repair_authorized: bool,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
-    graph_post_image(
+    graph_post_image_in_tx(
         batch,
         before,
         after,
         graph_repair_authorized,
         None,
         &BTreeSet::new(),
+        tx_image,
     )
 }
+
 pub(super) fn graph_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
@@ -124,6 +127,26 @@ pub(super) fn graph_post_image(
     graph_repair_authorized: bool,
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+) -> Result<()> {
+    graph_post_image_in_tx(
+        batch,
+        before,
+        after,
+        graph_repair_authorized,
+        source,
+        external_owners,
+        None,
+    )
+}
+
+fn graph_post_image_in_tx(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    graph_repair_authorized: bool,
+    source: Option<&dyn FactualSnapshotAuthority>,
+    external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let graph_namespaces = GRAPH_NAMESPACES;
     let graph_touched = graph_namespaces
@@ -156,11 +179,12 @@ pub(super) fn graph_post_image(
     }
     let mut scopes = BTreeSet::new();
     for manifest_key in manifest_keys {
-        let manifest = governed_image::<MemoryGraphScopeManifest>(
+        let manifest = governed_image_in_tx::<MemoryGraphScopeManifest>(
             MEMORY_GRAPH_MANIFEST_NAMESPACE,
             &manifest_key,
             before,
             after,
+            tx_image,
         )?;
         let Some(scope_manifest) = manifest.after.as_ref().or(manifest.before.as_ref()) else {
             return Err(Error::config(
@@ -195,11 +219,13 @@ pub(super) fn graph_post_image(
             &subject_id,
             source,
             external_owners,
+            tx_image,
         )?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_graph_scope_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
@@ -209,6 +235,7 @@ fn validate_graph_scope_post_image(
     subject_id: &str,
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let graph_namespaces = GRAPH_NAMESPACES;
     let scope_digest = memory_graph_scope_digest(memory_space_id, subject_id);
@@ -566,6 +593,7 @@ fn validate_graph_scope_post_image(
             after: None,
         }
     };
+    let owner_tx = if source.is_some() { None } else { tx_image };
     let mut untouched_evidence_owners = Vec::new();
     for owner_ref in owner_refs {
         let physical = source
@@ -575,12 +603,13 @@ fn validate_graph_scope_post_image(
         let after = physical.as_ref().unwrap_or(after);
         match owner_ref.owner_plane {
             GovernedMemoryOwnerPlane::LongTerm => {
-                let image = governed_long_term_material_image(
+                let image = governed_long_term_material_image_in_tx(
                     memory_space_id,
                     memory_space_id,
                     &owner_ref,
                     before,
                     after,
+                    owner_tx,
                 )?;
                 if let Some(material) = &image.after {
                     let projected = project_long_term_evidence_from_image(after, material)?;
@@ -614,11 +643,12 @@ fn validate_graph_scope_post_image(
             GovernedMemoryOwnerPlane::EvidenceDocument => {
                 let key =
                     scoped_governed_evidence_document_key(memory_space_id, &owner_ref.owner_id)?;
-                let image = governed_image::<GovernedEvidenceDocument>(
+                let image = governed_image_in_tx::<GovernedEvidenceDocument>(
                     GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                     &key,
                     before,
                     after,
+                    owner_tx,
                 )?;
                 if source.is_some() {
                     observed.observe_evidence(&image, memory_space_id, subject_id, true);

@@ -965,6 +965,7 @@ pub(crate) fn validate_governed_transaction_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: &crate::store_internal::transaction::DecodedTxImage<'_>,
     graph_repair_authorized: bool,
     limits: GovernedTransactionPostImageLimits,
     operation_capacity: StoreCapacityBudget,
@@ -976,15 +977,21 @@ pub(crate) fn validate_governed_transaction_post_image(
     {
         validate_post_turn_governance_transaction_closure(&before.json, &after.json)?;
     }
-    validate_confirmation_evidence_post_image(batch, before, after)?;
-    validate_long_term_factual_clock_post_image(batch, before, after)?;
+    validate_confirmation_evidence_post_image(batch, tx_image)?;
+    validate_long_term_factual_clock_post_image(batch, before, after, Some(tx_image))?;
     validate_evidence_source_ref_post_image(
         batch,
         before,
         after,
         operation_capacity.kv_max_entries,
     )?;
-    validate_long_term_version_root_post_image(batch, before, after, limits.long_term_retention)?;
+    validate_long_term_version_root_post_image_in_tx(
+        batch,
+        before,
+        after,
+        Some(tx_image),
+        limits.long_term_retention,
+    )?;
     validate_runtime_skill_owner_post_image(batch, before, after, limits.runtime_skill_owners)?;
     crate::store_internal::perception::validate_perception_transaction_post_image(
         batch, before, after,
@@ -1035,15 +1042,20 @@ pub(crate) fn validate_governed_transaction_post_image(
         after,
         operation_capacity,
     )?;
-    validate_facet_post_image(batch, before, after)?;
-    validate_graph_post_image(batch, before, after, graph_repair_authorized)?;
-    validate_control_post_image(batch, before, after)
+    validate_facet_post_image_in_tx(batch, before, after, Some(tx_image))?;
+    validate_graph_post_image_in_tx(
+        batch,
+        before,
+        after,
+        graph_repair_authorized,
+        Some(tx_image),
+    )?;
+    validate_control_post_image(batch, before, after, Some(tx_image))
 }
 
 pub(super) fn validate_confirmation_evidence_post_image(
     batch: &StoreMutationBatch,
-    before: &BackendTransactionState,
-    after: &BackendTransactionState,
+    tx_image: &crate::store_internal::transaction::DecodedTxImage<'_>,
 ) -> Result<()> {
     let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
     if !batch_mutates_namespace(batch, material_namespace) {
@@ -1052,17 +1064,26 @@ pub(super) fn validate_confirmation_evidence_post_image(
     let materials = batch_json_keys(batch, material_namespace)
         .into_iter()
         .map(|key| {
-            governed_image::<LongTermMemoryVersionMaterial>(material_namespace, &key, before, after)
+            tx_image.after_doc::<LongTermMemoryVersionMaterial>(material_namespace, &key, |error| {
+                Error::config(
+                    "memory_write_transaction_post_image_decode_failed",
+                    format!("{material_namespace}/{key}: {error}"),
+                )
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     let revisions = batch_json_keys(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .into_iter()
         .map(|key| {
-            governed_image::<LongTermMemoryControlRevision>(
+            tx_image.after_doc::<LongTermMemoryControlRevision>(
                 LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 &key,
-                before,
-                after,
+                |error| {
+                    Error::config(
+                        "memory_write_transaction_post_image_decode_failed",
+                        format!("{LONG_TERM_CONTROL_REVISION_NAMESPACE}/{key}: {error}"),
+                    )
+                },
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1070,7 +1091,7 @@ pub(super) fn validate_confirmation_evidence_post_image(
         &GovernedOwnerRevisionRef,
         Vec<&LongTermMemoryControlRevision>,
     > = BTreeMap::new();
-    for revision in revisions.iter().filter_map(|image| image.after.as_ref()) {
+    for revision in revisions.iter().filter_map(|doc| doc.as_deref()) {
         if let Some(successor) = revision.transition.successor.as_ref() {
             revisions_by_successor
                 .entry(successor)
@@ -1078,7 +1099,7 @@ pub(super) fn validate_confirmation_evidence_post_image(
                 .push(revision);
         }
     }
-    for material in materials.iter().filter_map(|image| image.after.as_ref()) {
+    for material in materials.iter().filter_map(|doc| doc.as_deref()) {
         let Some(evidence) = material.governed_content.confirmation_evidence.as_ref() else {
             continue;
         };
@@ -1449,6 +1470,7 @@ pub(super) fn validate_long_term_factual_clock_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
 ) -> Result<()> {
     let stage = "long_term_factual_clock";
     let root_ns = crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
@@ -1475,6 +1497,42 @@ pub(super) fn validate_long_term_factual_clock_post_image(
     }
     let mut after_roots_by_key: BTreeMap<String, LongTermMemoryVersionScopeManifest> =
         BTreeMap::new();
+    let decode_before_root =
+        |root_key: &str| -> Result<Option<LongTermMemoryVersionScopeManifest>> {
+            if let Some(tx) = tx_image {
+                return tx
+                    .before_doc::<LongTermMemoryVersionScopeManifest>(root_ns, root_key, |e| {
+                        Error::config(
+                            "long_term_source_closure",
+                            format!("invalid factual root: {e}"),
+                        )
+                    })
+                    .map(|opt| opt.map(|rc| (*rc).clone()));
+            }
+            before
+                .json
+                .get(&(root_ns.to_string(), root_key.to_string()))
+                .map(|value| decode_transaction_dependency(value, "factual root"))
+                .transpose()
+        };
+    let decode_after_root = |root_key: &str| -> Result<LongTermMemoryVersionScopeManifest> {
+        if let Some(tx) = tx_image {
+            return tx
+                .after_doc::<LongTermMemoryVersionScopeManifest>(root_ns, root_key, |e| {
+                    Error::config(
+                        "long_term_source_closure",
+                        format!("invalid factual root: {e}"),
+                    )
+                })?
+                .map(|rc| (*rc).clone())
+                .ok_or_else(|| Error::config(stage, "material has no factual root"));
+        }
+        after
+            .json
+            .get(&(root_ns.to_string(), root_key.to_string()))
+            .ok_or_else(|| Error::config(stage, "material has no factual root"))
+            .and_then(|value| decode_transaction_dependency(value, "factual root"))
+    };
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
             namespace,
@@ -1514,16 +1572,7 @@ pub(super) fn validate_long_term_factual_clock_post_image(
                     &next.key.memory_space_id,
                     &next.key.memory_space_id,
                 )?;
-                let revision = before
-                    .json
-                    .get(&(root_ns.to_string(), root_key))
-                    .map(|value| {
-                        decode_transaction_dependency::<LongTermMemoryVersionScopeManifest>(
-                            value,
-                            "factual root",
-                        )
-                    })
-                    .transpose()?
+                let revision = decode_before_root(&root_key)?
                     .map(|root| root.manifest_revision)
                     .unwrap_or(0);
                 if revision != next.factual_admission_revision {
@@ -1628,16 +1677,7 @@ pub(super) fn validate_long_term_factual_clock_post_image(
         if namespace == root_ns {
             let next: LongTermMemoryVersionScopeManifest =
                 decode_transaction_dependency(value, "factual root")?;
-            let previous = before
-                .json
-                .get(&(namespace.clone(), key.clone()))
-                .map(|value| {
-                    decode_transaction_dependency::<LongTermMemoryVersionScopeManifest>(
-                        value,
-                        "factual root",
-                    )
-                })
-                .transpose()?
+            let previous = decode_before_root(key)?
                 .map(|root| root.manifest_revision)
                 .unwrap_or(0);
             if previous.checked_add(1) != Some(next.manifest_revision) {
@@ -1661,11 +1701,7 @@ pub(super) fn validate_long_term_factual_clock_post_image(
             let root = if let Some(cached) = after_roots_by_key.get(&root_key) {
                 cached
             } else {
-                let decoded: LongTermMemoryVersionScopeManifest = after
-                    .json
-                    .get(&(root_ns.to_string(), root_key.clone()))
-                    .ok_or_else(|| Error::config(stage, "material has no factual root"))
-                    .and_then(|value| decode_transaction_dependency(value, "factual root"))?;
+                let decoded = decode_after_root(&root_key)?;
                 after_roots_by_key.entry(root_key).or_insert(decoded)
             };
             let control = control_by_successor.get(&next.owner_revision_ref());
@@ -1723,10 +1759,27 @@ pub(super) fn mutates_factual_versions(batch: &StoreMutationBatch) -> bool {
         || batch_mutates_namespace(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
 }
 
+#[cfg(test)]
 pub(super) fn validate_long_term_version_root_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
+    governed_long_term_retention_limit: Option<usize>,
+) -> Result<()> {
+    validate_long_term_version_root_post_image_in_tx(
+        batch,
+        before,
+        after,
+        None,
+        governed_long_term_retention_limit,
+    )
+}
+
+fn validate_long_term_version_root_post_image_in_tx(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    tx_image: Option<&crate::store_internal::transaction::DecodedTxImage<'_>>,
     governed_long_term_retention_limit: Option<usize>,
 ) -> Result<()> {
     if !mutates_factual_versions(batch) {
@@ -1756,6 +1809,7 @@ pub(super) fn validate_long_term_version_root_post_image(
         batch,
         before,
         after,
+        tx_image,
         memory_space_id,
         factual_owner_id,
         max_retained,
