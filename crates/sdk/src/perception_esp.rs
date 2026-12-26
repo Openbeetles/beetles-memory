@@ -16,9 +16,6 @@ pub(crate) use types::{
     VerifiedVisualInferenceInput, VisualReplayUse, VisualTurnEpisodeCandidates,
 };
 
-#[derive(Clone, Default)]
-pub(crate) struct RuntimePerceptionState;
-
 #[derive(Default)]
 pub(crate) struct PerceptionStateCoordinator;
 

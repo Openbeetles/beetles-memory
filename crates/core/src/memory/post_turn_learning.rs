@@ -1591,8 +1591,7 @@ impl ProceduralFeedbackScopeIndexV2 {
     /// the immutable material; creating a producer needs no Transcript alias.
     pub fn bind_producer_head(&mut self, head: &ProceduralProducerHeadV1, now: u64) -> Result<()> {
         self.validate()?;
-        if !head.validate_contract() || head.scope != self.producer_scope() || now < self.updated_at
-        {
+        if !head.validate_contract() || head.scope != self.producer_scope() {
             return Err(Error::invalid_input(
                 "procedural_producer_scope",
                 "producer scope or time differs from the canonical root",
@@ -1636,7 +1635,7 @@ impl ProceduralFeedbackScopeIndexV2 {
         after.index_revision = after.index_revision.checked_add(1).ok_or_else(|| {
             Error::config("procedural_producer_scope", "scope revision exhausted")
         })?;
-        after.updated_at = now;
+        after.updated_at = crate::memory::monotonic_job_ts(now, self.updated_at);
         after.validate()?;
         *self = after;
         Ok(())

@@ -419,22 +419,6 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
             serde_json::json!({ "corrupted": true }),
         )
         .unwrap();
-    let bad_fence_key = perception_source_fence_key(
-        &runtime.config.memory_space_id,
-        &mounted.mounted_subject_id,
-        None,
-        &source_ok,
-    )
-    .unwrap();
-    platform
-        .engine_for_test()
-        .put_json_value(
-            PERCEPTION_SOURCE_FENCE_NAMESPACE,
-            &bad_fence_key,
-            serde_json::json!({ "corrupted": true }),
-        )
-        .unwrap();
-
     let snapshot_ram = |rt: &MemoryRuntime| {
         let s = rt.perception.lock_state().unwrap();
         (
@@ -453,10 +437,11 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     };
     let before = snapshot_ram(&runtime);
 
-    // Op 1: submit_visual_input Phase-2 Store failure -> zero RAM change.
+    // Op 1: submit_visual_input passes auth_checks + Phase-1 plan_submit_visual,
+    // then fails in Phase-2 mark_visual_turn_taint -> zero RAM change.
     let env_fail = image_envelope(
         "in-fail",
-        source_ok,
+        source_ok.clone(),
         scope_for(
             &runtime.config.memory_space_id,
             runtime.subject_id(),
@@ -477,7 +462,8 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
         .is_err());
     assert_eq!(snapshot_ram(&runtime), before);
 
-    // Op 2: prepare_visual_delivery_with_taint Phase-2 Store failure -> zero RAM change.
+    // Op 2: prepare_visual_delivery_with_taint passes auth_checks + Phase-1 plan_prepare_turn,
+    // then fails in Phase-2 mark_visual_turn_taint -> zero RAM change.
     assert!(runtime
         .append_visual_delivery(&handle, "turn-fail", 0)
         .is_err());
@@ -496,6 +482,23 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     };
     assert!(runtime.authorize_visual_source(&handle, auth_new).is_err());
     assert_eq!(snapshot_ram(&runtime), before);
+
+    // Corrupt fence AFTER Ops 1-3 so Ops 4-6 fail specifically in Phase-2 fence writes.
+    let bad_fence_key = perception_source_fence_key(
+        &runtime.config.memory_space_id,
+        &mounted.mounted_subject_id,
+        None,
+        &source_ok,
+    )
+    .unwrap();
+    platform
+        .engine_for_test()
+        .put_json_value(
+            PERCEPTION_SOURCE_FENCE_NAMESPACE,
+            &bad_fence_key,
+            serde_json::json!({ "corrupted": true }),
+        )
+        .unwrap();
 
     // Op 4: revoke_visual_source Phase-2 Store failure -> zero RAM change.
     assert!(runtime.revoke_visual_source(&handle, "src-ok").is_err());

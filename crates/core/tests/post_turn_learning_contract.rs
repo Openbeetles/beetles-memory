@@ -2888,4 +2888,15 @@ fn v04_v05_procedural_job_in_place_fsm_clamps_non_receipt_and_keeps_receipt_exac
         .apply_cancel(0, "procedural_reconciliation_supersede")
         .expect("idempotent cancel"));
     rec_leased.apply_cancel(0, "test").unwrap();
+
+    // ProceduralFeedbackScopeIndexV2::bind_producer_head clamps updated_at under clock rollback.
+    let producer = pfi2_producer();
+    let mut scope_index =
+        ProceduralFeedbackScopeIndexV2::empty(&producer.spec.scope, created).unwrap();
+    let head = ProceduralProducerHeadV1::advance(&producer, None).unwrap();
+    scope_index
+        .bind_producer_head(&head, 0)
+        .expect("bind_producer_head must survive zero/rolled-back clock");
+    assert_eq!(scope_index.updated_at, created);
+    scope_index.validate().unwrap();
 }

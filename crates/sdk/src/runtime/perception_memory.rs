@@ -60,7 +60,7 @@ impl MemoryRuntime {
     ) -> Result<VisualMemoryObservationDecision> {
         self.ensure_visible("visual_memory.infer", self.capabilities.write)?;
         self.ensure_visual_sdk_profile()?;
-        let budget = self.runtime_budget().visual_perception_budget;
+        let budget = self.visual_perception_budget();
         let host_reply_delivered = self.has_verified_host_delivery(input_id)?;
         let input = self.visual_inference_input(input_id)?;
         if !input.retention.permits_durable_semantic() {

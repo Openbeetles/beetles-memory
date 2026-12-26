@@ -283,6 +283,9 @@ impl PostTurnGovernanceJob {
                 "typed blocked status and reason are required",
             ));
         }
+        if let Some(authority) = &execution_block_authority {
+            authority.validate()?;
+        }
         if self.status == status
             && self.blocking_reason.as_deref() == Some(reason)
             && same_block_authority_semantics(

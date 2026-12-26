@@ -140,7 +140,7 @@ pub(crate) fn ensure_binding_snapshot(
                 )
             })?;
     }
-    after_index.updated_at = now_secs;
+    after_index.updated_at = bm_core::memory::monotonic_job_ts(now_secs, after_index.updated_at);
     after_index.validate()?;
     let value = bm_core::compact_runtime::json::to_value(snapshot).map_err(|error| {
         Error::config("post_turn_governance_binding_snapshot", error.to_string())
@@ -672,7 +672,7 @@ pub(crate) fn append_binding_reference_mutation(
             "binding revision index revision overflow",
         )
     })?;
-    after.updated_at = now_secs;
+    after.updated_at = bm_core::memory::monotonic_job_ts(now_secs, after.updated_at);
     after.validate()?;
     mutations.push(put_json(
         POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE,

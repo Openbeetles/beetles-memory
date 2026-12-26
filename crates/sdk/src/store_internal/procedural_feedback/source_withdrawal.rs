@@ -800,7 +800,8 @@ pub(crate) fn ensure_post_turn_learning_intents(
                 "procedural scope index revision overflow",
             )?;
         }
-        after_index.updated_at = now_secs;
+        after_index.updated_at =
+            bm_core::memory::monotonic_job_ts(now_secs, after_index.updated_at);
         after_index.validate()?;
         preconditions.extend([
             StoreJsonPrecondition::Absent {
@@ -1000,11 +1001,12 @@ pub(crate) fn reconcile_procedural_feedback_intents(
         }
     }
     sort_job_refs(&mut after_index.active_jobs);
+    let monotonic_now = bm_core::memory::monotonic_job_ts(now_secs, after_index.updated_at);
     after_index.set_reconciliation_cursor(ProceduralFeedbackReconciliationCursorV1 {
         conversation_id: identity.conversation_id.clone(),
         sequence: cursor_sequence,
         turn_id: cursor_turn_id.to_string(),
-        updated_at: now_secs,
+        updated_at: monotonic_now,
     })?;
     if before_index.is_some() {
         after_index.index_revision = checked_increment(
@@ -1013,7 +1015,7 @@ pub(crate) fn reconcile_procedural_feedback_intents(
             "scope index revision overflow",
         )?;
     }
-    after_index.updated_at = now_secs;
+    after_index.updated_at = monotonic_now;
     after_index.validate()?;
     mutations.push(put_json(
         PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,

@@ -407,6 +407,92 @@ fn v02_governance_job_attempt_authority_pinning_matches_transition_contract() {
     assert_eq!(shutdown_job.attempt_authority, None);
     assert_eq!(shutdown_job.attempt_count, 0);
 
+    // block_claimed, dead_letter, and complete all preserve attempt_authority.
+    use bm_core::memory::{
+        PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
+        PostTurnGovernanceExecutionBlockAuthorityV1, PostTurnGovernanceExecutionBlockReasonV1,
+        PostTurnGovernanceMethodApplicationV1, PostTurnGovernanceReceiptV4,
+    };
+    let mut blocked_job = governance_job("conv-v02-block-claimed");
+    blocked_job
+        .apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    let block_auth = PostTurnGovernanceExecutionBlockAuthorityV1 {
+        binding_id: Some("binding-a".into()),
+        binding_revision: Some(1),
+        credential_ref_safe_id: Some(format!("sha256:{}", "9".repeat(64))),
+        typed_block_reason: PostTurnGovernanceExecutionBlockReasonV1::CredentialMissing,
+        credential_generation: Some(1),
+        provider_permission_generation: None,
+        blocked_at: 1_800_000_010,
+    };
+    blocked_job
+        .apply_block_claimed(
+            "w1",
+            1,
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+            block_auth.typed_block_reason.as_str(),
+            Some(block_auth.clone()),
+            1_800_000_010,
+        )
+        .unwrap();
+    assert_eq!(blocked_job.attempt_authority.as_ref(), Some(&auth_a));
+    // apply_block validates execution_block_authority even on idempotent repeat.
+    let mut invalid_block_auth = block_auth;
+    invalid_block_auth.blocked_at = 0;
+    assert!(blocked_job
+        .apply_block(
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+            invalid_block_auth.typed_block_reason.as_str(),
+            Some(invalid_block_auth),
+            1_800_000_015,
+        )
+        .is_err());
+
+    let mut dead_job = governance_job("conv-v02-dead");
+    dead_job
+        .apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    dead_job
+        .apply_dead_letter(
+            "w1",
+            1,
+            PostTurnGovernanceErrorClassV2::SchemaViolation,
+            PostTurnGovernanceFailureStage::ModelResponseDecode,
+            PostTurnGovernanceFailureCode::InputContractRejected,
+            "invalid_schema",
+            1_800_000_010,
+        )
+        .unwrap();
+    assert_eq!(dead_job.attempt_authority.as_ref(), Some(&auth_a));
+
+    let mut done_job = governance_job("conv-v02-complete");
+    done_job
+        .apply_claim("w1", 1_800_000_060, auth_a.clone(), 1_800_000_000)
+        .unwrap();
+    let receipt = PostTurnGovernanceReceiptV4::new(
+        &done_job.job_id,
+        "tx-v02",
+        "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        1_800_000_010,
+        PostTurnGovernanceDecisionSummaryV1 {
+            accepted_count: 0,
+            rejected_count: 0,
+            deferred_count: 0,
+            disposition: PostTurnGovernanceDecisionDispositionV1::NoCandidates,
+            plane_count: 0,
+            plane_digest: "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+                .to_string(),
+        },
+        PostTurnGovernanceMethodApplicationV1::None,
+    )
+    .expect("receipt");
+    done_job
+        .apply_complete("w1", 1, receipt, 1_800_000_010)
+        .unwrap();
+    assert_eq!(done_job.attempt_authority.as_ref(), Some(&auth_a));
+
     // Cancel clears attempt_authority.
     let mut cancel_job = governance_job("conv-v02-cancel");
     cancel_job
