@@ -87,6 +87,8 @@ fn fixed_role_stdout_cannot_mint_production_gate_or_publication_evidence() {
             "P8 quality binary {bin_name} must not duplicate library modules via #[path]"
         );
     }
+    assert!(publisher_entry.contains("try_run_source_publisher_session_entry"));
+    assert!(supervisor_entry.contains("try_run_trusted_supervisor_session_entry"));
 }
 
 #[test]

@@ -402,8 +402,8 @@ p7_ablation_slices=(
 for slice in "${p7_ablation_slices[@]}"; do
   require_in_all "$slice" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime/recall_closure_and_graph_ops.rs crates/eval-certification/src/bench.rs
 done
-! rg -n "coverage_allocator_off|multi_gold_allocator_off" dev-docs crates/core/src crates/sdk/src crates/replay/src scripts/check_memory_benchmark_wall.sh scripts/check_w4_external_noisy_wall_operator.sh
-! rg -n "BM_W4_EXTERNAL_EXPECT_BLOCKED|is_expected_current_baseline_block|ExitCode::from\(10\)|expected-block" dev-docs crates/replay/src scripts/check_memory_benchmark_wall.sh scripts/check_w4_external_noisy_wall_operator.sh
+! rg -n "coverage_allocator_off|multi_gold_allocator_off" dev-docs crates/core/src crates/sdk/src crates/replay/src crates/eval-certification/src scripts/check_memory_benchmark_wall.sh scripts/check_w4_external_noisy_wall_operator.sh
+! rg -n "BM_W4_EXTERNAL_EXPECT_BLOCKED|is_expected_current_baseline_block|ExitCode::from\(10\)|expected-block" dev-docs crates/replay/src crates/eval-certification/src scripts/check_memory_benchmark_wall.sh scripts/check_w4_external_noisy_wall_operator.sh
 
 require_in_all "delivery_allocator_preserves_distinct_evidence_groups_before_duplicate_rank" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/tests/memory_facet_contract.rs
 require_in_all "delivery_allocator_never_backfills_an_exact_group_duplicate" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/tests/memory_facet_contract.rs

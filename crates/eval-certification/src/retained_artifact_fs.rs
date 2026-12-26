@@ -10,9 +10,6 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(test)]
-#[path = "retained_artifact_fs/tests.rs"]
-mod directory_transaction_tests;
 #[path = "retained_artifact_fs/hashing_reader.rs"]
 mod hashing_reader;
 #[cfg(unix)]
@@ -432,3 +429,7 @@ impl RetainedArtifactDirectory {
         self.verify_unchanged()
     }
 }
+
+#[cfg(test)]
+#[path = "retained_artifact_fs/tests.rs"]
+mod directory_transaction_tests;

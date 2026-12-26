@@ -2531,6 +2531,8 @@ fn p7_gate_source_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
     let runner_root = root.join("runner");
     fs::create_dir_all(sdk_root.join("crates/core/src")).expect("core source owner");
     fs::create_dir_all(sdk_root.join("crates/sdk/src")).expect("SDK runtime source owner");
+    fs::create_dir_all(sdk_root.join("crates/eval-certification/src/bench"))
+        .expect("P7 bench submodule owner");
     fs::create_dir_all(sdk_root.join("crates/eval-certification/src/p7_secure_fs"))
         .expect("P7 secure fs submodule owner");
     fs::create_dir_all(sdk_root.join("crates/eval-certification/src/retained_artifact_fs"))
@@ -2580,6 +2582,10 @@ fn p7_gate_source_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
         (
             sdk_root.join("crates/eval-certification/src/bench.rs"),
             b"pub fn benchmark() {}\n".as_slice(),
+        ),
+        (
+            sdk_root.join("crates/eval-certification/src/bench/types.rs"),
+            b"pub fn benchmark_types() {}\n".as_slice(),
         ),
         (
             sdk_root.join("crates/eval-certification/src/p7_process.rs"),
@@ -2845,6 +2851,10 @@ fn p7_source_identities_bind_generation_neutral_execution_owners() {
         (
             "crates/eval-certification/src/p7_secure_fs/transactions.rs",
             b"pub fn secure_fs_transactions_v2() {}\n".as_slice(),
+        ),
+        (
+            "crates/eval-certification/src/bench/types.rs",
+            b"pub fn benchmark_types_v2() {}\n".as_slice(),
         ),
         (
             "crates/eval-certification/src/sealed_execution.rs",
