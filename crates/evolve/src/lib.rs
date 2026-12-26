@@ -15,9 +15,7 @@ pub use bm_core::memory::{
     MemoryGovernanceInput, MemoryGovernanceOutcome, MemoryHygieneInspection,
     PersonalityGovernanceInspection,
 };
-pub use bm_core::skills::{
-    CapabilityAtomImportOutcome, CapabilityAtomSyncOutcome, RuntimeSkillGovernanceOutcome,
-};
+pub use bm_core::skills::RuntimeSkillGovernanceOutcome;
 pub use policy::{validate_evolution_proposal, EvolutionSandboxPolicy, EvolutionSandboxTier};
 pub use proposal::{
     EvolutionCandidate, EvolutionCandidateDecision, EvolutionProposal, EvolutionProposalValidation,

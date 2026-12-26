@@ -27,6 +27,8 @@ impl StorePlatform {
         budget: &RuntimeBudgetReport,
         now: u64,
     ) -> Result<()> {
+        // Admission uses host wall-clock time because resource_snapshot carries a 30s
+        // OS wall-clock TTL, whereas `now` is the caller's injectable logical domain clock.
         budget.validate_for_admission(current_unix_secs())?;
         if now == 0 || sources.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
             return Err(unavailable());

@@ -28,7 +28,6 @@ use crate::platform::{SkillMetaStore, SkillStorage};
 mod agent_skill;
 mod agent_tool;
 mod agent_tool_experience_contract;
-mod capability_atoms;
 mod governed_runtime_contract;
 mod prompt_cache;
 mod runtime;
@@ -80,18 +79,6 @@ pub use agent_tool_experience_contract::{
     AGENT_TOOL_EXPERIENCE_MATERIAL_SCHEMA_VERSION,
     AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_SCHEMA_VERSION,
 };
-pub use capability_atoms::{
-    build_capability_atom_operator_summary, export_capability_atom_exchange_envelope,
-    import_capability_atom_exchange_envelope, is_capability_atom_name,
-    sync_capability_atoms_from_runtime_skills, CapabilityAtomComponentKind,
-    CapabilityAtomComponentRef, CapabilityAtomExchangeEnvelope, CapabilityAtomImportOutcome,
-    CapabilityAtomOperatorRecord, CapabilityAtomOperatorSummary, CapabilityAtomProvenance,
-    CapabilityAtomRecord, CapabilityAtomSourceKind, CapabilityAtomSyncOutcome,
-    CapabilityAtomTrustLevel,
-};
-pub(crate) use capability_atoms::{
-    capability_atom_lifecycle_event_at, list_capability_atom_records,
-};
 pub use governed_runtime_contract::{
     build_runtime_skill_projection_material, build_runtime_skill_recall_plan,
     build_runtime_skill_recall_plan_boxed, canonical_runtime_skill_owner_id,
@@ -118,23 +105,17 @@ pub use governed_runtime_contract::{
 };
 pub use prompt_cache::SkillPromptCache;
 pub use runtime::{
-    build_runtime_skill_doctrine_snapshot, build_runtime_skill_genome_snapshot,
-    build_runtime_skill_operator_summary, build_runtime_skill_recall_block,
-    govern_runtime_skill_write_shapes, is_runtime_skill_name, list_runtime_skill_records,
-    plan_governed_runtime_skills, retrieve_runtime_skill_hits, runtime_skill_owner_updated_at,
-    validate_runtime_skill_method_shape, RuntimeSkillDoctrineClauseRecord,
-    RuntimeSkillDoctrineSnapshot, RuntimeSkillGenomeDisposition, RuntimeSkillGenomeLineageRecord,
-    RuntimeSkillGenomeNode, RuntimeSkillGenomeSnapshot, RuntimeSkillGovernanceOutcome,
-    RuntimeSkillHit, RuntimeSkillOperatorRecord, RuntimeSkillOperatorSummary, RuntimeSkillOrigin,
-    RuntimeSkillRecallScoreBreakdown, RuntimeSkillRecord, RuntimeSkillReuseOutcome,
-    RuntimeSkillStatus, RuntimeSkillStorageMutation, RuntimeSkillStrategyDiff,
-    RuntimeSkillStrategyDiffKind, RuntimeSkillWriteAction, RuntimeSkillWriteItemReport,
-    RuntimeSkillWriteOutcome, RuntimeSkillWritePlan, RuntimeSkillWriteReason,
-    RuntimeSkillWriteSource,
+    build_runtime_skill_recall_block, govern_runtime_skill_write_shapes, is_runtime_skill_name,
+    plan_governed_runtime_skills, retrieve_runtime_skill_hits, validate_runtime_skill_method_shape,
+    RuntimeSkillGenomeDisposition, RuntimeSkillGenomeNode, RuntimeSkillGovernanceOutcome,
+    RuntimeSkillHit, RuntimeSkillOrigin, RuntimeSkillRecallScoreBreakdown, RuntimeSkillRecord,
+    RuntimeSkillReuseOutcome, RuntimeSkillStatus, RuntimeSkillStorageMutation,
+    RuntimeSkillStrategyDiff, RuntimeSkillStrategyDiffKind, RuntimeSkillWriteAction,
+    RuntimeSkillWriteItemReport, RuntimeSkillWriteOutcome, RuntimeSkillWritePlan,
+    RuntimeSkillWriteReason, RuntimeSkillWriteSource,
 };
 pub(crate) use runtime::{
-    govern_runtime_skills, retrieve_runtime_skill_hits_with_backend,
-    runtime_skill_doctrine_event_at, runtime_skill_genome_event_at, write_governed_runtime_skills,
+    govern_runtime_skills, retrieve_runtime_skill_hits_with_backend, write_governed_runtime_skills,
 };
 
 #[cfg(test)]
@@ -345,7 +326,7 @@ pub(crate) fn try_build_skill_descriptions_for_system_prompt(
     }
     let mut out = String::with_capacity(max_chars.min(4096));
     for name in names {
-        if is_runtime_skill_name(&name) || is_capability_atom_name(&name) {
+        if is_runtime_skill_name(&name) {
             continue;
         }
         if out.len() >= max_chars {

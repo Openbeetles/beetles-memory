@@ -22,8 +22,6 @@ const RUNTIME_SKILL_STALE_AFTER_SECS: u64 = 90 * 86_400;
 const RUNTIME_SKILL_DUPLICATE_SIMILARITY: u32 = 16;
 const MAX_RUNTIME_SKILL_GENOME_NODES: usize = 8;
 const MAX_RUNTIME_SKILL_STRATEGY_DIFFS: usize = 8;
-const MAX_RUNTIME_SKILL_DOCTRINE_RECORDS: usize = 6;
-const MAX_RUNTIME_SKILL_GENOME_RECORDS: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RuntimeSkillRecallBackend {
@@ -44,8 +42,6 @@ pub(crate) struct RuntimeSkillRecallResult {
     pub hits: Vec<RuntimeSkillHit>,
     pub backend: RuntimeSkillRecallBackend,
 }
-
-const MAX_RUNTIME_SKILL_OPERATOR_RECORDS: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,49 +127,6 @@ pub struct RuntimeSkillStrategyDiff {
     pub to_node_id: String,
     pub change_kind: RuntimeSkillStrategyDiffKind,
     pub summary: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RuntimeSkillDoctrineClauseRecord {
-    pub source_skill_name: String,
-    pub topic: String,
-    pub clause: String,
-    pub validated_success_count: u32,
-    pub revision_pending: bool,
-    pub evidence_ref_count: usize,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RuntimeSkillDoctrineSnapshot {
-    pub total_clauses: usize,
-    pub stable_clauses: usize,
-    pub revision_pending_clauses: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent_clauses: Vec<RuntimeSkillDoctrineClauseRecord>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RuntimeSkillGenomeLineageRecord {
-    pub skill_name: String,
-    pub topic: String,
-    pub title: String,
-    pub status: RuntimeSkillStatus,
-    pub lineage_depth: usize,
-    pub diff_events: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_node_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_transition_at: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RuntimeSkillGenomeSnapshot {
-    pub total_lineages: usize,
-    pub active_lineages: usize,
-    pub retired_lineages: usize,
-    pub total_diff_events: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent_lineages: Vec<RuntimeSkillGenomeLineageRecord>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -313,44 +266,6 @@ pub struct RuntimeSkillRecord {
     pub retirement_reason: String,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct RuntimeSkillOperatorRecord {
-    pub name: String,
-    pub title: String,
-    pub topic: String,
-    pub status: RuntimeSkillStatus,
-    pub quality_score: u8,
-    pub use_count: u32,
-    pub validated_success_count: u32,
-    pub mismatch_count: u32,
-    pub revision_pending: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_outcome_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub last_outcome_note: String,
-    pub updated_at: u64,
-}
-
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct RuntimeSkillOperatorSummary {
-    #[serde(default)]
-    pub total: usize,
-    #[serde(default)]
-    pub active: usize,
-    #[serde(default)]
-    pub stale: usize,
-    #[serde(default)]
-    pub low_value: usize,
-    #[serde(default)]
-    pub retired: usize,
-    #[serde(default)]
-    pub validated: usize,
-    #[serde(default)]
-    pub revision_pending: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recent_records: Vec<RuntimeSkillOperatorRecord>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeSkillRecallScoreBreakdown {
     pub lexical_score: u32,
@@ -401,149 +316,6 @@ pub fn retrieve_runtime_skill_hits(
 ) -> Vec<RuntimeSkillHit> {
     retrieve_runtime_skill_hits_with_backend(storage, query, preferred_chat_id, now_secs, limit)
         .hits
-}
-
-pub fn build_runtime_skill_operator_summary(
-    storage: &dyn SkillStorage,
-) -> RuntimeSkillOperatorSummary {
-    let mut records = list_runtime_skill_records(storage);
-    let mut summary = RuntimeSkillOperatorSummary {
-        total: records.len(),
-        ..RuntimeSkillOperatorSummary::default()
-    };
-    for record in &records {
-        match record.status {
-            RuntimeSkillStatus::Active => summary.active = summary.active.saturating_add(1),
-            RuntimeSkillStatus::Stale => summary.stale = summary.stale.saturating_add(1),
-            RuntimeSkillStatus::LowValue => {
-                summary.low_value = summary.low_value.saturating_add(1);
-            }
-            RuntimeSkillStatus::Retired => {
-                summary.retired = summary.retired.saturating_add(1);
-            }
-        }
-        if record.validated_success_count > 0 {
-            summary.validated = summary.validated.saturating_add(1);
-        }
-        if record.revision_pending {
-            summary.revision_pending = summary.revision_pending.saturating_add(1);
-        }
-    }
-    records.compact_sort_by(|a, b| {
-        b.last_outcome_at
-            .cmp(&a.last_outcome_at)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| {
-                b.validated_success_count
-                    .cmp(&a.validated_success_count)
-                    .then_with(|| b.use_count.cmp(&a.use_count))
-            })
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    summary.recent_records = records
-        .into_iter()
-        .take(MAX_RUNTIME_SKILL_OPERATOR_RECORDS)
-        .map(|record| RuntimeSkillOperatorRecord {
-            name: record.name,
-            title: record.title,
-            topic: record.topic,
-            status: record.status,
-            quality_score: record.quality_score,
-            use_count: record.use_count,
-            validated_success_count: record.validated_success_count,
-            mismatch_count: record.mismatch_count,
-            revision_pending: record.revision_pending,
-            last_outcome_at: record.last_outcome_at,
-            last_outcome_note: record.last_outcome_note,
-            updated_at: record.updated_at,
-        })
-        .collect();
-    summary
-}
-
-pub fn build_runtime_skill_doctrine_snapshot(
-    storage: &dyn SkillStorage,
-) -> RuntimeSkillDoctrineSnapshot {
-    let mut clauses = list_runtime_skill_records(storage)
-        .into_iter()
-        .filter_map(runtime_skill_doctrine_clause_from_record)
-        .collect::<Vec<_>>();
-    clauses.compact_sort_by(|a, b| {
-        b.validated_success_count
-            .cmp(&a.validated_success_count)
-            .then_with(|| a.revision_pending.cmp(&b.revision_pending))
-            .then_with(|| b.evidence_ref_count.cmp(&a.evidence_ref_count))
-            .then_with(|| a.source_skill_name.cmp(&b.source_skill_name))
-    });
-    let total_clauses = clauses.len();
-    let stable_clauses = clauses
-        .iter()
-        .filter(|record| !record.revision_pending)
-        .count();
-    let revision_pending_clauses = clauses
-        .iter()
-        .filter(|record| record.revision_pending)
-        .count();
-    clauses.truncate(MAX_RUNTIME_SKILL_DOCTRINE_RECORDS);
-    RuntimeSkillDoctrineSnapshot {
-        total_clauses,
-        stable_clauses,
-        revision_pending_clauses,
-        recent_clauses: clauses,
-    }
-}
-
-pub fn build_runtime_skill_genome_snapshot(
-    storage: &dyn SkillStorage,
-) -> RuntimeSkillGenomeSnapshot {
-    let mut records = list_runtime_skill_records(storage);
-    let total_lineages = records.len();
-    let active_lineages = records
-        .iter()
-        .filter(|record| record.status != RuntimeSkillStatus::Retired)
-        .count();
-    let retired_lineages = records
-        .iter()
-        .filter(|record| record.status == RuntimeSkillStatus::Retired)
-        .count();
-    let total_diff_events = records
-        .iter()
-        .map(|record| record.strategy_diffs.len())
-        .sum();
-    records.compact_sort_by(|a, b| {
-        runtime_skill_last_transition_at(b)
-            .cmp(&runtime_skill_last_transition_at(a))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    let recent_lineages = records
-        .into_iter()
-        .take(MAX_RUNTIME_SKILL_GENOME_RECORDS)
-        .map(|record| {
-            let active_node_id =
-                active_runtime_skill_genome_node(&record).map(|node| node.node_id.clone());
-            let last_transition_at = runtime_skill_last_transition_at(&record);
-            let lineage_depth = runtime_skill_effective_lineage(&record).len();
-            let diff_events = record.strategy_diffs.len();
-            RuntimeSkillGenomeLineageRecord {
-                active_node_id,
-                last_transition_at,
-                skill_name: record.name,
-                topic: record.topic,
-                title: record.title,
-                status: record.status,
-                lineage_depth,
-                diff_events,
-            }
-        })
-        .collect();
-    RuntimeSkillGenomeSnapshot {
-        total_lineages,
-        active_lineages,
-        retired_lineages,
-        total_diff_events,
-        recent_lineages,
-    }
 }
 
 pub(crate) fn retrieve_runtime_skill_hits_with_backend(
@@ -703,9 +475,6 @@ pub(crate) fn record_runtime_skill_outcomes(
         write_runtime_skill_record(storage, &record)?;
         changed = changed.saturating_add(1);
     }
-    if changed > 0 {
-        super::capability_atoms::sync_capability_atoms_from_runtime_skills(storage, now_secs)?;
-    }
     Ok(changed)
 }
 
@@ -762,7 +531,7 @@ pub(crate) fn write_governed_runtime_skills(
         let topic = write.topic.trim().to_string();
         let (reason, detail) = match inspect_runtime_skill_write_shape(write, source) {
             Ok(()) => {
-                let changed = upsert_runtime_skill_inner(storage, write, source.origin(), false)?;
+                let changed = upsert_runtime_skill_inner(storage, write, source.origin())?;
                 outcome.accepted = outcome.accepted.saturating_add(1);
                 outcome.changed = outcome.changed.saturating_add(usize::from(changed));
                 outcome.reports.push(RuntimeSkillWriteItemReport {
@@ -784,12 +553,6 @@ pub(crate) fn write_governed_runtime_skills(
             topic,
             detail,
         });
-    }
-    if outcome.accepted > 0 {
-        super::capability_atoms::sync_capability_atoms_from_runtime_skills(
-            storage,
-            crate::util::current_unix_secs(),
-        )?;
     }
     Ok(outcome)
 }
@@ -937,7 +700,6 @@ pub(crate) fn govern_runtime_skills(
     for name in removed_names {
         let _ = storage.remove(&name);
     }
-    super::capability_atoms::sync_capability_atoms_from_runtime_skills(storage, now_secs)?;
     Ok(outcome)
 }
 
@@ -1037,14 +799,13 @@ pub(crate) fn upsert_runtime_skill(
     storage: &dyn SkillStorage,
     write: &RuntimeSkillWrite,
 ) -> crate::error::Result<bool> {
-    upsert_runtime_skill_inner(storage, write, RuntimeSkillOrigin::RuntimeLearned, true)
+    upsert_runtime_skill_inner(storage, write, RuntimeSkillOrigin::RuntimeLearned)
 }
 
 fn upsert_runtime_skill_inner(
     storage: &dyn SkillStorage,
     write: &RuntimeSkillWrite,
     origin: RuntimeSkillOrigin,
-    sync_atoms: bool,
 ) -> crate::error::Result<bool> {
     let mut input = RuntimeSkillUpsertInput {
         name: if write.name.trim().is_empty() {
@@ -1107,12 +868,6 @@ fn upsert_runtime_skill_inner(
         ));
     }
     write_skill(storage, &record.name, &rendered)?;
-    if sync_atoms {
-        super::capability_atoms::sync_capability_atoms_from_runtime_skills(
-            storage,
-            crate::util::current_unix_secs(),
-        )?;
-    }
     Ok(true)
 }
 
@@ -1136,7 +891,7 @@ pub(crate) fn visit_runtime_skill_citations(
     Ok(())
 }
 
-pub fn list_runtime_skill_records(storage: &dyn SkillStorage) -> Vec<RuntimeSkillRecord> {
+fn list_runtime_skill_records(storage: &dyn SkillStorage) -> Vec<RuntimeSkillRecord> {
     let mut out = Vec::new();
     for name in crate::skills::list_skill_names(storage) {
         if !is_runtime_skill_name(&name) {
@@ -1221,84 +976,6 @@ fn runtime_skill_effective_lineage(record: &RuntimeSkillRecord) -> Vec<RuntimeSk
             _ => RuntimeSkillGenomeDisposition::Active,
         },
     )]
-}
-
-fn active_runtime_skill_genome_node(record: &RuntimeSkillRecord) -> Option<RuntimeSkillGenomeNode> {
-    runtime_skill_effective_lineage(record)
-        .into_iter()
-        .rev()
-        .find(|node| node.disposition == RuntimeSkillGenomeDisposition::Active)
-}
-
-pub(crate) fn runtime_skill_last_transition_at(record: &RuntimeSkillRecord) -> Option<u64> {
-    let lineage_transition_at = runtime_skill_effective_lineage(record)
-        .into_iter()
-        .map(|node| node.recorded_at)
-        .max()
-        .unwrap_or(0);
-    let transition_at = lineage_transition_at
-        .max(record.retired_at.unwrap_or(0))
-        .max(record.last_outcome_at.unwrap_or(0))
-        .max(record.updated_at.max(record.observed_at));
-    (transition_at > 0).then_some(transition_at)
-}
-
-pub(crate) fn runtime_skill_doctrine_event_at(record: &RuntimeSkillRecord) -> Option<u64> {
-    let doctrine_diff_at = record
-        .strategy_diffs
-        .iter()
-        .filter(|diff| {
-            !matches!(
-                diff.change_kind,
-                RuntimeSkillStrategyDiffKind::ProcedureRefinement
-            )
-        })
-        .map(|diff| diff.recorded_at)
-        .max();
-    record
-        .last_outcome_at
-        .map(|outcome_at| doctrine_diff_at.map_or(outcome_at, |diff_at| diff_at.max(outcome_at)))
-        .or(doctrine_diff_at)
-        .or(Some(record.observed_at).filter(|value| *value > 0))
-        .or(Some(record.updated_at).filter(|value| *value > 0))
-}
-
-pub(crate) fn runtime_skill_genome_event_at(record: &RuntimeSkillRecord) -> Option<u64> {
-    record
-        .strategy_diffs
-        .last()
-        .map(|diff| diff.recorded_at)
-        .or(record.retired_at)
-        .or_else(|| {
-            runtime_skill_effective_lineage(record)
-                .into_iter()
-                .map(|node| node.recorded_at)
-                .max()
-        })
-        .or(Some(record.observed_at).filter(|value| *value > 0))
-        .or(Some(record.updated_at).filter(|value| *value > 0))
-}
-
-fn runtime_skill_doctrine_clause_from_record(
-    record: RuntimeSkillRecord,
-) -> Option<RuntimeSkillDoctrineClauseRecord> {
-    if matches!(record.status, RuntimeSkillStatus::Retired) {
-        return None;
-    }
-    if record.summary.trim().is_empty() {
-        return None;
-    }
-    if record.validated_success_count == 0 && record.use_count == 0 {
-        return None;
-    }
-    Some(RuntimeSkillDoctrineClauseRecord {
-        source_skill_name: record.name,
-        topic: record.topic,
-        clause: truncate_content_to_max(record.summary.trim(), 180).into_owned(),
-        validated_success_count: record.validated_success_count,
-        revision_pending: record.revision_pending,
-        evidence_ref_count: record.citations.len(),
-    })
 }
 
 fn build_runtime_skill_strategy_diff(
@@ -1578,12 +1255,6 @@ fn parse_runtime_skill_record(name: &str, content: &str) -> Option<RuntimeSkillR
     })
 }
 
-pub fn runtime_skill_owner_updated_at(name: &str, content: &[u8]) -> Option<u64> {
-    let content = std::str::from_utf8(content).ok()?;
-    let updated_at = parse_runtime_skill_record(name, content)?.updated_at;
-    (updated_at > 0).then_some(updated_at)
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -1603,8 +1274,6 @@ use self::scoring_and_format::compute_runtime_skill_quality;
 #[allow(unused_imports)]
 use self::scoring_and_format::find_canonical_runtime_skill_name;
 #[allow(unused_imports)]
-use self::scoring_and_format::inspect_runtime_skill_procedure_shape;
-#[allow(unused_imports)]
 use self::scoring_and_format::inspect_runtime_skill_write_shape;
 #[allow(unused_imports)]
 use self::scoring_and_format::merge_runtime_skill_group;
@@ -1615,8 +1284,6 @@ use self::scoring_and_format::normalize_citations;
 #[allow(unused_imports)]
 use self::scoring_and_format::normalize_runtime_skill_text;
 #[allow(unused_imports)]
-use self::scoring_and_format::normalized_runtime_skill_identity;
-#[allow(unused_imports)]
 use self::scoring_and_format::parse_list_field;
 #[allow(unused_imports)]
 use self::scoring_and_format::render_runtime_skill_record;
@@ -1625,15 +1292,11 @@ use self::scoring_and_format::runtime_skill_governance_score;
 #[allow(unused_imports)]
 use self::scoring_and_format::runtime_skill_is_stale;
 #[allow(unused_imports)]
-use self::scoring_and_format::runtime_skill_rank;
-#[allow(unused_imports)]
 use self::scoring_and_format::runtime_skill_similarity;
 #[allow(unused_imports)]
 use self::scoring_and_format::runtime_skill_validated_bonus;
 #[allow(unused_imports)]
 use self::scoring_and_format::score_runtime_skill_record;
-#[allow(unused_imports)]
-use self::scoring_and_format::score_runtime_skill_record_breakdown;
 #[allow(unused_imports)]
 use self::scoring_and_format::select_canonical_runtime_skill_index;
 #[allow(unused_imports)]
