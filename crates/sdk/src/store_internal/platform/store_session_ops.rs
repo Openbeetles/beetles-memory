@@ -585,6 +585,15 @@ impl StorePlatform {
         self.engine.as_ref()
     }
 
+    pub(crate) fn open_catalog_immutable_read_session(
+        &self,
+        capacity: StoreCapacityBudget,
+    ) -> Result<Box<dyn crate::store_internal::transaction::StoreImmutableReadSession + '_>> {
+        let mut session = self.engine.open_immutable_read_session(capacity)?;
+        session.begin_catalog_scan()?;
+        Ok(session)
+    }
+
     pub(crate) fn subject_soul_open_closure_certificate(&self) -> &StoreOpenClosureCertificate {
         self.subject_soul_open_closure_certificate.as_ref()
     }

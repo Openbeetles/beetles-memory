@@ -383,3 +383,171 @@ fn visual_runtime_enforces_frame_runtime_media_and_clamped_durable_budgets() {
         .unwrap();
     assert_eq!(decision, VisualMemoryObservationDecision::SemanticCandidate);
 }
+
+#[test]
+fn v13_infer_visual_for_memory_aligns_cumulative_media_cap_to_runtime_media_budget() {
+    let profile = support::host_embedded_profile();
+    let store = support::empty_store_platform(profile);
+    let rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
+        .subject_id("subject-default")
+        .scoped_runtime(visual_scope())
+        .scope(MemoryScope::new("llm.gateway", "chat-a").unwrap())
+        .store(store)
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .audit_sink(Arc::new(NoopMemoryAuditSink))
+        .build()
+        .unwrap();
+    let budget = rt.runtime_budget().visual_perception_budget;
+    assert!(budget.max_runtime_media_bytes < budget.max_final_request_bytes);
+
+    let host = rt
+        .register_perception_host("host-a", Some("edge-cam".into()))
+        .unwrap();
+    rt.update_perception_capability(
+        &host,
+        PerceptionCapabilitySnapshot {
+            host_id: "host-a".into(),
+            device_id: "edge-cam".into(),
+            sensor_id: "camera".into(),
+            tool_id: "camera-tool".into(),
+            tool_registry_revision: 1,
+            authorization_generation: 1,
+            state: PerceptionCapabilityState::Available,
+            unavailable_reason: None,
+            visual_forms: vec![VisualCaptureForm::FrameStream],
+        },
+    )
+    .unwrap();
+    let key = source_key(Some("edge-cam"), "cam-v13");
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let tiny_img = VisualImage {
+        media: VisualMediaUnit::new("image/png", png()).unwrap(),
+        width: 1,
+        height: 1,
+        derivation: None,
+    };
+    let mut stream = visual_input(
+        "v13-two-frames",
+        "turn-v13",
+        key.clone(),
+        PerceptionSourceKind::HostVisualObservation,
+        PerceptionSourceRef::Sensor {
+            sensor_id: "camera".into(),
+        },
+        None,
+    );
+    stream.payload = VisualInput::FrameStream(VisualFrameStream {
+        stream_id: "stream-v13".into(),
+        stopped: false,
+        frames: (1..=2)
+            .map(|seq| VisualFrame {
+                sequence: seq,
+                observed_at_unix_ms: now_ms + seq,
+                image: tiny_img.clone(),
+            })
+            .collect(),
+    });
+    let shas: Vec<String> = stream
+        .payload
+        .media_parts()
+        .iter()
+        .map(|p| p.sha256.to_string())
+        .collect();
+    authorize_input(
+        &rt,
+        &host,
+        &stream,
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    rt.submit_visual_input(
+        &host,
+        stream,
+        PerceptionRetentionCeiling::DurableSemantic,
+        VisualTurnPosition::BeforeFirstAssistant,
+        None,
+    )
+    .unwrap();
+    rt.authorize_visual_inference(
+        &host,
+        "v13-two-frames",
+        VisualInferenceAuthorization {
+            recipient_id: "local-vision".into(),
+            source_key: key,
+            media_sha256: shas,
+            authorization_generation: 1,
+            user_consent_attested: true,
+        },
+    )
+    .unwrap();
+
+    struct OverRuntimeCapClient {
+        part_len: usize,
+    }
+    impl BeetleVisualInferenceClient for OverRuntimeCapClient {
+        fn infer(
+            &mut self,
+            request: &BeetleVisualInferenceRequest,
+        ) -> bm_sdk::Result<BeetleVisualInferenceResponse> {
+            let body = b"v13-sidecar-request".to_vec();
+            let sent_bytes = vec![0xABu8; self.part_len];
+            Ok(BeetleVisualInferenceResponse {
+                recipient_id: request.recipient_id.clone(),
+                request_commitment: request.request_commitment.clone(),
+                sent_request_body: body.clone(),
+                ordered_sent_parts: request
+                    .media_parts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, part)| HostSentVisualPart {
+                        input_id: part.input_id.clone(),
+                        source_key: part.source_key.clone(),
+                        ordinal: part.ordinal,
+                        step_id: part.step_id.clone(),
+                        message_index: 0,
+                        content_index: index,
+                        wire_role: ProviderVisualWireRole::User,
+                        synthetic_user_role: true,
+                        parent_sha256: part.sha256.clone(),
+                        sent_bytes: sent_bytes.clone(),
+                        transform_steps: vec!["reencode".into()],
+                    })
+                    .collect(),
+                response_request_sha256: format!("sha256:{:x}", Sha256::digest(&body)),
+                response_body: serde_json::json!({
+                    "description": "桌面两帧画面",
+                    "search_terms": ["画面"],
+                    "uncertainty": "low",
+                    "visible_person_count": 0,
+                    "third_party_present": false,
+                    "sensitivity": "ordinary",
+                    "minor_present": false,
+                    "sensitive_document_present": false,
+                    "conflicting_evidence": false,
+                    "needs_revisit": false
+                })
+                .to_string()
+                .into_bytes(),
+            })
+        }
+    }
+
+    // Each part fits `max_runtime_media_bytes`, while the 2-part cumulative size exceeds
+    // `max_runtime_media_bytes` yet remains <= `max_final_request_bytes` (must reject symmetrically with attest_host_send).
+    let part_len = (budget.max_runtime_media_bytes / 2) + 1024;
+    assert!(part_len <= budget.max_runtime_media_bytes);
+    assert!(part_len * 2 > budget.max_runtime_media_bytes);
+    assert!(part_len * 2 <= budget.max_final_request_bytes);
+    let mut client = OverRuntimeCapClient { part_len };
+    let err = rt
+        .infer_visual_for_memory("v13-two-frames", &mut client)
+        .expect_err("cumulative media > max_runtime_media_bytes must be rejected");
+    assert!(
+        err.to_string().contains("runtime media budget"),
+        "unexpected error: {err}"
+    );
+}

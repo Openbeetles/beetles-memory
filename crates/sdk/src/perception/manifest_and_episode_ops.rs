@@ -460,6 +460,28 @@ impl MemoryRuntime {
                 "turn external-content manifest has no durable visual source closure",
             ));
         }
+        let mut direct_index = std::collections::BTreeSet::new();
+        for (intake, _) in &candidates {
+            let episode = &intake.episode;
+            if let (Ok(source_ref), Some(delivery)) =
+                (episode.source_ref(), episode.delivery.as_ref())
+            {
+                direct_index.insert((
+                    source_ref,
+                    episode.input_id.as_str(),
+                    delivery.packet_id.as_str(),
+                    delivery.final_request_sha256.as_str(),
+                    delivery.receipt_sha256.as_str(),
+                ));
+            }
+        }
+        let replayed_index: std::collections::BTreeSet<(
+            &PerceptionEpisodeSourceRef,
+            &PerceptionReplayOwnerV1,
+        )> = replayed
+            .iter()
+            .map(|use_| (&use_.source, &use_.owner))
+            .collect();
         let mut seen_direct = HashSet::new();
         let mut seen_replayed = HashSet::new();
         for usage in &manifest.uses {
@@ -481,16 +503,13 @@ impl MemoryRuntime {
                     {
                         return Err(invalid("visual tool observation ID is invalid"));
                     }
-                    let matched = candidates.iter().any(|(intake, _)| {
-                        let episode = &intake.episode;
-                        episode.source_ref().ok().as_ref() == Some(source)
-                            && episode.input_id == *input_id
-                            && episode.delivery.as_ref().is_some_and(|delivery| {
-                                delivery.packet_id == *packet_id
-                                    && delivery.final_request_sha256 == *request_sha256
-                                    && delivery.receipt_sha256 == *receipt_digest
-                            })
-                    });
+                    let matched = direct_index.contains(&(
+                        source.clone(),
+                        input_id.as_str(),
+                        packet_id.as_str(),
+                        request_sha256.as_str(),
+                        receipt_digest.as_str(),
+                    ));
                     if !matched || !seen_direct.insert(source.clone()) {
                         return Err(invalid(
                             "visual external-content use differs from verified episode",
@@ -504,9 +523,7 @@ impl MemoryRuntime {
                     request_sha256,
                 } => {
                     source.validate_contract()?;
-                    if !replayed
-                        .iter()
-                        .any(|use_| use_.source == *source && use_.owner == *owner)
+                    if !replayed_index.contains(&(source, owner))
                         || !seen_replayed.insert(source.clone())
                     {
                         return Err(invalid(
@@ -531,7 +548,11 @@ impl MemoryRuntime {
                     request_sha256
                 }
             };
-            if !manifest.request_sha256.contains(request_sha256) {
+            if manifest
+                .request_sha256
+                .binary_search(request_sha256)
+                .is_err()
+            {
                 return Err(invalid(
                     "external-content use has no attested final request",
                 ));

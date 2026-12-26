@@ -457,6 +457,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
         }
     }
     let mut episodes = BTreeMap::<String, PerceptionEpisodeEvidenceV1>::new();
+    let mut episode_refs = BTreeMap::<String, PerceptionEpisodeSourceRef>::new();
     let carries_soul_owner = documents.keys().any(|(namespace, _)| {
         crate::store_internal::schema::is_subject_soul_protected_json_namespace(namespace)
     });
@@ -471,6 +472,8 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
         if episode.key()? != *key {
             return Err(invalid("archive episode key mismatch"));
         }
+        let source_ref = episode.source_ref_validated()?;
+        episode_refs.insert(key.clone(), source_ref);
         episodes.insert(key.clone(), episode);
     }
     for ((namespace, _), value) in &documents {
@@ -491,10 +494,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
                     &source.source,
                     &source.episode_id,
                 )?;
-                if episodes
-                    .get(&key)
-                    .is_none_or(|episode| episode.source_ref().ok().as_ref() != Some(source))
-                {
+                if episode_refs.get(&key) != Some(source) {
                     return Err(invalid(
                         "archive Transcript retains a missing visual source",
                     ));
@@ -511,10 +511,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
                     &source.source,
                     &source.episode_id,
                 )?;
-                if episodes
-                    .get(&key)
-                    .is_none_or(|episode| episode.source_ref().ok().as_ref() != Some(source))
-                {
+                if episode_refs.get(&key) != Some(source) {
                     return Err(invalid(
                         "archive long-term owner retains a missing visual source",
                     ));
@@ -524,7 +521,10 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
     }
     let mut rebuilt = BTreeMap::new();
     for (key, episode) in &episodes {
-        let source = episode.source_ref()?;
+        let source = episode_refs
+            .get(key)
+            .cloned()
+            .ok_or_else(|| invalid("archive episode lacks cached source ref"))?;
         let root_value = documents
             .get(&(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(), key.clone()))
             .ok_or_else(|| invalid("archive episode lacks source root"))?;
@@ -929,8 +929,7 @@ impl PerceptionEpisodeEvidenceV1 {
         bm_core::memory::perception_episode_semantic_digest(self)
     }
 
-    pub(crate) fn source_ref(&self) -> Result<PerceptionEpisodeSourceRef> {
-        self.validate_contract()?;
+    pub(crate) fn source_ref_validated(&self) -> Result<PerceptionEpisodeSourceRef> {
         Ok(PerceptionEpisodeSourceRef {
             memory_space_id: self.memory_space_id.clone(),
             subject_id: self.subject_id.clone(),
@@ -938,8 +937,13 @@ impl PerceptionEpisodeEvidenceV1 {
             source: self.source.clone(),
             revoke_epoch: self.revoke_epoch,
             episode_id: self.episode_id.clone(),
-            content_digest: self.content_digest()?,
+            content_digest: bm_core::memory::perception_episode_semantic_digest(self)?,
         })
+    }
+
+    pub(crate) fn source_ref(&self) -> Result<PerceptionEpisodeSourceRef> {
+        self.validate_contract()?;
+        self.source_ref_validated()
     }
 
     pub(crate) fn validate_contract(&self) -> Result<()> {
@@ -1843,6 +1847,7 @@ pub(crate) use self::retention_and_fence::{
     perception_policy_manifest_precondition_with_reader,
 };
 
+mod list_visual_memory;
 mod visual_media_owners;
 #[allow(unused_imports)]
 pub(crate) use self::visual_media_owners::{

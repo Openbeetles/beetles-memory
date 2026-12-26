@@ -18,10 +18,10 @@ use bm_core::memory::{
 };
 
 fn tiny_png(len: usize) -> Vec<u8> {
-    let mut bytes: Vec<u8> = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082";
+    let mut bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
     bytes.resize(len.max(bytes.len()), 0xCD);
     bytes
@@ -53,10 +53,7 @@ fn camera_snapshot(
 fn image_envelope(
     input_id: &str,
     source_key: PerceptionSourceKey,
-    space: &str,
-    subject: &str,
-    session_id: &str,
-    turn_id: Option<&str>,
+    scope: PerceptionScope,
     revoke_epoch: u64,
     bytes: Vec<u8>,
 ) -> PerceptionInputEnvelope<VisualInput> {
@@ -70,14 +67,7 @@ fn image_envelope(
                 sensor_id: "camera".into(),
             },
         },
-        scope: PerceptionScope {
-            memory_space_id: space.into(),
-            subject_id: subject.into(),
-            relationship_id: None,
-            session_id: session_id.into(),
-            turn_id: turn_id.map(str::to_string),
-            step_id: None,
-        },
+        scope,
         time: PerceptionTime {
             observed_at_unix_ms: Some(1_000),
             presented_at_unix_ms: 1_000,
@@ -89,6 +79,22 @@ fn image_envelope(
             height: 1,
             derivation: None,
         }),
+    }
+}
+
+fn scope_for(
+    space: &str,
+    subject: &str,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> PerceptionScope {
+    PerceptionScope {
+        memory_space_id: space.into(),
+        subject_id: subject.into(),
+        relationship_id: None,
+        session_id: session_id.into(),
+        turn_id: turn_id.map(str::to_string),
+        step_id: None,
     }
 }
 
@@ -166,8 +172,10 @@ fn default_test_budget() -> bm_core::VisualPerceptionRuntimeBudget {
 
 #[test]
 fn v09_arc_media_sharing_and_include_media_bytes_flag_preserve_source_ref() {
-    let mut state = RuntimePerceptionState::default();
-    state.budget = default_test_budget();
+    let mut state = RuntimePerceptionState {
+        budget: default_test_budget(),
+        ..Default::default()
+    };
     let handle = state
         .register_host("host-1".into(), Some("cam-0".into()))
         .unwrap();
@@ -202,10 +210,12 @@ fn v09_arc_media_sharing_and_include_media_bytes_flag_preserve_source_ref() {
     let env = image_envelope(
         "in-v09",
         key.clone(),
-        "space:owner-default",
-        "subject-default",
-        "chat-1",
-        Some("turn-v09"),
+        scope_for(
+            "space:owner-default",
+            "subject-default",
+            "chat-1",
+            Some("turn-v09"),
+        ),
         0,
         tiny_png(128),
     );
@@ -348,10 +358,12 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     let env_ok = image_envelope(
         "in-ok",
         source_ok.clone(),
-        &runtime.config.memory_space_id,
-        runtime.subject_id(),
-        runtime.config.scope.conversation_id_or_chat_id(),
-        None,
+        scope_for(
+            &runtime.config.memory_space_id,
+            runtime.subject_id(),
+            runtime.config.scope.conversation_id_or_chat_id(),
+            None,
+        ),
         0,
         tiny_png(96),
     );
@@ -445,10 +457,12 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     let env_fail = image_envelope(
         "in-fail",
         source_ok,
-        &runtime.config.memory_space_id,
-        runtime.subject_id(),
-        runtime.config.scope.conversation_id_or_chat_id(),
-        Some("turn-fail"),
+        scope_for(
+            &runtime.config.memory_space_id,
+            runtime.subject_id(),
+            runtime.config.scope.conversation_id_or_chat_id(),
+            Some("turn-fail"),
+        ),
         0,
         tiny_png(96),
     );
@@ -587,16 +601,7 @@ fn v11_trap_c_live_observation_refresh_batch_lock_order_and_frame_stream_dedup()
                 100,
             )
             .unwrap();
-        let env_single = image_envelope(
-            "in-single",
-            key.clone(),
-            &scope.memory_space_id,
-            &scope.subject_id,
-            &scope.session_id,
-            None,
-            0,
-            tiny_png(84),
-        );
+        let env_single = image_envelope("in-single", key.clone(), scope.clone(), 0, tiny_png(84));
         state
             .submit_visual(
                 &h,
@@ -743,4 +748,188 @@ fn v11_trap_c_live_observation_refresh_batch_lock_order_and_frame_stream_dedup()
         .expect("contender must unblock after BatchPerception drop");
     assert_eq!(active_len, 2);
     thread.join().unwrap();
+}
+
+#[test]
+fn v14_verify_turn_external_content_manifest_indexed_and_binary_search_parity() {
+    let runtime = build_visual_runtime();
+    let handle = runtime
+        .register_perception_host("host-1", Some("cam-0".into()))
+        .unwrap();
+    runtime
+        .register_visual_tool_snapshot(
+            &handle,
+            camera_snapshot(1, 1, PerceptionCapabilityState::Available),
+        )
+        .unwrap();
+    let incarnation = runtime
+        .subject_registry()
+        .active_ref(runtime.subject_id())
+        .unwrap()
+        .incarnation;
+    let source_key = PerceptionSourceKey {
+        subject_incarnation: incarnation,
+        host_id: "host-1".into(),
+        device_id: Some("cam-0".into()),
+        source_id: "src-v14".into(),
+        source_generation: 1,
+    };
+    runtime
+        .authorize_visual_source(
+            &handle,
+            VisualSourceAuthorization {
+                source_key: source_key.clone(),
+                source_kind: PerceptionSourceKind::HostVisualObservation,
+                revoke_epoch: 0,
+                authorization_generation: 1,
+                retention_ceiling: PerceptionRetentionCeiling::DurableSemantic,
+                user_consent_attested: true,
+                user_attachment: None,
+                audio_free_video_sha256: None,
+            },
+        )
+        .unwrap();
+    let env = image_envelope(
+        "in-v14",
+        source_key.clone(),
+        scope_for(
+            &runtime.config.memory_space_id,
+            runtime.subject_id(),
+            runtime.config.scope.conversation_id_or_chat_id(),
+            Some("turn-v14"),
+        ),
+        0,
+        tiny_png(96),
+    );
+    runtime
+        .submit_visual_input(
+            &handle,
+            env,
+            PerceptionRetentionCeiling::DurableSemantic,
+            VisualTurnPosition::BeforeFirstAssistant,
+            None,
+        )
+        .unwrap();
+    let packet = runtime
+        .append_visual_delivery(&handle, "turn-v14", 0)
+        .unwrap()
+        .expect("visual packet");
+    let req_body = b"v14-final-request".to_vec();
+    let req_sha = format!("sha256:{:x}", Sha256::digest(&req_body));
+    let receipt = HostVisualDeliveryReceipt {
+        packet_id: packet.packet_id.clone(),
+        turn_id: "turn-v14".into(),
+        final_request_sha256: req_sha.clone(),
+        final_request_body: req_body,
+        ordered_parts: vec![HostSentVisualPart {
+            input_id: "in-v14".into(),
+            source_key: source_key.clone(),
+            ordinal: 0,
+            step_id: None,
+            message_index: 0,
+            content_index: 0,
+            wire_role: ProviderVisualWireRole::User,
+            synthetic_user_role: true,
+            parent_sha256: packet.parts[0].sha256.clone(),
+            sent_bytes: packet.parts[0].bytes().to_vec(),
+            transform_steps: Vec::new(),
+        }],
+    };
+    runtime.attest_visual_delivery(&handle, receipt).unwrap();
+
+    // Register one replayed visual use in the same turn.
+    let replayed_source = PerceptionEpisodeSourceRef {
+        memory_space_id: runtime.config.memory_space_id.clone(),
+        subject_id: runtime.subject_id().into(),
+        relationship_id: None,
+        source: source_key,
+        revoke_epoch: 0,
+        episode_id: "ep-replayed-v14".into(),
+        content_digest: format!("sha256:{}", "9".repeat(64)),
+    };
+    let replayed_owner = PerceptionReplayOwnerV1::LongTermMemory {
+        owner_id: "ltm-v14".into(),
+        owner_revision: 1,
+    };
+    {
+        let mut state = runtime.perception.lock_state().unwrap();
+        let (slot, _) = state
+            .replay_receipts
+            .get_or_insert_default_bounded("turn-v14", 100, 256, 1800);
+        slot.unwrap().uses.push(VisualReplayUse {
+            source: replayed_source.clone(),
+            owner: replayed_owner,
+        });
+    }
+    let replay_scope = runtime.visual_authorization_scope(Some("turn-v14"));
+    runtime
+        .mark_visual_turn_taint(
+            &replay_scope,
+            &replayed_source.source,
+            &replayed_source.episode_id,
+            replayed_source.revoke_epoch,
+            PerceptionRetentionCeiling::DurableSemantic,
+            runtime.config.clock.now_secs().max(1),
+        )
+        .unwrap();
+
+    let mut uses = runtime
+        .prepare_turn_visual_external_uses(&handle, "turn-v14", Some(&req_sha))
+        .unwrap();
+    assert_eq!(uses.len(), 2);
+    let other_req = format!("sha256:{}", "0".repeat(64));
+    let mut request_sha256 = vec![other_req.clone(), req_sha.clone()];
+    request_sha256.sort();
+
+    let valid_manifest = TranscriptExternalContentManifestV1 {
+        completeness: bm_core::memory::ExternalContentCompletenessV1::HostAttestedComplete,
+        request_sha256: request_sha256.clone(),
+        uses: uses.clone(),
+    };
+    runtime
+        .verify_turn_external_content_manifest("turn-v14", &valid_manifest)
+        .expect("valid manifest with visual + replayed must pass");
+
+    // 1. Mismatched receipt_digest on Visual use -> rejected.
+    let mut bad_visual = valid_manifest.clone();
+    for u in &mut bad_visual.uses {
+        if let TranscriptExternalContentUseV1::Visual { receipt_digest, .. } = u {
+            *receipt_digest = format!("sha256:{}", "f".repeat(64));
+        }
+    }
+    assert!(runtime
+        .verify_turn_external_content_manifest("turn-v14", &bad_visual)
+        .is_err());
+
+    // 2. Mismatched owner on ReplayedVisual use -> rejected.
+    let mut bad_replay = valid_manifest.clone();
+    for u in &mut bad_replay.uses {
+        if let TranscriptExternalContentUseV1::ReplayedVisual { owner, .. } = u {
+            *owner = PerceptionReplayOwnerV1::LongTermMemory {
+                owner_id: "ltm-wrong".into(),
+                owner_revision: 99,
+            };
+        }
+    }
+    assert!(runtime
+        .verify_turn_external_content_manifest("turn-v14", &bad_replay)
+        .is_err());
+
+    // 3. request_sha256 absent from sorted manifest.request_sha256 (binary_search negative) -> rejected.
+    let mut missing_req = valid_manifest.clone();
+    missing_req.request_sha256 = vec![other_req];
+    assert!(runtime
+        .verify_turn_external_content_manifest("turn-v14", &missing_req)
+        .is_err());
+
+    // 4. Omitting one visual source -> rejected.
+    uses.pop();
+    let omitted = TranscriptExternalContentManifestV1 {
+        completeness: bm_core::memory::ExternalContentCompletenessV1::HostAttestedComplete,
+        request_sha256,
+        uses,
+    };
+    assert!(runtime
+        .verify_turn_external_content_manifest("turn-v14", &omitted)
+        .is_err());
 }

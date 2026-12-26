@@ -932,7 +932,8 @@ fn validate_dependents_root_updates(
             bm_core::compact_runtime::json::from_value_ref(before_root)
                 .map_err(|error| invalid(error.to_string()))?;
         old.validate_contract()?;
-        if old.source != episode.source_ref()? {
+        let source_ref = episode.source_ref_validated()?;
+        if old.source != source_ref {
             return Err(invalid("dependents update source differs from episode"));
         }
         let after_root = after
@@ -943,7 +944,6 @@ fn validate_dependents_root_updates(
             bm_core::compact_runtime::json::from_value_ref(after_root)
                 .map_err(|error| invalid(error.to_string()))?;
         new.validate_contract()?;
-        let source_ref = episode.source_ref()?;
         let expected_edges = build_expected_perception_dependents_edges(after, &episode, false)?;
         if new != PerceptionSourceDependentsRootV1::new(source_ref, expected_edges)? {
             return Err(invalid(
@@ -1273,6 +1273,11 @@ pub(crate) fn validate_perception_graph_at(
             _ => {}
         }
     }
+    let mut episode_refs = BTreeMap::<String, PerceptionEpisodeSourceRef>::new();
+    for (key, episode) in &episodes {
+        let source = episode.source_ref_validated()?;
+        episode_refs.insert(key.clone(), source);
+    }
     for (key, episode) in &episodes {
         if !selected(PERCEPTION_EPISODE_NAMESPACE, key) {
             continue;
@@ -1283,11 +1288,13 @@ pub(crate) fn validate_perception_graph_at(
         {
             return Err(invalid("snapshot episode has tombstone"));
         }
-        let source = episode.source_ref()?;
+        let source = episode_refs
+            .get(key)
+            .ok_or_else(|| invalid("snapshot episode lacks cached source ref"))?;
         let root = roots
             .get(key)
             .ok_or_else(|| invalid("snapshot episode lacks dependents root"))?;
-        if root.source != source {
+        if root.source != *source {
             return Err(invalid("snapshot episode root differs from source"));
         }
         let identity = perception_source_fence_key(
@@ -1360,10 +1367,7 @@ pub(crate) fn validate_perception_graph_at(
                     &source.source,
                     &source.episode_id,
                 )?;
-                if episodes
-                    .get(&episode_key)
-                    .is_none_or(|episode| episode.source_ref().ok().as_ref() != Some(source))
-                {
+                if episode_refs.get(&episode_key) != Some(source) {
                     return Err(invalid("snapshot Transcript has dangling visual source"));
                 }
             }
@@ -1379,10 +1383,7 @@ pub(crate) fn validate_perception_graph_at(
                     &source.source,
                     &source.episode_id,
                 )?;
-                if episodes
-                    .get(&episode_key)
-                    .is_none_or(|episode| episode.source_ref().ok().as_ref() != Some(source))
-                {
+                if episode_refs.get(&episode_key) != Some(source) {
                     return Err(invalid(
                         "snapshot long-term owner has dangling visual source",
                     ));

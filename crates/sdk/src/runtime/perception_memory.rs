@@ -142,10 +142,14 @@ impl MemoryRuntime {
                 return Err(invalid("independent visual inference media order differs"));
             }
             previous_position = Some(position);
-            sent_bytes_total = sent_bytes_total.saturating_add(sent.sent_bytes.len());
-            if sent_bytes_total > budget.max_final_request_bytes {
+            sent_bytes_total = sent_bytes_total
+                .checked_add(sent.sent_bytes.len())
+                .ok_or_else(|| {
+                    invalid("independent visual inference media exceeds runtime media budget")
+                })?;
+            if sent_bytes_total > budget.max_runtime_media_bytes {
                 return Err(invalid(
-                    "independent visual inference media exceeds request budget",
+                    "independent visual inference media exceeds runtime media budget",
                 ));
             }
             sent_manifest.push((
@@ -475,48 +479,18 @@ impl MemoryRuntime {
             .store_platform
             .as_ref()
             .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
-        let mut entries = Vec::new();
         let mounted = self.subject_registry().active_ref(self.subject_id())?;
-        for doc in platform.read_json_namespace(PERCEPTION_EPISODE_NAMESPACE)? {
-            let episode: PerceptionEpisodeEvidenceV1 =
-                bm_core::compact_runtime::json::from_value(doc.value)
-                    .map_err(|error| invalid(error.to_string()))?;
-            episode.validate_contract()?;
-            let mut source = episode.source_ref()?;
-            if source.source.subject_incarnation != mounted.incarnation
-                || source.memory_space_id != self.config.memory_space_id
-                || source.subject_id != self.config.scoped_runtime.mounted_subject_id
-                || source.relationship_id.as_deref()
-                    != self
-                        .config
-                        .scoped_runtime
-                        .relationship_scope
-                        .as_ref()
-                        .map(|scope| scope.relationship_id.as_str())
-            {
-                continue;
-            }
-            if !platform
-                .read_json_docs_by_keys(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &[episode.key()?])?
-                .is_empty()
-            {
-                continue;
-            }
-            source.subject_id = self.subject_id().into();
-            entries.push(VisualMemoryEntry {
-                source,
-                observed_at_unix_ms: episode.time.observed_at_unix_ms,
-                observation: episode.observation.map(|observation| observation.text),
-                media_available: episode.media.is_some(),
-            });
-        }
-        entries.compact_sort_by(|left, right| {
-            right
-                .observed_at_unix_ms
-                .cmp(&left.observed_at_unix_ms)
-                .then_with(|| left.source.episode_id.cmp(&right.source.episode_id))
-        });
-        Ok(entries)
+        platform.list_visual_memory_entries(
+            &self.config.memory_space_id,
+            &self.config.scoped_runtime.mounted_subject_id,
+            self.subject_id(),
+            mounted.incarnation,
+            self.config
+                .scoped_runtime
+                .relationship_scope
+                .as_ref()
+                .map(|scope| scope.relationship_id.as_str()),
+        )
     }
 
     /// Explicit media read for a memory management UI. Ordinary projection and
