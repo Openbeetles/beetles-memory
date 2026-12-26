@@ -6,7 +6,7 @@ use crate::store_internal::post_turn_governance::{
     release_claimed_governance_job_for_shutdown as store_release_claimed_job_for_shutdown,
     yield_claimed_governance_job as store_yield_claimed_job,
 };
-use crate::{MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest};
+use crate::MemoryGovernanceClaimedJobYieldRequest;
 
 impl MemoryRuntime {
     pub(crate) fn governance_job_status_boxed(
@@ -26,7 +26,7 @@ impl MemoryRuntime {
         request: crate::MemoryGovernanceAttemptAuthorityRequest,
     ) -> Result<Box<bm_core::memory::PostTurnGovernanceAttemptAuthorityV3>> {
         Ok(Box::new(
-            self.prepare_governance_attempt_authority(request)?
+            self.prepare_governance_attempt_authority_internal(request)?
                 .authority,
         ))
     }
@@ -35,7 +35,7 @@ impl MemoryRuntime {
         &self,
         request: Box<crate::MemoryGovernanceJobClaimRequest>,
     ) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(self.claim_governance_job(*request)?.job))
+        Ok(Box::new(self.claim_governance_job_internal(*request)?.job))
     }
 
     pub(crate) fn fail_governance_job_boxed(
@@ -57,15 +57,6 @@ impl MemoryRuntime {
         request: crate::MemoryGovernanceClaimedJobBlockRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         Ok(Box::new(self.block_claimed_governance_job(request)?.job))
-    }
-
-    pub fn yield_claimed_governance_job(
-        &self,
-        request: MemoryGovernanceClaimedJobYieldRequest,
-    ) -> Result<MemoryGovernanceClaimedJobYieldReport> {
-        let job = *self.yield_claimed_governance_job_boxed(request)?;
-        self.notify_learning_wake_sinks();
-        Ok(MemoryGovernanceClaimedJobYieldReport { job })
     }
 
     pub(crate) fn yield_claimed_governance_job_boxed(

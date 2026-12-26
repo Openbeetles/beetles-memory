@@ -42,20 +42,18 @@ use crate::ops::{
     MemoryCloseReport, MemoryCloseRequest, MemoryGovernanceAttemptAuthorityRequest,
     MemoryGovernanceBindingInstallReport, MemoryGovernanceBindingInstallRequest,
     MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
-    MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest,
-    MemoryGovernanceCredentialChangedReport, MemoryGovernanceCredentialChangedRequest,
-    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimRequest,
-    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
-    MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest,
-    MemoryGovernanceJobStatusReport, MemoryGovernanceJobStatusRequest,
-    MemoryGovernanceProviderPermissionChangedReport,
-    MemoryGovernanceProviderPermissionChangedRequest, MemoryGovernanceReconcileReport,
-    MemoryGovernanceReconcileRequest, MemoryInspectionReport, MemoryInspectionRequest,
-    MemoryMaintenanceReport, MemoryMaintenanceRequest, MemoryRecoverReport, MemoryRecoverRequest,
-    MemoryReplayReport, MemoryReplayRequest, MemoryRetentionCompactionReport,
-    MemoryRetentionCompactionRequest, MemorySpaceExportReport, MemorySpaceExportRequest,
-    MemorySpaceImportReport, MemorySpaceImportRequest, RuntimeOperatorAction,
-    RuntimeOperatorActionReport,
+    MemoryGovernanceClaimedJobYieldRequest, MemoryGovernanceCredentialChangedReport,
+    MemoryGovernanceCredentialChangedRequest, MemoryGovernanceJobBlockRequest,
+    MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailRequest,
+    MemoryGovernanceJobResumeRequest, MemoryGovernanceJobRetryRequest,
+    MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest, MemoryGovernanceJobStatusReport,
+    MemoryGovernanceJobStatusRequest, MemoryGovernanceProviderPermissionChangedReport,
+    MemoryGovernanceProviderPermissionChangedRequest, MemoryInspectionReport,
+    MemoryInspectionRequest, MemoryMaintenanceReport, MemoryMaintenanceRequest,
+    MemoryRecoverReport, MemoryRecoverRequest, MemoryReplayReport, MemoryReplayRequest,
+    MemoryRetentionCompactionReport, MemoryRetentionCompactionRequest, MemorySpaceExportReport,
+    MemorySpaceExportRequest, MemorySpaceImportReport, MemorySpaceImportRequest,
+    RuntimeOperatorAction, RuntimeOperatorActionReport,
 };
 use crate::store_internal::event::MemoryStoreEventKind;
 
@@ -579,16 +577,6 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub fn yield_claimed_governance_job(
-        &self,
-        request: MemoryGovernanceClaimedJobYieldRequest,
-    ) -> Result<MemoryGovernanceClaimedJobYieldReport> {
-        let job = *self.yield_claimed_governance_job_boxed(request)?;
-        self.notify_wake_sinks();
-        Ok(MemoryGovernanceClaimedJobYieldReport { job })
-    }
-
-    #[inline(never)]
     pub(crate) fn release_claimed_governance_job_for_shutdown(
         &self,
         job_id: &str,
@@ -862,21 +850,6 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceProviderPermissionChangedReport {
             resumed_jobs,
             already_applied_jobs: 0,
-        })
-    }
-
-    pub fn reconcile_governance_intents(
-        &self,
-        _request: MemoryGovernanceReconcileRequest,
-    ) -> Result<MemoryGovernanceReconcileReport> {
-        Ok(MemoryGovernanceReconcileReport {
-            inspected: 0,
-            created: 0,
-            cursor_sequence: 0,
-            has_more: false,
-            procedural_created: 0,
-            procedural_cursor_sequence: 0,
-            procedural_has_more: false,
         })
     }
 

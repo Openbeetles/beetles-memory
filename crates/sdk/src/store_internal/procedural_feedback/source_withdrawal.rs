@@ -900,6 +900,7 @@ pub(crate) enum ProceduralFeedbackCompletionOutcome {
     },
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reconcile_procedural_feedback_intents(
     platform: &StorePlatform,

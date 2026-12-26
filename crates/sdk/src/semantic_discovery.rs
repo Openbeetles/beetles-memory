@@ -1,4 +1,7 @@
-#[cfg(not(feature = "target-esp"))]
+#[cfg(all(
+    not(feature = "target-esp"),
+    any(test, feature = "nonproduction-replay-harness")
+))]
 use std::cmp::Ordering;
 #[cfg(not(feature = "target-esp"))]
 use std::sync::{atomic, Mutex};
@@ -44,7 +47,10 @@ fn priority(
     }
 }
 
-#[cfg(not(feature = "target-esp"))]
+#[cfg(all(
+    not(feature = "target-esp"),
+    any(test, feature = "nonproduction-replay-harness")
+))]
 pub(crate) fn active_job_order(
     left: &PostTurnGovernanceJob,
     right: &PostTurnGovernanceJob,

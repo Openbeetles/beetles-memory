@@ -98,7 +98,7 @@ pub trait SubjectCognition {
 pub(super) type Driver = Arc<dyn SubjectCognition + Send + Sync>;
 
 impl MemoryRuntimeBuilder {
-    pub fn subject_cognition(mut self, driver: Driver) -> Self {
+    pub fn subject_cognition(mut self, driver: Arc<dyn SubjectCognition + Send + Sync>) -> Self {
         self.subject_cognition = Some(driver);
         self
     }

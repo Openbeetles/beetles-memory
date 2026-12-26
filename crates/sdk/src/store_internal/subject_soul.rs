@@ -1830,4 +1830,5 @@ pub(crate) use self::terminated_and_rel_read::validate_subject_soul_source_trans
 use self::terminated_and_rel_read::validate_subject_soul_sources;
 #[allow(unused_imports)]
 pub(crate) use self::terminated_and_rel_read::SubjectSoulWithdrawalContext;
+#[cfg(all(test, feature = "nonproduction-replay-harness"))]
 mod source_lineage_tests;

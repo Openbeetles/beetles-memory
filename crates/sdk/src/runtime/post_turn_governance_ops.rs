@@ -747,7 +747,17 @@ impl MemoryRuntime {
         Ok(build_deferred_governance_queue_report(&jobs, 16))
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn active_governance_jobs(
+        &self,
+        request: MemoryGovernanceActiveJobsRequest,
+    ) -> Result<MemoryGovernanceActiveJobsReport> {
+        self.active_governance_jobs_internal(request)
+    }
+
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    pub(crate) fn active_governance_jobs_internal(
         &self,
         request: MemoryGovernanceActiveJobsRequest,
     ) -> Result<MemoryGovernanceActiveJobsReport> {
@@ -805,7 +815,16 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceActiveJobsReport { jobs, has_more })
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn prepare_governance_attempt_authority(
+        &self,
+        request: MemoryGovernanceAttemptAuthorityRequest,
+    ) -> Result<MemoryGovernanceAttemptAuthorityReport> {
+        self.prepare_governance_attempt_authority_internal(request)
+    }
+
+    pub(crate) fn prepare_governance_attempt_authority_internal(
         &self,
         request: MemoryGovernanceAttemptAuthorityRequest,
     ) -> Result<MemoryGovernanceAttemptAuthorityReport> {
@@ -882,7 +901,7 @@ impl MemoryRuntime {
 }
 
 impl MemoryRuntime {
-    pub fn block_governance_job(
+    pub(crate) fn block_governance_job(
         &self,
         request: MemoryGovernanceJobBlockRequest,
     ) -> Result<MemoryGovernanceJobBlockReport> {
@@ -921,7 +940,8 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceJobBlockReport { job })
     }
 
-    pub fn resume_governance_job(
+    #[cfg(test)]
+    pub(crate) fn resume_governance_job(
         &self,
         request: MemoryGovernanceJobResumeRequest,
     ) -> Result<MemoryGovernanceJobResumeReport> {
@@ -1307,7 +1327,7 @@ impl MemoryRuntime {
         Ok(governor.subject_id.clone())
     }
 
-    pub fn block_claimed_governance_job(
+    pub(crate) fn block_claimed_governance_job(
         &self,
         request: MemoryGovernanceClaimedJobBlockRequest,
     ) -> Result<MemoryGovernanceClaimedJobBlockReport> {
@@ -1351,7 +1371,7 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceClaimedJobBlockReport { job })
     }
 
-    pub fn fail_governance_job(
+    pub(crate) fn fail_governance_job(
         &self,
         request: MemoryGovernanceJobFailRequest,
     ) -> Result<MemoryGovernanceJobFailReport> {
@@ -1384,7 +1404,17 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceJobFailReport { job })
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn reconcile_governance_intents(
+        &self,
+        request: MemoryGovernanceReconcileRequest,
+    ) -> Result<MemoryGovernanceReconcileReport> {
+        self.reconcile_governance_intents_internal(request)
+    }
+
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    pub(crate) fn reconcile_governance_intents_internal(
         &self,
         request: MemoryGovernanceReconcileRequest,
     ) -> Result<MemoryGovernanceReconcileReport> {
@@ -1628,7 +1658,16 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceJobStatusReport { job })
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn claim_governance_job(
+        &self,
+        request: MemoryGovernanceJobClaimRequest,
+    ) -> Result<MemoryGovernanceJobClaimReport> {
+        self.claim_governance_job_internal(request)
+    }
+
+    pub(crate) fn claim_governance_job_internal(
         &self,
         request: MemoryGovernanceJobClaimRequest,
     ) -> Result<MemoryGovernanceJobClaimReport> {
@@ -1662,6 +1701,8 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceJobClaimReport { job })
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn retry_governance_job(
         &self,
         request: MemoryGovernanceJobRetryRequest,
@@ -1705,6 +1746,8 @@ impl MemoryRuntime {
         Ok(Box::new(job))
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn renew_governance_job_lease(
         &self,
         request: MemoryGovernanceJobRenewRequest,

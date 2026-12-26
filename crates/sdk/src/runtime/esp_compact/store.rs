@@ -561,7 +561,7 @@ impl CompactEspStore {
     }
 
     #[inline(never)]
-    pub fn put_json_serialized<T: Serialize>(
+    pub(crate) fn put_json_serialized<T: Serialize>(
         namespace: &str,
         key: &str,
         value: &T,
@@ -576,7 +576,7 @@ impl CompactEspStore {
     }
 
     #[inline(never)]
-    pub fn commit_records(
+    pub(crate) fn commit_records(
         &self,
         _transaction_id: &str,
         records: Vec<CompactMutation>,
@@ -717,7 +717,7 @@ impl CompactEspStore {
         Ok(removed)
     }
 
-    pub fn prepare_procedural_selection_signer(
+    pub(crate) fn prepare_procedural_selection_signer(
         &self,
         memory_space_id: &str,
         now_secs: u64,
@@ -760,7 +760,7 @@ impl CompactEspStore {
         self.get_json("mor", &identity.storage_key())
     }
 
-    pub fn build_mor_record(
+    pub(crate) fn build_mor_record(
         identity: &MemoryMutationOperationIdentity,
         receipt: &MemoryMutationReceipt,
     ) -> Result<CompactMutation> {

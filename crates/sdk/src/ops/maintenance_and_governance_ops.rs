@@ -111,11 +111,13 @@ pub struct MemoryGovernanceJobStatusReport {
     pub job: PostTurnGovernanceJob,
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceActiveJobsRequest {
     pub limit: usize,
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceActiveJobsReport {
     pub jobs: Vec<PostTurnGovernanceJob>,
@@ -156,54 +158,49 @@ pub struct MemoryGovernanceBindingInstallReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemoryGovernanceBlockKind {
+pub(crate) enum MemoryGovernanceBlockKind {
     Configuration,
     Capability,
     Policy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobBlockRequest {
-    pub job_id: String,
-    pub kind: MemoryGovernanceBlockKind,
-    pub reason: String,
-    pub execution_block_authority: Option<PostTurnGovernanceExecutionBlockAuthorityV1>,
+pub(crate) struct MemoryGovernanceJobBlockRequest {
+    pub(crate) job_id: String,
+    pub(crate) kind: MemoryGovernanceBlockKind,
+    pub(crate) reason: String,
+    pub(crate) execution_block_authority: Option<PostTurnGovernanceExecutionBlockAuthorityV1>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobBlockReport {
-    pub job: PostTurnGovernanceJob,
+pub(crate) struct MemoryGovernanceJobBlockReport {
+    pub(crate) job: PostTurnGovernanceJob,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceClaimedJobBlockRequest {
-    pub job_id: String,
-    pub lease_owner: String,
-    pub lease_epoch: u64,
-    pub kind: MemoryGovernanceBlockKind,
-    pub reason: String,
-    pub execution_block_authority: Option<PostTurnGovernanceExecutionBlockAuthorityV1>,
+pub(crate) struct MemoryGovernanceClaimedJobBlockRequest {
+    pub(crate) job_id: String,
+    pub(crate) lease_owner: String,
+    pub(crate) lease_epoch: u64,
+    pub(crate) kind: MemoryGovernanceBlockKind,
+    pub(crate) reason: String,
+    pub(crate) execution_block_authority: Option<PostTurnGovernanceExecutionBlockAuthorityV1>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceClaimedJobBlockReport {
-    pub job: PostTurnGovernanceJob,
+pub(crate) struct MemoryGovernanceClaimedJobBlockReport {
+    pub(crate) job: PostTurnGovernanceJob,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceClaimedJobYieldRequest {
-    pub job_id: String,
-    pub lease_owner: String,
-    pub lease_epoch: u64,
-    pub retry_after_secs: u64,
+pub(crate) struct MemoryGovernanceClaimedJobYieldRequest {
+    pub(crate) job_id: String,
+    pub(crate) lease_owner: String,
+    pub(crate) lease_epoch: u64,
+    pub(crate) retry_after_secs: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceClaimedJobYieldReport {
-    pub job: PostTurnGovernanceJob,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobResumeRequest {
-    pub job_id: String,
+pub(crate) struct MemoryGovernanceJobResumeRequest {
+    pub(crate) job_id: String,
 }

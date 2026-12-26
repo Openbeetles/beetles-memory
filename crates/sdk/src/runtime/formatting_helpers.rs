@@ -3,6 +3,8 @@ use super::*;
 use std::fmt::Write as _;
 
 impl MemoryRuntime {
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
     pub fn run_claimed_governance(
         &self,
         http: &mut (dyn LlmHttpClient + '_),

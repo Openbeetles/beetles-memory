@@ -81,6 +81,12 @@ mod soul_and_procedural_errors;
 mod unified_transcript_ops;
 mod write_and_evidence_ops;
 pub use self::maintenance_and_governance_ops::*;
+pub(crate) use self::maintenance_and_governance_ops::{
+    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockReport,
+    MemoryGovernanceClaimedJobBlockRequest, MemoryGovernanceClaimedJobYieldRequest,
+    MemoryGovernanceJobBlockReport, MemoryGovernanceJobBlockRequest,
+    MemoryGovernanceJobResumeRequest,
+};
 pub use self::projection_ops::*;
 pub(crate) use self::projection_ops::{
     MemoryProjectionProceduralDigestContentEntry, MemoryProjectionProceduralDigestReceipt,
@@ -111,18 +117,24 @@ pub use self::governance_and_soul_ops::MemoryGovernanceCredentialChangedReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceCredentialChangedRequest;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobClaimReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobClaimRequest;
-pub use self::governance_and_soul_ops::MemoryGovernanceJobFailReport;
-pub use self::governance_and_soul_ops::MemoryGovernanceJobFailRequest;
+pub(crate) use self::governance_and_soul_ops::MemoryGovernanceJobFailReport;
+pub(crate) use self::governance_and_soul_ops::MemoryGovernanceJobFailRequest;
+#[cfg(feature = "nonproduction-replay-harness")]
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRenewReport;
+#[cfg(feature = "nonproduction-replay-harness")]
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRenewRequest;
-pub use self::governance_and_soul_ops::MemoryGovernanceJobResumeReport;
+#[cfg(test)]
+pub(crate) use self::governance_and_soul_ops::MemoryGovernanceJobResumeReport;
+#[cfg(feature = "nonproduction-replay-harness")]
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRetryReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRetryRequest;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRunReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceJobRunRequest;
 pub use self::governance_and_soul_ops::MemoryGovernanceProviderPermissionChangedReport;
 pub use self::governance_and_soul_ops::MemoryGovernanceProviderPermissionChangedRequest;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub use self::governance_and_soul_ops::MemoryGovernanceReconcileReport;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub use self::governance_and_soul_ops::MemoryGovernanceReconcileRequest;
 pub use self::governance_and_soul_ops::MemoryInspectionReport;
 pub use self::governance_and_soul_ops::MemoryInspectionRequest;

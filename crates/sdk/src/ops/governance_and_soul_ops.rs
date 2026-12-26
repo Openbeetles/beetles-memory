@@ -1,9 +1,10 @@
 #![allow(unused_imports)]
 use super::*;
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobResumeReport {
-    pub job: PostTurnGovernanceJob,
+pub(crate) struct MemoryGovernanceJobResumeReport {
+    pub(crate) job: PostTurnGovernanceJob,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,26 +37,28 @@ pub struct MemoryGovernanceProviderPermissionChangedReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobFailRequest {
-    pub job_id: String,
-    pub lease_owner: String,
-    pub lease_epoch: u64,
-    pub error_class: PostTurnGovernanceErrorClassV2,
-    pub failure_stage: PostTurnGovernanceFailureStage,
-    pub failure_code: PostTurnGovernanceFailureCode,
-    pub reason: String,
+pub(crate) struct MemoryGovernanceJobFailRequest {
+    pub(crate) job_id: String,
+    pub(crate) lease_owner: String,
+    pub(crate) lease_epoch: u64,
+    pub(crate) error_class: PostTurnGovernanceErrorClassV2,
+    pub(crate) failure_stage: PostTurnGovernanceFailureStage,
+    pub(crate) failure_code: PostTurnGovernanceFailureCode,
+    pub(crate) reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceJobFailReport {
-    pub job: PostTurnGovernanceJob,
+pub(crate) struct MemoryGovernanceJobFailReport {
+    pub(crate) job: PostTurnGovernanceJob,
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceReconcileRequest {
     pub limit: usize,
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceReconcileReport {
     pub inspected: usize,
@@ -80,6 +83,7 @@ pub struct MemoryGovernanceJobClaimReport {
     pub job: PostTurnGovernanceJob,
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceJobRenewRequest {
     pub job_id: String,
@@ -88,6 +92,7 @@ pub struct MemoryGovernanceJobRenewRequest {
     pub lease_until: u64,
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceJobRenewReport {
     pub job: PostTurnGovernanceJob,
@@ -103,6 +108,7 @@ pub struct MemoryGovernanceJobRetryRequest {
     pub failure_code: PostTurnGovernanceFailureCode,
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceJobRetryReport {
     pub job: PostTurnGovernanceJob,

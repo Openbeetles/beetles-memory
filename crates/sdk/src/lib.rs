@@ -126,6 +126,28 @@
 //! use bm_sdk::apply_memory_space_migration;
 //! fn main() {}
 //! ```
+//!
+//! Internal governance worker methods and uncontracted core helpers are not
+//! part of the public SDK facade.
+//!
+//! ```compile_fail
+//! # use bm_sdk::MemoryRuntime;
+//! fn cannot_call_internal_governance_block() {
+//!     let _ = MemoryRuntime::block_governance_job;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::build_soul_compact_digest;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::load_prompt_memory_context;
+//! fn main() {}
+//! ```
+
+#![deny(private_interfaces)]
 
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactBTreeExt;
@@ -164,10 +186,9 @@ pub use bm_core::memory::authorization::{
     LearningControls, ReadStamp, SubjectAuthorityRoot, SubjectRef,
 };
 pub use bm_core::memory::{
-    derive_contextual_user_attribution, AdmittedMethodLearningInputV1, ExternalContentCategoryV1,
-    ExternalContentCompletenessV1, HostEnvironmentSnapshot, MethodAdoptionEvidenceV1,
-    MethodAdoptionStatusV1, MethodContentRefV1, MethodLearningInputV1,
-    MethodLearningMaterialDispositionV1, MethodLearningMaterialPurposeV1,
+    AdmittedMethodLearningInputV1, ExternalContentCategoryV1, ExternalContentCompletenessV1,
+    HostEnvironmentSnapshot, MethodAdoptionEvidenceV1, MethodAdoptionStatusV1, MethodContentRefV1,
+    MethodLearningInputV1, MethodLearningMaterialDispositionV1, MethodLearningMaterialPurposeV1,
     MethodLearningMaterialRejectionV1, MethodLearningMaterialSourceV1, MethodLearningMaterialV1,
     MethodTaskEvaluationV1, MethodTaskEvaluatorV1, MethodTaskOutcomeV1,
     PerceptionCapabilitySnapshot, PerceptionCapabilityState, PerceptionEpisodeSourceRef,
@@ -269,27 +290,21 @@ pub use bm_core::llm::{
 };
 pub use bm_core::memory::SubjectExpressionDiscipline;
 pub use bm_core::memory::{
-    build_core_revision_diff_from_record, build_memory_graph_persistence_plan,
-    build_relationship_boundary_audit_from_constitution_audit, build_soul_compact_digest,
-    build_soul_feedback_report_from_turn_ledger,
-    build_soul_growth_proposal_from_core_revision_record,
-    build_soul_growth_proposals_from_core_revision_ledger, build_soul_kernel2_gate_report,
-    build_soul_regression_suite_report, build_temporal_memory_graph_from_evidence,
-    build_vault_migration_preflight, compile_edge_memory_budget_report,
-    plan_memory_autopilot_for_profile, promote_task_experience_to_procedure,
-    protocol_window_user_delta, rerank_recall_with_temporal_graph,
-    rerank_recall_with_temporal_graph_and_facets, strip_assistant_reasoning_tags,
-    CompactMemoryGraph, DroppedProjectionCandidate, EvidenceBacklink, FacetCoverageSelectionReport,
-    FacetRankFusionCandidateReport, FacetRankFusionReport, GraphFacetPropagationContext,
-    GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport,
-    GraphRecallRerankReport, MemoryAutopilotInput, MemoryGraphBacklinkMembership,
-    MemoryGraphDependencyRef, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphEdgeMembership,
-    MemoryGraphEvidence, MemoryGraphInspectView, MemoryGraphListFilter, MemoryGraphListReport,
-    MemoryGraphListRequest, MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphNodeMembership,
-    MemoryGraphOwnerBinding, MemoryGraphPageBacklink, MemoryGraphPageEdge, MemoryGraphPageNode,
-    MemoryGraphPersistencePlan, MemoryGraphPublicSourceKind, MemoryGraphReadChainValidation,
-    MemoryGraphReadState, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
-    MemoryGraphScopeManifest, PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
+    build_temporal_memory_graph_from_evidence, build_vault_migration_preflight,
+    compile_edge_memory_budget_report, plan_memory_autopilot_for_profile,
+    promote_task_experience_to_procedure, protocol_window_user_delta,
+    rerank_recall_with_temporal_graph, CompactMemoryGraph, DroppedProjectionCandidate,
+    EvidenceBacklink, FacetCoverageSelectionReport, FacetRankFusionCandidateReport,
+    FacetRankFusionReport, GraphFacetPropagationContext, GraphRecallCandidateScore,
+    GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport, GraphRecallRerankReport,
+    MemoryAutopilotInput, MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdge,
+    MemoryGraphEdgeKind, MemoryGraphEdgeMembership, MemoryGraphEvidence, MemoryGraphInspectView,
+    MemoryGraphListFilter, MemoryGraphListReport, MemoryGraphListRequest, MemoryGraphNode,
+    MemoryGraphNodeKind, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
+    MemoryGraphPageBacklink, MemoryGraphPageEdge, MemoryGraphPageNode, MemoryGraphPersistencePlan,
+    MemoryGraphPublicSourceKind, MemoryGraphReadChainValidation, MemoryGraphReadState,
+    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
+    PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
     ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
     ProceduralMemoryPromotionReport, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
     ProjectionPrivacyDecision, QueryFacetInput, RelationshipBoundaryAudit, SkillEvolutionReport,
@@ -300,60 +315,24 @@ pub use bm_core::memory::{
     VaultMigrationPreflight, WorkbenchApiMap, WorkbenchSurface, MEMORY_GRAPH_SCHEMA_VERSION,
 };
 pub use bm_core::memory::{
-    build_long_term_memory_extraction_input, inspect_archive_recall,
-    inspect_continuity_capsule_recall, inspect_memory_hygiene, inspect_personality_governance,
-    inspect_runtime_skill_recall, inspect_shared_factual_recall, inspect_task_recall,
-    inspect_working_recall, load_prompt_memory_context, recall_long_term_memory_block,
-    run_post_reply_memory_maintenance, search_archive_records_detailed,
-    ArchivePromptSelectionReport, ArchiveSearchHit, ArchiveSearchQueryReport,
-    AutonomyCadenceAvailability, AutonomyCadenceReadoutV1, AutonomyIdleDisposition,
-    ContinuityCapsule, ContinuityCapsuleKind, ContinuityCapsuleMaintenanceOutcome,
-    ContinuityCapsuleOperatorSummary, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
-    ContinuityCapsuleStatus, ContinuityPulseKind, ContinuitySnapshotKindCount,
-    ContinuitySnapshotManifest, CoreRevisionConflictClass, CoreRevisionCorrectionKind,
-    CoreRevisionGovernanceDigest, CoreRevisionOutcome, CoreRevisionTimelineEntry,
-    CrossPlanePlaneSignal, CrossPlaneRerankCandidate, CrossPlaneRerankResult, IngressKind,
-    IntelligenceReplayAlert, IntelligenceReplayAlertCode, IntelligenceReplayInspection,
-    IntelligenceReplayTurnDigest, LongTermMemoryConfidence, LongTermMemoryDraft,
-    LongTermMemoryEntry, LongTermMemoryEvidenceState, LongTermMemoryFreshness, LongTermMemoryKind,
-    LongTermMemoryProvenance, LongTermMemoryQuery, LongTermMemorySlot, LongTermMemorySourceScope,
-    LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryHygieneInspection, MemoryProfile,
-    MemorySystemKind as MemoryRuntimeSystemKind, ParsedLongTermMemoryExtraction,
-    PersonalityClosureReport, PersonalityGovernanceEvent, PersonalityGovernanceInspection,
-    PersonalityGovernanceRepairAction, PersonalityGovernanceRepairPlan,
-    PersonalityRelationshipApplicability, PersonalityRuntimeGovernanceGate,
-    PostReplyMemoryMaintenanceContext, PostReplyMemoryMaintenanceInput,
-    PostReplyMemoryMaintenanceOutcome, ProjectionSourceAuthority, PromptMemoryContext,
-    PromptMemoryContextParams, PromptParticipationPlan, PromptProjectionSource,
-    PromptProjectionSurfaceRole, PromptRecallIntent, RecallCandidate, RecallPlane, RecallQuery,
-    RecallSelectionReport, RelationshipConstitutionAudit, SharedFactualPlaneObservation,
-    SharedFactualPlaneSnapshot, SharedFactualReconcileAction, WorkingRecallInspection,
-    AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
-};
-pub use bm_core::memory::{
     compile_subject_soul_founding_core, default_agent_subject_id, default_memory_space_id,
-    plan_relationship_source_control, plan_subject_soul_lifecycle_v1,
-    plan_subject_soul_provision_v1, primary_human_subject_id,
-    rebase_subject_soul_safe_history_plan_v1, rebase_subject_soul_source_review_plan_v1,
-    render_subject_soul_constitutional_block, source_governance_ledger_view_v1,
-    subject_soul_lifecycle_intent_digest_v1, subject_soul_provision_intent_digest_v1,
-    system_governor_subject_id, validate_subject_soul_post_image,
-    validate_subject_soul_review_boundaries_v1, ActorAttribution, AssistantMessageSettlement,
-    CanonicalTurnDelta, CommittedSessionMessage, ConversationCatalogEntry, ConversationCatalogPage,
-    ConversationCatalogPreview, ConversationKey, ConversationScope, DeferredGovernanceJobStatus,
-    DeferredGovernanceJobSummary, DeferredGovernanceQueueReport, DerivedMemoryPlane,
-    DerivedMemoryRef, GovernedWriteDecision, HostOpaqueRef, HostRefRelation, HostRefVisibility,
-    HumanSoulLifecycleConfirmationV1, LongTermInvalidationContract, LongTermInvalidationReasonCode,
-    MemoryCandidateContent, MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment,
-    MemoryCandidateTarget, MemoryEvidenceAuthority, MemoryGovernancePolicyMutation,
-    MemoryGovernancePolicyRef, MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration,
-    MemoryLongTermControlDecision, MemoryLongTermControlView, MemoryLongTermGovernancePolicy,
-    MemoryLongTermMutation, MemoryLongTermSelector, MemoryLongTermTarget,
-    MemoryMutationBusinessResult, MemoryMutationEffect, MemoryMutationOperationIdentity,
-    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryPlaneGovernanceReport,
-    MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
-    MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource, MemoryWriteAuthority,
-    MemoryWriteCandidate, MemoryWriteDomain, PostTurnGovernanceAttemptAuthorityV3,
+    primary_human_subject_id, render_subject_soul_constitutional_block, system_governor_subject_id,
+    ActorAttribution, AssistantMessageSettlement, CanonicalTurnDelta, CommittedSessionMessage,
+    ConversationCatalogEntry, ConversationCatalogPage, ConversationCatalogPreview, ConversationKey,
+    ConversationScope, DeferredGovernanceJobStatus, DeferredGovernanceJobSummary,
+    DeferredGovernanceQueueReport, DerivedMemoryPlane, DerivedMemoryRef, GovernedWriteDecision,
+    HostOpaqueRef, HostRefRelation, HostRefVisibility, HumanSoulLifecycleConfirmationV1,
+    LongTermInvalidationContract, LongTermInvalidationReasonCode, MemoryCandidateContent,
+    MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment, MemoryCandidateTarget,
+    MemoryEvidenceAuthority, MemoryGovernancePolicyMutation, MemoryGovernancePolicyRef,
+    MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration, MemoryLongTermControlDecision,
+    MemoryLongTermControlView, MemoryLongTermGovernancePolicy, MemoryLongTermMutation,
+    MemoryLongTermSelector, MemoryLongTermTarget, MemoryMutationBusinessResult,
+    MemoryMutationEffect, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
+    MemoryMutationReceipt, MemoryPlaneGovernanceReport, MemoryPrivacyClass,
+    MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy, MemoryTurnDeliveryStatus,
+    MemoryTurnProtocol, MemoryTurnSource, MemoryWriteAuthority, MemoryWriteCandidate,
+    MemoryWriteDomain, PostTurnGovernanceAttemptAuthorityV3,
     PostTurnGovernanceBindingRevisionIndexV1, PostTurnGovernanceBindingRevisionRefV1,
     PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionDispositionV1,
     PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceErrorClassV2,
@@ -413,10 +392,10 @@ pub use bm_core::memory::{
     SUBJECT_SOUL_MAX_CLAUSE_CHARS, SUBJECT_SOUL_MAX_TOTAL_CHARS, SUBJECT_SOUL_SCHEMA_VERSION,
 };
 pub use bm_core::memory::{
-    governed_evidence_document_content_digest, governed_evidence_source_locator_digest,
-    AdmittedAgentToolEvidenceV1, AgentSkillUsageFeedbackV1, AgentToolExperienceSelectionV1,
-    AgentToolUsageFeedbackV3, EvidenceDocumentScope, ExternalGroundedSnippetV1, FacetReportView,
-    ForgettingDecisionReport, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
+    governed_evidence_document_content_digest, AdmittedAgentToolEvidenceV1,
+    AgentSkillUsageFeedbackV1, AgentToolExperienceSelectionV1, AgentToolUsageFeedbackV3,
+    EvidenceDocumentScope, ExternalGroundedSnippetV1, FacetReportView, ForgettingDecisionReport,
+    GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
     GovernedEvidenceDocumentSourceKind, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
     GovernedOwnerRevisionRef, GovernedOwnerTermination, GovernedOwnerTransition,
     GovernedRecallEligibility, GovernedRecallEligibilityReason, GovernedSourceLifecycleError,
@@ -452,6 +431,32 @@ pub use bm_core::memory::{
     UpdateConversationMetaIntent, WorkMilestonePhase,
 };
 pub use bm_core::memory::{
+    ArchivePromptSelectionReport, ArchiveSearchHit, ArchiveSearchQueryReport,
+    AutonomyCadenceAvailability, AutonomyCadenceReadoutV1, AutonomyIdleDisposition,
+    ContinuityCapsule, ContinuityCapsuleKind, ContinuityCapsuleMaintenanceOutcome,
+    ContinuityCapsuleOperatorSummary, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
+    ContinuityCapsuleStatus, ContinuityPulseKind, ContinuitySnapshotKindCount,
+    ContinuitySnapshotManifest, CoreRevisionConflictClass, CoreRevisionCorrectionKind,
+    CoreRevisionGovernanceDigest, CoreRevisionOutcome, CoreRevisionTimelineEntry,
+    CrossPlanePlaneSignal, CrossPlaneRerankCandidate, CrossPlaneRerankResult, IngressKind,
+    IntelligenceReplayAlert, IntelligenceReplayAlertCode, IntelligenceReplayInspection,
+    IntelligenceReplayTurnDigest, LongTermMemoryConfidence, LongTermMemoryDraft,
+    LongTermMemoryEntry, LongTermMemoryEvidenceState, LongTermMemoryFreshness, LongTermMemoryKind,
+    LongTermMemoryProvenance, LongTermMemoryQuery, LongTermMemorySlot, LongTermMemorySourceScope,
+    LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryHygieneInspection, MemoryProfile,
+    MemorySystemKind as MemoryRuntimeSystemKind, ParsedLongTermMemoryExtraction,
+    PersonalityClosureReport, PersonalityGovernanceEvent, PersonalityGovernanceInspection,
+    PersonalityGovernanceRepairAction, PersonalityGovernanceRepairPlan,
+    PersonalityRelationshipApplicability, PersonalityRuntimeGovernanceGate,
+    PostReplyMemoryMaintenanceContext, PostReplyMemoryMaintenanceInput,
+    PostReplyMemoryMaintenanceOutcome, ProjectionSourceAuthority, PromptMemoryContext,
+    PromptMemoryContextParams, PromptParticipationPlan, PromptProjectionSource,
+    PromptProjectionSurfaceRole, PromptRecallIntent, RecallCandidate, RecallPlane, RecallQuery,
+    RecallSelectionReport, RelationshipConstitutionAudit, SharedFactualPlaneObservation,
+    SharedFactualPlaneSnapshot, SharedFactualReconcileAction, WorkingRecallInspection,
+    AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
+};
+pub use bm_core::memory::{
     ConversationCompactionModel, MemoryConversationCompactionReport,
     MemoryConversationCompactionRequest, TranscriptCompactionCheckpoint,
 };
@@ -460,7 +465,6 @@ pub use bm_core::metrics::{
     RuntimeMetricsSource, RUNTIME_METRICS_SCHEMA_VERSION,
 };
 pub use bm_core::orchestrator::PressureLevel;
-pub use bm_core::platform::build_memory_operator_surface as build_operator_surface;
 pub use bm_core::platform::{
     render_memory_operator_surface_text, MemoryOperatorDiffView, MemoryOperatorForgeView,
     MemoryOperatorInspectView, MemoryOperatorInspectionTarget, MemoryOperatorPolicyView,
@@ -480,13 +484,13 @@ pub use bm_core::runtime::{
     SoulKernelRuntimeBundleStatus, SoulKernelStatus,
 };
 pub use bm_core::skills::{
-    canonical_runtime_skill_owner_id, fingerprint_agent_tool_registry, AgentSkillAccess,
-    AgentSkillDirConfig, AgentSkillDirectoryReport, AgentSkillDirectoryWarning,
-    AgentSkillMountReport, AgentSkillPackageRecord, AgentSkillPackageStatus,
-    AgentSkillPackageWarning, AgentSkillProjectionAudit, AgentSkillProjectionRejection,
-    AgentSkillProjectionSource, AgentSkillRecallHit, AgentSkillRefreshPolicy,
-    AgentSkillRegistrySnapshot, AgentSkillResourceSummary, AgentSkillScope, AgentSkillTrust,
-    AgentToolDescriptor, AgentToolExperienceConfidence, AgentToolExperienceOwnerLocatorV3,
+    fingerprint_agent_tool_registry, AgentSkillAccess, AgentSkillDirConfig,
+    AgentSkillDirectoryReport, AgentSkillDirectoryWarning, AgentSkillMountReport,
+    AgentSkillPackageRecord, AgentSkillPackageStatus, AgentSkillPackageWarning,
+    AgentSkillProjectionAudit, AgentSkillProjectionRejection, AgentSkillProjectionSource,
+    AgentSkillRecallHit, AgentSkillRefreshPolicy, AgentSkillRegistrySnapshot,
+    AgentSkillResourceSummary, AgentSkillScope, AgentSkillTrust, AgentToolDescriptor,
+    AgentToolExperienceConfidence, AgentToolExperienceOwnerLocatorV3,
     AgentToolExperienceOwningScopeV1, AgentToolExperienceRecord, AgentToolExperienceStatus,
     AgentToolExperienceStatusReport, AgentToolHint, AgentToolOutcome, AgentToolProjectionAudit,
     AgentToolProjectionRejection, AgentToolRegistryOwner, AgentToolRegistryRef,
@@ -625,31 +629,37 @@ pub use ops::{
 pub use ops::{
     MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,
     MemoryGovernanceAttemptAuthorityReport, MemoryGovernanceAttemptAuthorityRequest,
-    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockReport,
-    MemoryGovernanceClaimedJobBlockRequest, MemoryGovernanceClaimedJobYieldReport,
-    MemoryGovernanceClaimedJobYieldRequest, MemoryGovernanceJobBlockReport,
-    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimReport,
-    MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailReport, MemoryGovernanceJobFailRequest,
+    MemoryGovernanceJobClaimReport, MemoryGovernanceJobClaimRequest,
     MemoryGovernanceJobRenewReport, MemoryGovernanceJobRenewRequest,
-    MemoryGovernanceJobResumeReport, MemoryGovernanceJobResumeRequest,
     MemoryGovernanceJobRetryReport, MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunRequest,
+    MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
+};
+
+#[allow(unused_imports)]
+pub(crate) use ops::{
+    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockReport,
+    MemoryGovernanceClaimedJobBlockRequest, MemoryGovernanceClaimedJobYieldRequest,
+    MemoryGovernanceJobBlockReport, MemoryGovernanceJobBlockRequest, MemoryGovernanceJobFailReport,
+    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
+};
+
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use ops::MemoryGovernanceJobResumeReport;
+
+#[cfg(all(test, not(feature = "nonproduction-replay-harness")))]
+#[allow(unused_imports)]
+pub(crate) use ops::{
+    MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,
     MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
 };
 
 #[cfg(not(feature = "nonproduction-replay-harness"))]
 #[allow(unused_imports)]
 pub(crate) use ops::{
-    MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,
     MemoryGovernanceAttemptAuthorityReport, MemoryGovernanceAttemptAuthorityRequest,
-    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockReport,
-    MemoryGovernanceClaimedJobBlockRequest, MemoryGovernanceClaimedJobYieldReport,
-    MemoryGovernanceClaimedJobYieldRequest, MemoryGovernanceJobBlockReport,
-    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimReport,
-    MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailReport, MemoryGovernanceJobFailRequest,
-    MemoryGovernanceJobRenewReport, MemoryGovernanceJobRenewRequest,
-    MemoryGovernanceJobResumeReport, MemoryGovernanceJobResumeRequest,
-    MemoryGovernanceJobRetryReport, MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunRequest,
-    MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
+    MemoryGovernanceJobClaimReport, MemoryGovernanceJobClaimRequest,
+    MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunRequest,
 };
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub use runtime::MemorySpaceArchiveStreamReport;

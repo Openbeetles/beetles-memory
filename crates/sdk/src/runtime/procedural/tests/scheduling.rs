@@ -29,7 +29,9 @@ fn committed_reconciliation_and_explicit_resume_wake_the_learning_service() {
     let wake = Arc::new(WakeCounter::default());
     memory.register_learning_wake_sink(wake.clone());
     let reconcile = || {
-        memory.reconcile_governance_intents(crate::MemoryGovernanceReconcileRequest { limit: 1 })
+        memory.reconcile_governance_intents_internal(crate::MemoryGovernanceReconcileRequest {
+            limit: 1,
+        })
     };
     assert_eq!(reconcile().unwrap().created, 1);
     assert_eq!(wake.count(), 1);
@@ -37,7 +39,7 @@ fn committed_reconciliation_and_explicit_resume_wake_the_learning_service() {
     assert_eq!(wake.count(), 1);
 
     let blocked = memory
-        .active_governance_jobs(crate::MemoryGovernanceActiveJobsRequest { limit: 1 })
+        .active_governance_jobs_internal(crate::MemoryGovernanceActiveJobsRequest { limit: 1 })
         .unwrap()
         .jobs
         .pop()

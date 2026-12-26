@@ -722,3 +722,121 @@ fn operator_surface_inspection_and_long_term_field_types_are_sdk_public() {
     assert!(rendered.contains("memory_operator_program_memory:"));
     assert!(rendered.contains("memory_operator_soul_governance:"));
 }
+
+#[test]
+fn sdk_enforces_private_interfaces_gates_test_mods_and_prunes_ghost_surface() {
+    let sdk_lib = include_str!("../src/lib.rs");
+    assert!(
+        sdk_lib.contains("#![deny(private_interfaces)]"),
+        "bm-sdk must enable #![deny(private_interfaces)]"
+    );
+
+    let sdk_runtime = include_str!("../src/runtime.rs");
+    assert!(
+        sdk_runtime.contains("#[cfg(test)]\nmod runtime_unit_tests;"),
+        "runtime_unit_tests must be gated behind #[cfg(test)]"
+    );
+    let subject_soul = include_str!("../src/store_internal/subject_soul.rs");
+    assert!(
+        subject_soul.contains(
+            "#[cfg(all(test, feature = \"nonproduction-replay-harness\"))]\nmod source_lineage_tests;"
+        ),
+        "source_lineage_tests must be gated behind #[cfg(all(test, feature = \"nonproduction-replay-harness\"))]"
+    );
+
+    let pruned_core_functions = [
+        "derive_contextual_user_attribution",
+        "build_core_revision_diff_from_record",
+        "build_memory_graph_persistence_plan",
+        "build_relationship_boundary_audit_from_constitution_audit",
+        "build_soul_compact_digest",
+        "build_soul_feedback_report_from_turn_ledger",
+        "build_soul_growth_proposal_from_core_revision_record",
+        "build_soul_growth_proposals_from_core_revision_ledger",
+        "build_soul_kernel2_gate_report",
+        "build_soul_regression_suite_report",
+        "rerank_recall_with_temporal_graph_and_facets",
+        "strip_assistant_reasoning_tags",
+        "build_long_term_memory_extraction_input",
+        "inspect_archive_recall",
+        "inspect_continuity_capsule_recall",
+        "inspect_memory_hygiene",
+        "inspect_personality_governance",
+        "inspect_runtime_skill_recall",
+        "inspect_shared_factual_recall",
+        "inspect_task_recall",
+        "inspect_working_recall",
+        "load_prompt_memory_context",
+        "recall_long_term_memory_block",
+        "run_post_reply_memory_maintenance",
+        "search_archive_records_detailed",
+        "plan_relationship_source_control",
+        "plan_subject_soul_lifecycle_v1",
+        "plan_subject_soul_provision_v1",
+        "rebase_subject_soul_safe_history_plan_v1",
+        "rebase_subject_soul_source_review_plan_v1",
+        "source_governance_ledger_view_v1",
+        "subject_soul_lifecycle_intent_digest_v1",
+        "subject_soul_provision_intent_digest_v1",
+        "validate_subject_soul_post_image",
+        "validate_subject_soul_review_boundaries_v1",
+        "governed_evidence_source_locator_digest",
+        "build_operator_surface",
+        "canonical_runtime_skill_owner_id",
+    ];
+    let reexport_region = sdk_lib
+        .split("#![deny(private_interfaces)]")
+        .nth(1)
+        .expect("reexport region after crate lint");
+    for pruned in pruned_core_functions {
+        assert!(
+            !reexport_region.contains(pruned),
+            "pruned bm-core helper leaked back into bm-sdk root: {pruned}"
+        );
+    }
+
+    let post_turn = include_str!("../src/runtime/post_turn_governance_ops.rs");
+    let formatting = include_str!("../src/runtime/formatting_helpers.rs");
+    let yield_disc = include_str!("../src/runtime/governance_yield_and_subject_discovery.rs");
+    let esp_maint = include_str!("../src/runtime/esp_compact/governance_maint.rs");
+
+    for always_private in [
+        "pub fn block_governance_job(",
+        "pub fn resume_governance_job(",
+        "pub fn block_claimed_governance_job(",
+        "pub fn fail_governance_job(",
+        "pub fn yield_claimed_governance_job(",
+    ] {
+        for source in [post_turn, formatting, yield_disc, esp_maint] {
+            assert!(
+                !source.contains(always_private),
+                "internal governance method leaked as pub fn: {always_private}"
+            );
+        }
+    }
+    assert!(
+        !esp_maint.contains("reconcile_governance_intents"),
+        "ESP compact runtime must not define dead reconcile_governance_intents"
+    );
+
+    let harness_gated = [
+        (post_turn, "pub fn active_governance_jobs("),
+        (post_turn, "pub fn prepare_governance_attempt_authority("),
+        (post_turn, "pub fn reconcile_governance_intents("),
+        (post_turn, "pub fn claim_governance_job("),
+        (post_turn, "pub fn retry_governance_job("),
+        (post_turn, "pub fn renew_governance_job_lease("),
+        (formatting, "pub fn run_claimed_governance("),
+    ];
+    for (source, sig) in harness_gated {
+        let idx = source
+            .find(sig)
+            .unwrap_or_else(|| panic!("expected harness-gated method: {sig}"));
+        let prefix = &source[idx.saturating_sub(140)..idx];
+        assert!(
+            prefix.contains("#[cfg(feature = \"nonproduction-replay-harness\")]")
+                && prefix.contains("#[doc(hidden)]"),
+            "harness method {sig} must be immediately gated by nonproduction-replay-harness + doc(hidden)"
+        );
+    }
+}

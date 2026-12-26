@@ -123,6 +123,7 @@ pub(crate) fn governance_recovery_operation_was_committed(
         .is_some())
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub(crate) fn reconcile_governance_intents(
     platform: &StorePlatform,
     scope: StoreEventScope,
@@ -414,6 +415,7 @@ pub(crate) fn claim_governance_job(
     Ok(after_job)
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn renew_governance_job_lease(
     platform: &StorePlatform,

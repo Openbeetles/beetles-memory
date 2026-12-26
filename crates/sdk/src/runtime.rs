@@ -228,11 +228,10 @@ use bm_core::memory::{
     TranscriptRedactionReason, TranscriptRedactionReportItem, TranscriptRedactionState,
     TranscriptRepairReport as CoreTranscriptRepairReport, TranscriptReplayView,
     TranscriptSearchNormalizerV1, TranscriptSearchQuery, TranscriptSearchScope,
-    TranscriptTimelineAnchor, TranscriptTurnCursor, TranscriptTurnRecord,
-    WorkingRecallInspectionInput, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, MAX_LONG_TERM_MEMORY_ITEMS,
-    MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE,
+    TranscriptTimelineAnchor, TranscriptTurnRecord, WorkingRecallInspectionInput,
+    LONG_TERM_CONTROL_AUDIT_NAMESPACE, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    MAX_LONG_TERM_MEMORY_ITEMS, MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE,
     POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION, PRIVATE_GARDEN_MAX_DOC_BYTES,
     TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
 };
@@ -305,6 +304,10 @@ use crate::ops::{
     SubjectSoulSdkError, SubjectSoulSdkOperation, SubjectSoulSdkResult,
 };
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+use crate::store_internal::post_turn_governance::reconcile_governance_intents;
+#[cfg(feature = "nonproduction-replay-harness")]
+use crate::store_internal::post_turn_governance::renew_governance_job_lease;
 use crate::store_internal::post_turn_governance::{
     block_claimed_governance_job, block_governance_job, cancel_governance_job,
     claim_governance_job, complete_governance_job_with_memory_plan,
@@ -312,17 +315,19 @@ use crate::store_internal::post_turn_governance::{
     ensure_binding_snapshot, governance_completion_transaction_id,
     governance_recovery_operation_was_committed, read_binding_snapshot,
     read_job as read_governance_job, read_scope_index as read_governance_scope_index,
-    reconcile_governance_intents, renew_governance_job_lease, resume_governance_job,
-    resume_governance_job_for_credential, resume_governance_job_for_provider_permission,
-    retry_governance_job, GovernanceIntentEnsureOutcome,
+    resume_governance_job, resume_governance_job_for_credential,
+    resume_governance_job_for_provider_permission, retry_governance_job,
+    GovernanceIntentEnsureOutcome,
 };
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[allow(unused_imports)]
+use crate::store_internal::procedural_feedback::reconcile_procedural_feedback_intents;
 #[allow(unused_imports)]
 use crate::store_internal::procedural_feedback::{
     claim_procedural_feedback_job, discover_procedural_feedback_jobs,
     ensure_post_turn_learning_intents as ensure_durable_post_turn_learning_intents,
-    read_scope_index as read_procedural_feedback_scope_index,
-    reconcile_procedural_feedback_intents, retry_procedural_feedback_job,
+    read_scope_index as read_procedural_feedback_scope_index, retry_procedural_feedback_job,
     terminate_procedural_feedback_job, ProceduralIntentEnsureOutcome,
 };
 
@@ -341,19 +346,15 @@ use crate::{
     MemoryEvidenceDocumentMutation, MemoryEvidenceDocumentReadReport,
     MemoryEvidenceDocumentReadRequest, MemoryEvidenceDocumentView,
     MemoryEvidenceDocumentWriteSummary, MemoryEvidenceRefView, MemoryEvidenceRefVisibility,
-    MemoryFacetRecallIndexReport, MemoryGovernanceActiveJobsReport,
-    MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityReport,
+    MemoryFacetRecallIndexReport, MemoryGovernanceAttemptAuthorityReport,
     MemoryGovernanceAttemptAuthorityRequest, MemoryGovernanceBlockKind,
     MemoryGovernanceClaimedJobBlockReport, MemoryGovernanceClaimedJobBlockRequest,
     MemoryGovernanceJobBlockReport, MemoryGovernanceJobBlockRequest,
     MemoryGovernanceJobClaimReport, MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailReport,
-    MemoryGovernanceJobFailRequest, MemoryGovernanceJobRenewReport,
-    MemoryGovernanceJobRenewRequest, MemoryGovernanceJobResumeReport,
-    MemoryGovernanceJobResumeRequest, MemoryGovernanceJobRetryReport,
+    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
     MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest,
     MemoryGovernanceJobStatusReport, MemoryGovernanceJobStatusRequest,
-    MemoryGovernancePolicyMutationReport, MemoryGovernanceReconcileReport,
-    MemoryGovernanceReconcileRequest, MemoryGraphIntegrityMaintenanceReport,
+    MemoryGovernancePolicyMutationReport, MemoryGraphIntegrityMaintenanceReport,
     MemoryGraphIntegrityMaintenanceRequest, MemoryGraphRecallIndexReport, MemoryInspectionReport,
     MemoryInspectionRequest, MemoryLongTermDetailReport, MemoryLongTermDetailRequest,
     MemoryLongTermListReport, MemoryLongTermListRequest, MemoryLongTermMutationReport,
@@ -1991,4 +1992,18 @@ use self::operator_surface_helpers::transcript_evidence_refs_from_display_citati
 pub use self::operator_surface_helpers::MemoryRuntimeBuilder;
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 mod recall_immutable_session_tests;
+#[cfg(test)]
 mod runtime_unit_tests;
+#[cfg(test)]
+use crate::MemoryGovernanceJobResumeReport;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+use crate::{
+    MemoryGovernanceActiveJobsReport, MemoryGovernanceActiveJobsRequest,
+    MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
+};
+#[cfg(feature = "nonproduction-replay-harness")]
+use crate::{
+    MemoryGovernanceJobRenewReport, MemoryGovernanceJobRenewRequest, MemoryGovernanceJobRetryReport,
+};
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+use bm_core::memory::TranscriptTurnCursor;

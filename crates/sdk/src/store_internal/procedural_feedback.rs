@@ -1545,6 +1545,7 @@ struct TranscriptLearningSource<'a> {
     learning_evidence_digest: Option<&'a str>,
 }
 
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub(crate) fn semantic_learning_transcript_precondition(
     platform: &StorePlatform,
     job: &PostTurnGovernanceJob,
@@ -1712,6 +1713,7 @@ pub(crate) use self::source_withdrawal::plan_transcript_learning_lifecycle;
 pub(crate) use self::source_withdrawal::read_job;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::read_scope_index;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::reconcile_procedural_feedback_intents;
 #[allow(unused_imports)]
