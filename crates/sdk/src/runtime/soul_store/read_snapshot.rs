@@ -131,7 +131,7 @@ pub(crate) fn read_subject_soul_in_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn hydrate_existing_soul(
+pub(crate) fn hydrate_existing_soul(
     snap: &dyn StorageSnapshot,
     memory_space_id: &str,
     soul_id: &str,

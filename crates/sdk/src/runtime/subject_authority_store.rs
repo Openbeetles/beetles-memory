@@ -16,6 +16,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::storage::backend::StorageSnapshot;
+use crate::storage::error::SqliteVerificationFinding;
 use crate::storage::schema::{
     BLOB_NAMESPACES, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
     CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
@@ -695,4 +696,75 @@ impl recall::Reader for SnapshotSharingReader<'_> {
     fn turn(&mut self, source: &Source) -> Result<Option<Box<TranscriptTurnRecord>>> {
         read_settled_turn_in_snapshot(self.snap, source)
     }
+}
+
+/// Reads and validates a `SubjectAuthorityRoot` for `space` inside an existing snapshot.
+pub(crate) fn read_root_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    space: &str,
+) -> Result<Option<SubjectAuthorityRoot>> {
+    let key = subject_authority_key(space)?;
+    let Some(value) = snap.get_json(SUBJECT_AUTHORITY_NAMESPACE, &key)? else {
+        return Ok(None);
+    };
+    decode_authority_root(&key, &value).map(Some)
+}
+
+/// Verifies every entry in `SUBJECT_AUTHORITY_NAMESPACE` (directory, authority roots,
+/// sharing journals, and sharing indexes) inside a single snapshot.
+pub(crate) fn verify_subject_authority_in_snapshot(
+    snap: &dyn StorageSnapshot,
+) -> Result<Vec<SqliteVerificationFinding>> {
+    let mut findings = Vec::new();
+    let push_finding = |findings: &mut Vec<SqliteVerificationFinding>, stage: &'static str| {
+        findings.push(SqliteVerificationFinding {
+            stage,
+            namespace: Some(SUBJECT_AUTHORITY_NAMESPACE.to_string()),
+            row_id: None,
+            derived_index: false,
+        });
+    };
+    let rows = snap.list_json_prefix(SUBJECT_AUTHORITY_NAMESPACE, "")?;
+    if rows.is_empty() {
+        return Ok(findings);
+    }
+
+    let mut directory: Option<AuthorityDirectory> = None;
+    let mut found_roots = BTreeSet::new();
+    for (key, value) in rows {
+        if key == DIRECTORY_KEY {
+            match AuthorityDirectory::decode(&value) {
+                Ok(dir) => directory = Some(dir),
+                Err(_) => push_finding(&mut findings, "invalid_subject_authority_directory"),
+            }
+        } else if key.starts_with(PREFIX) {
+            if decode_share_journal(&key, &value).is_err() {
+                push_finding(&mut findings, "invalid_sharing_journal");
+            }
+        } else if key.starts_with(recall::INDEX_PREFIX) {
+            if decode_share_index(&key, &value).is_err() {
+                push_finding(&mut findings, "invalid_sharing_index");
+            }
+        } else {
+            match decode_authority_root(&key, &value) {
+                Ok(_) => {
+                    found_roots.insert(key);
+                }
+                Err(_) => push_finding(&mut findings, "invalid_subject_authority_root"),
+            }
+        }
+    }
+
+    match directory {
+        Some(dir) => {
+            if dir.addresses != found_roots {
+                push_finding(&mut findings, "subject_authority_directory_mismatch");
+            }
+        }
+        None if !found_roots.is_empty() => {
+            push_finding(&mut findings, "missing_subject_authority_directory");
+        }
+        None => {}
+    }
+    Ok(findings)
 }

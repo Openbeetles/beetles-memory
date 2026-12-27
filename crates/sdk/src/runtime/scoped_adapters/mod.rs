@@ -5,14 +5,25 @@
 //! `perception_store`, `procedural_store`, `subject_authority_store`).
 
 pub(crate) mod capsule_store;
+pub(crate) mod commit_validators;
+pub(crate) mod evidence_validators;
+pub(crate) mod facet_planner;
+pub(crate) mod governed_commit;
+pub(crate) mod graph_closure;
+pub(crate) mod graph_factual_planner;
 pub(crate) mod keyed_and_blob_stores;
 pub(crate) mod lifecycle_hooks;
 pub(crate) mod long_term_read_stores;
+pub(crate) mod maintenance_hook;
+pub(crate) mod overlay_backend;
+pub(crate) mod overlay_snapshot;
 pub(crate) mod retired_bridges;
 pub(crate) mod task_stores;
 pub(crate) mod transcript_aux_read;
 pub(crate) mod transcript_store_adapter;
 
+#[cfg(test)]
+mod coordinator_tests;
 #[cfg(test)]
 mod platform_tests;
 
@@ -63,8 +74,6 @@ use crate::storage::types::{
 };
 use crate::storage::MemoryStorage;
 
-#[allow(unused_imports)]
-pub(crate) use capsule_store::ScopedOwnerMutationPlan;
 pub(crate) use long_term_read_stores::{
     ScopedLongTermMemoryControlReadStore, ScopedLongTermMemoryStore,
 };

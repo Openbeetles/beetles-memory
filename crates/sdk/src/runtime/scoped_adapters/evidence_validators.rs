@@ -1,0 +1,312 @@
+//! Governed evidence address-closure and lifecycle-event post-image validators.
+
+use std::collections::BTreeSet;
+
+use bm_core::memory::{
+    governed_evidence_source_ref_from_document, scoped_governed_evidence_document_key,
+    validate_governed_evidence_document, GovernedEvidenceDocument, GovernedMemoryOwnerPlane,
+    GovernedMemoryOwnerRef,
+};
+use bm_core::runtime::{
+    RuntimeLifecycleEffect, RuntimeLifecycleOperation, RuntimeLifecycleTrigger,
+};
+use bm_core::{Error, Result};
+
+use crate::runtime::recall_store::manifests::{
+    governed_evidence_source_claim_manifest_key, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+    GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+};
+use crate::runtime::soul_store::withdrawal::merge_json_preconditions;
+use crate::storage::backend::StorageSnapshot;
+use crate::storage::types::{
+    MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
+};
+
+fn evidence_owner_before_document_for_scope(
+    physical_key: &str,
+    memory_space_id: &str,
+    mounted_subject_id: &str,
+    owner_ref: &GovernedMemoryOwnerRef,
+    preconditions: &[Precondition],
+) -> Result<Option<GovernedEvidenceDocument>> {
+    let stage = "memory_write_transaction_evidence_source_ref_closure_invalid";
+    for pre in preconditions {
+        let Precondition::JsonExact {
+            namespace,
+            key,
+            expected,
+        } = pre
+        else {
+            continue;
+        };
+        if namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE || key != physical_key {
+            continue;
+        }
+        let doc: GovernedEvidenceDocument =
+            bm_core::compact_runtime::json::from_value_ref(expected).map_err(|e| {
+                Error::config(stage, format!("invalid evidence owner precondition: {e}"))
+            })?;
+        validate_governed_evidence_document(&doc).map_err(|e| {
+            Error::config(stage, format!("invalid evidence owner precondition: {e:?}"))
+        })?;
+        let pre_owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            doc.document_id.clone(),
+        );
+        if doc.physical_key != *physical_key
+            || doc.memory_space_id != memory_space_id
+            || doc.mounted_subject_id != mounted_subject_id
+            || pre_owner_ref != *owner_ref
+        {
+            return Err(Error::config(
+                stage,
+                "evidence owner precondition does not match canonical typed owner scope",
+            ));
+        }
+        return Ok(Some(doc));
+    }
+    Ok(None)
+}
+
+fn evidence_owner_document_for_mutation(
+    mutation: &Mutation,
+    preconditions: &[Precondition],
+) -> Result<GovernedEvidenceDocument> {
+    let stage = "memory_write_transaction_evidence_source_ref_closure_invalid";
+    let value = match mutation {
+        Mutation::PutJson { value, .. } => value,
+        Mutation::DeleteJson { namespace, key }
+        | Mutation::DeleteJsonIfPresent { namespace, key } => preconditions
+            .iter()
+            .find_map(|p| match p {
+                Precondition::JsonExact {
+                    namespace: ns,
+                    key: k,
+                    expected,
+                } if ns == namespace && k == key => Some(expected),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                Error::config(
+                    stage,
+                    "evidence owner delete requires an exact typed precondition",
+                )
+            })?,
+        _ => return Err(Error::config(stage, "evidence owner closure requires JSON")),
+    };
+    bm_core::compact_runtime::json::from_value_ref(value)
+        .map_err(|e| Error::config(stage, format!("invalid evidence owner document: {e}")))
+}
+
+/// Validates exact address bijection across `GovernedEvidenceDocument`,
+/// `GovernedEvidenceSourceRef`, and `GovernedEvidenceSourceClaimManifest`, enforcing CAS
+/// preconditions against `snap` so unconditional overwrites can never orphan old source refs
+/// or bypass Soul evidence withdrawal.
+pub(crate) fn validate_evidence_effect_address_closure_in_batch(
+    snap: &dyn StorageSnapshot,
+    scope: &StoreEventScope,
+    batch: &mut WriteBatch,
+) -> Result<()> {
+    let stage = "memory_write_transaction_evidence_source_ref_closure_invalid";
+    let mut actual_addresses = BTreeSet::new();
+    let mut expected_addresses = BTreeSet::new();
+    let mut owner_ids = BTreeSet::new();
+    let mut absent_fences = Vec::new();
+
+    for mutation in &batch.mutations {
+        let (namespace, key) = match mutation {
+            Mutation::PutJson { namespace, key, .. }
+            | Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if matches!(
+                    namespace.as_str(),
+                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+                        | GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE
+                        | GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                ) =>
+            {
+                (namespace, key)
+            }
+            _ => continue,
+        };
+        if !actual_addresses.insert((namespace.clone(), key.clone())) {
+            return Err(Error::config(
+                stage,
+                format!("duplicate evidence mutation effect address {namespace}/{key}"),
+            ));
+        }
+        if namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
+            continue;
+        }
+
+        let snap_before = snap.get_json(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, key)?;
+        if let Some(existing_val) = &snap_before {
+            let has_exact = batch.preconditions.iter().any(|p| {
+                matches!(
+                    p,
+                    Precondition::JsonExact {
+                        namespace: ns,
+                        key: k,
+                        expected,
+                    } if ns == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+                        && k == key
+                        && expected == existing_val
+                )
+            });
+            if !has_exact {
+                return Err(Error::config(
+                    stage,
+                    "existing evidence owner mutation requires a matching JsonExact precondition",
+                ));
+            }
+        } else {
+            absent_fences.push(Precondition::JsonAbsent {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: key.clone(),
+            });
+        }
+
+        let doc = evidence_owner_document_for_mutation(mutation, &batch.preconditions)?;
+        validate_governed_evidence_document(&doc)
+            .map_err(|e| Error::config(stage, format!("invalid evidence owner mutation: {e:?}")))?;
+        if doc.memory_space_id != scope.memory_space_id
+            || doc.mounted_subject_id != scope.subject_id
+        {
+            return Err(Error::config(
+                stage,
+                "evidence owner mutation scope does not match transaction scope",
+            ));
+        }
+        if key != &doc.physical_key || !owner_ids.insert(doc.document_id.clone()) {
+            return Err(Error::config(
+                stage,
+                "evidence owner mutation address or logical identity is not exact",
+            ));
+        }
+
+        let owner_key =
+            scoped_governed_evidence_document_key(&scope.memory_space_id, &doc.document_id)?;
+        expected_addresses.insert((GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(), owner_key));
+        let source_ref_key = governed_evidence_source_ref_from_document(&doc)?.physical_key;
+        expected_addresses.insert((
+            GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+            source_ref_key,
+        ));
+        if matches!(mutation, Mutation::PutJson { .. }) {
+            let owner_ref = GovernedMemoryOwnerRef::new(
+                GovernedMemoryOwnerPlane::EvidenceDocument,
+                doc.document_id.clone(),
+            );
+            if let Some(before_doc) = evidence_owner_before_document_for_scope(
+                &doc.physical_key,
+                &scope.memory_space_id,
+                &scope.subject_id,
+                &owner_ref,
+                &batch.preconditions,
+            )? {
+                let before_source_ref_key =
+                    governed_evidence_source_ref_from_document(&before_doc)?.physical_key;
+                expected_addresses.insert((
+                    GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    before_source_ref_key,
+                ));
+            }
+        }
+    }
+
+    if !absent_fences.is_empty() {
+        merge_json_preconditions(&mut batch.preconditions, absent_fences)?;
+    }
+
+    if !owner_ids.is_empty() {
+        expected_addresses.insert((
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            governed_evidence_source_claim_manifest_key(&scope.memory_space_id, &scope.subject_id)?,
+        ));
+    }
+
+    if actual_addresses == expected_addresses {
+        return Ok(());
+    }
+    let missing: Vec<String> = expected_addresses
+        .difference(&actual_addresses)
+        .map(|(ns, k)| format!("{ns}/{k}"))
+        .collect();
+    let extra: Vec<String> = actual_addresses
+        .difference(&expected_addresses)
+        .map(|(ns, k)| format!("{ns}/{k}"))
+        .collect();
+    Err(Error::config(
+        stage,
+        format!(
+            "evidence mutation effect address closure drift: missing [{}], extra [{}]",
+            missing.join(","),
+            extra.join(",")
+        ),
+    ))
+}
+
+/// Validates that any `GovernedEvidenceDocument` mutation carries an exact bound
+/// `RuntimeLifecycle` `AppendEvent`.
+pub(crate) fn validate_evidence_lifecycle_closure_in_batch(
+    operation_name: &str,
+    transaction_id: &str,
+    batch: &WriteBatch,
+) -> Result<()> {
+    let owner_mutated = batch.mutations.iter().any(|m| {
+        matches!(
+            m,
+            Mutation::PutJson { namespace, .. }
+                | Mutation::DeleteJson { namespace, .. }
+                | Mutation::DeleteJsonIfPresent { namespace, .. }
+                if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+        )
+    });
+    if !owner_mutated {
+        return Ok(());
+    }
+
+    let lifecycle_events: Vec<&MemoryStoreEvent> = batch
+        .mutations
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::AppendEvent(ev)
+                if ev.kind == MemoryStoreEventKind::RuntimeLifecycle
+                    && ev.plane == "runtime_lifecycle" =>
+            {
+                Some(ev)
+            }
+            _ => None,
+        })
+        .collect();
+    let [event] = lifecycle_events.as_slice() else {
+        return Err(Error::config(
+            "memory_write_transaction_evidence_lifecycle_closure_invalid",
+            "evidence owner mutation requires exactly one lifecycle AppendEvent",
+        ));
+    };
+
+    let expected_operation = RuntimeLifecycleOperation::Maintain.as_str();
+    let expected_effect = RuntimeLifecycleEffect::RunMaintenance.as_str();
+    let expected_trigger = RuntimeLifecycleTrigger::SdkCall.as_str();
+    let exact_binding = event.kind == MemoryStoreEventKind::RuntimeLifecycle
+        && event.kind_name == MemoryStoreEventKind::RuntimeLifecycle.as_str()
+        && event.plane == "runtime_lifecycle"
+        && event.record_key == expected_operation
+        && event.scope == StoreEventScope::system(expected_operation)
+        && event.payload.get("runtime_operation").map(String::as_str) == Some(expected_operation)
+        && event.payload.get("operation").map(String::as_str) == Some(operation_name)
+        && event.payload.get("transaction_id").map(String::as_str) == Some(transaction_id)
+        && event.payload.get("effect").map(String::as_str) == Some(expected_effect)
+        && event.payload.get("trigger").map(String::as_str) == Some(expected_trigger)
+        && !event.event_id.trim().is_empty()
+        && !event.content_hash.trim().is_empty();
+    if exact_binding {
+        Ok(())
+    } else {
+        Err(Error::config(
+            "memory_write_transaction_evidence_lifecycle_closure_invalid",
+            "evidence owner lifecycle AppendEvent is not exactly bound to the transaction",
+        ))
+    }
+}

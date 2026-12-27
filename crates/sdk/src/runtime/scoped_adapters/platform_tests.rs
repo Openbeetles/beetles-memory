@@ -1900,7 +1900,7 @@ fn scoped_adapter_events_use_canonical_hex32_and_populate_delete_content_hash() 
 }
 
 #[test]
-fn transcript_withdrawal_fails_closed_when_long_term_memory_cites_turn() {
+fn transcript_withdrawal_succeeds_atomically_when_long_term_memory_cites_turn() {
     use bm_core::memory::{TranscriptLifecycleRequest, TranscriptLifecycleTransition};
 
     let p = open_in_memory_platform();
@@ -2012,12 +2012,18 @@ fn transcript_withdrawal_fails_closed_when_long_term_memory_cites_turn() {
         requested_by: subject.into(),
         requested_at: now + 5,
     };
-    let err = ConversationTranscriptStore::apply_lifecycle_request(&p, subject, &req).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("transcript_factual_source_withdrawal"),
-        "expected fail-closed factual withdrawal guard error, got: {err}"
-    );
+    let report = ConversationTranscriptStore::apply_lifecycle_request(&p, subject, &req).unwrap();
+    assert_eq!(report.affected_turns, 1);
+    let findings = p
+        .storage()
+        .with_snapshot(|s| {
+            crate::storage::backend::DomainMaintenanceHook::verify_domain(
+                &crate::runtime::recall_store::verify::RecallDomainVerifier,
+                s,
+            )
+        })
+        .unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
 }
 
 #[test]

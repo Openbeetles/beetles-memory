@@ -8,8 +8,7 @@ use bm_core::memory::{
     merge_subject_soul_source_lineage_v1, MemoryMutationOperationIdentity, SubjectSoulOwnerV1,
     SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
     SubjectSoulSourceRefV1, SubjectSoulSourceWithdrawalIntentV1, TranscriptLifecycleRequest,
-    TranscriptLifecycleTransition, TranscriptRedactionState, TranscriptTurnHeader,
-    TranscriptTurnRecord,
+    TranscriptLifecycleTransition, TranscriptTurnRecord,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -21,7 +20,6 @@ use crate::runtime::perception_store::withdrawal::{
 use crate::runtime::procedural_store::control_cascades::plan_transcript_control_in_snapshot;
 use crate::runtime::procedural_store::selection::verify_receipt_in_snapshot;
 use crate::runtime::procedural_store::source_withdrawal::plan_transcript_learning_lifecycle_in_snapshot;
-use crate::runtime::recall_store::graph_facet::withdrawal_facts_in_snapshot;
 use crate::runtime::soul_store::keys::SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE;
 use crate::runtime::soul_store::read_snapshot::read_subject_soul_in_snapshot;
 use crate::runtime::soul_store::withdrawal::{merge_json_preconditions, stage_source_withdrawal};
@@ -34,6 +32,8 @@ use crate::storage::types::{
     WriteBatch, WritePrivilege,
 };
 use crate::storage::MemoryStorage;
+
+use super::graph_factual_planner::plan_transcript_factual_source_withdrawal_in_snapshot;
 
 pub(crate) struct SdkTranscriptLifecycleHooks {
     storage: MemoryStorage,
@@ -207,37 +207,16 @@ impl TranscriptLifecycleHooks for SdkTranscriptLifecycleHooks {
         }
         scope.conversation_id = Some(request.key.conversation_id.clone());
 
-        // 1. Long-Term factual facet & Memory Graph withdrawal fence (fail closed if any live
-        //    LongTermMemoryEntry cites a withdrawn turn until Stage S-3a-1b wires the
-        //    StorageSnapshot-backed facet/graph withdrawal planners).
-        let withdrawn_turn_keys: BTreeSet<String> = changed_records
-            .iter()
-            .filter(|(before, after)| {
-                before.redaction_state == TranscriptRedactionState::RawAvailable
-                    && after.redaction_state != TranscriptRedactionState::RawAvailable
-            })
-            .map(|(before, _)| {
-                TranscriptTurnHeader::storage_key_for(&before.key, &before.subject, &before.turn_id)
-            })
-            .collect();
-        if !withdrawn_turn_keys.is_empty() {
-            let mut factual_preconditions = Vec::new();
-            let referencing_facts = withdrawal_facts_in_snapshot(
-                snap,
-                &request.key.memory_space_id,
-                &withdrawn_turn_keys,
-                &BTreeSet::new(),
-                self.runtime_budget.governed_state_budget.max_validity_joins,
-                &mut factual_preconditions,
-            )?;
-            merge_json_preconditions(&mut batch.preconditions, factual_preconditions)?;
-            if !referencing_facts.is_empty() {
-                return Err(Error::config(
-                    "transcript_factual_source_withdrawal",
-                    "withdrawing transcript turns cited by long-term memory requires governed facet/graph withdrawal closure",
-                ));
-            }
-        }
+        // 1. Long-Term factual facet & Memory Graph withdrawal closure (atomic with transcript).
+        let factual_plan = plan_transcript_factual_source_withdrawal_in_snapshot(
+            snap,
+            &request.key.memory_space_id,
+            changed_records,
+            &self.runtime_budget,
+            &BTreeSet::new(),
+        )?;
+        merge_json_preconditions(&mut batch.preconditions, factual_plan.preconditions)?;
+        batch.mutations.extend(factual_plan.mutations);
 
         // 2. Perception transcript dependent roots closure.
         let (perc_muts, perc_pres) =

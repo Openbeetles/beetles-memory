@@ -22,8 +22,10 @@ use crate::runtime::soul_store::keys::{
 use crate::runtime::soul_store::read::{
     decode_value, has_live_source, SubjectSoulVerifiedStoreRead,
 };
+use crate::runtime::soul_store::read_snapshot::read_subject_soul_in_snapshot;
 use crate::runtime::soul_store::write::{SubjectSoulStoreMutationPlan, SubjectSoulStorePostImage};
 use crate::runtime::soul_store::{SoulStore, SubjectSoulStoreFailure};
+use crate::storage::backend::StorageSnapshot;
 use crate::storage::schema::{
     is_relationship_protected_namespace, is_soul_protected_namespace,
     is_subject_authority_namespace,
@@ -32,6 +34,7 @@ use crate::storage::types::{
     MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
     WritePrivilege,
 };
+use crate::storage::MemoryStorage;
 
 const WITHDRAWAL_STAGE: &str = "subject_soul_source_withdrawal";
 
@@ -278,148 +281,181 @@ impl SoulStore {
         recorded_at: u64,
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<bool> {
-        let mut changed: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
-        for mutation in &batch.mutations {
-            match mutation {
-                Mutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                    changed.insert(key.as_str(), Some(value));
-                }
-                Mutation::DeleteJson { namespace, key }
-                | Mutation::DeleteJsonIfPresent { namespace, key }
-                    if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
-                {
-                    changed.insert(key.as_str(), None);
-                }
-                _ => {}
-            }
-        }
-        if changed.is_empty() {
-            return Ok(false);
-        }
+        runtime_budget.validate_for_admission(recorded_at)?;
+        let op_id = operation_id.into();
+        let actor = actor_subject_id.into();
+        self.storage.with_snapshot(|snap| {
+            append_evidence_withdrawal_in_snapshot(
+                &self.storage,
+                snap,
+                owner,
+                op_id.as_str(),
+                actor.as_str(),
+                batch,
+                recorded_at,
+            )
+        })
+    }
+}
 
-        let mut revoked_sources = Vec::new();
-        let mut evidence_incarnation = None;
-        for pre in &batch.preconditions {
-            let Precondition::JsonExact {
+/// Snapshot-native single-source evidence withdrawal hook shared by `SoulStore` and
+/// `GovernedCommitCoordinator` so Soul head CAS and withdrawal run inside ONE snapshot.
+pub(crate) fn append_evidence_withdrawal_in_snapshot(
+    storage: &MemoryStorage,
+    snap: &dyn StorageSnapshot,
+    owner: &SubjectSoulOwnerV1,
+    operation_id: impl Into<String>,
+    actor_subject_id: impl Into<String>,
+    batch: &mut WriteBatch,
+    recorded_at: u64,
+) -> Result<bool> {
+    let mut changed: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+    for mutation in &batch.mutations {
+        match mutation {
+            Mutation::PutJson {
                 namespace,
                 key,
-                expected,
-            } = pre
-            else {
-                continue;
-            };
-            if namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
-                || changed
-                    .get(key.as_str())
-                    .is_none_or(|after| *after == Some(expected))
-            {
-                continue;
+                value,
+            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
+                changed.insert(key.as_str(), Some(value));
             }
-            let doc: GovernedEvidenceDocument = decode_value(expected)?;
-            if !doc.permits_subject_cognition() {
-                continue;
-            }
-            if doc.memory_space_id != owner.memory_space_id
-                || doc.mounted_subject_id != owner.subject_id
-                || doc.physical_key != *key
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
             {
-                return Err(closure_err(
-                    "evidence withdrawal has a different subject or address",
+                changed.insert(key.as_str(), None);
+            }
+            _ => {}
+        }
+    }
+    if changed.is_empty() {
+        return Ok(false);
+    }
+
+    let mut revoked_sources = Vec::new();
+    let mut evidence_incarnation = None;
+    let mut evidence_fences = Vec::new();
+    for (&key, &after) in &changed {
+        let before = snap.get_json(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, key)?;
+        match before {
+            Some(expected) => {
+                evidence_fences.push(Precondition::JsonExact {
+                    namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                    key: key.to_string(),
+                    expected: expected.clone(),
+                });
+                if after == Some(&expected) {
+                    continue;
+                }
+                let doc: GovernedEvidenceDocument = decode_value(&expected)?;
+                if !doc.permits_subject_cognition() {
+                    continue;
+                }
+                if doc.memory_space_id != owner.memory_space_id
+                    || doc.mounted_subject_id != owner.subject_id
+                    || doc.physical_key != key
+                {
+                    return Err(closure_err(
+                        "evidence withdrawal has a different subject or address",
+                    ));
+                }
+                if evidence_incarnation
+                    .replace(doc.owner_incarnation)
+                    .is_some_and(|n| n != doc.owner_incarnation)
+                {
+                    return Err(closure_err("evidence owners have different incarnations"));
+                }
+                revoked_sources.push(SubjectSoulSourceRefV1::Evidence(
+                    governed_evidence_source_ref_from_document(&doc)?,
                 ));
             }
-            if evidence_incarnation
-                .replace(doc.owner_incarnation)
-                .is_some_and(|n| n != doc.owner_incarnation)
-            {
-                return Err(closure_err("evidence owners have different incarnations"));
+            None => {
+                evidence_fences.push(Precondition::JsonAbsent {
+                    namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                    key: key.to_string(),
+                });
             }
-            revoked_sources.push(SubjectSoulSourceRefV1::Evidence(
-                governed_evidence_source_ref_from_document(&doc)?,
-            ));
         }
-        if revoked_sources.is_empty() {
-            return Ok(false);
-        }
-
-        let read_req = SubjectSoulReadRequestV1 {
-            target_subject_id: owner.subject_id.clone(),
-            selector: SubjectSoulReadSelectorV1::Current,
-            view: SubjectSoulReadViewV1::OperatorSafe,
-        };
-        let current = self
-            .read_verified_subject_soul(
-                &owner.memory_space_id,
-                &owner.soul_id,
-                &read_req,
-                runtime_budget,
-            )
-            .map_err(SubjectSoulStoreFailure::into_store_error)?;
-        let root_key =
-            subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)?;
-
-        let expected_head = match &current.head {
-            Some(head) => Precondition::JsonExact {
-                namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
-                key: root_key,
-                expected: bm_core::compact_runtime::json::to_value(head)
-                    .map_err(|e| closure_err(e.to_string()))?,
-            },
-            None => Precondition::JsonAbsent {
-                namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
-                key: root_key,
-            },
-        };
-        merge_json_preconditions(&mut batch.preconditions, [expected_head])?;
-
-        let Some(manifest) = &current.manifest else {
-            return Ok(false);
-        };
-        let retained = current.retained_withdrawal_materials()?;
-        revoked_sources.retain(|source| has_live_source(manifest, &retained, source));
-        if revoked_sources.is_empty() {
-            return Ok(false);
-        }
-        let canonical_sources =
-            merge_subject_soul_source_lineage_v1(owner, [revoked_sources.as_slice()])
-                .map_err(|e| closure_err(e.to_string()))?;
-
-        let intent = SubjectSoulSourceWithdrawalIntentV1 {
-            operation_id: operation_id.into(),
-            actor_subject_id: actor_subject_id.into(),
-            withdrawn_sources: canonical_sources,
-        };
-        let Some(staged) =
-            stage_source_withdrawal(owner, &current, &retained, &intent, recorded_at)?
-        else {
-            return Ok(false);
-        };
-
-        // Derived withdrawal privilege MUST NEVER authorize pre-existing caller protected writes.
-        if batch.mutations.iter().any(|m| {
-            matches!(
-                m,
-                Mutation::PutJson { namespace, .. }
-                    | Mutation::DeleteJson { namespace, .. }
-                    | Mutation::DeleteJsonIfPresent { namespace, .. }
-                    if is_soul_protected_namespace(namespace)
-                        || is_relationship_protected_namespace(namespace)
-                        || is_subject_authority_namespace(namespace)
-            )
-        }) {
-            return Err(closure_err(
-                "evidence withdrawal cannot authorize unrelated protected writes",
-            ));
-        }
-
-        merge_json_preconditions(&mut batch.preconditions, staged.preconditions)?;
-        batch.mutations.extend(staged.mutations);
-        if batch.privilege == WritePrivilege::Standard {
-            batch.privilege = WritePrivilege::SoulGovernance;
-        }
-        Ok(true)
     }
+    merge_json_preconditions(&mut batch.preconditions, evidence_fences)?;
+    if revoked_sources.is_empty() {
+        return Ok(false);
+    }
+
+    let read_req = SubjectSoulReadRequestV1 {
+        target_subject_id: owner.subject_id.clone(),
+        selector: SubjectSoulReadSelectorV1::Current,
+        view: SubjectSoulReadViewV1::OperatorSafe,
+    };
+    let current = read_subject_soul_in_snapshot(
+        storage,
+        snap,
+        &owner.memory_space_id,
+        &owner.soul_id,
+        &read_req,
+        None,
+    )
+    .map_err(SubjectSoulStoreFailure::into_store_error)?;
+    let root_key =
+        subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)?;
+
+    let expected_head = match &current.head {
+        Some(head) => Precondition::JsonExact {
+            namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
+            key: root_key,
+            expected: bm_core::compact_runtime::json::to_value(head)
+                .map_err(|e| closure_err(e.to_string()))?,
+        },
+        None => Precondition::JsonAbsent {
+            namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
+            key: root_key,
+        },
+    };
+    merge_json_preconditions(&mut batch.preconditions, [expected_head])?;
+
+    let Some(manifest) = &current.manifest else {
+        return Ok(false);
+    };
+    let retained = current.retained_withdrawal_materials()?;
+    revoked_sources.retain(|source| has_live_source(manifest, &retained, source));
+    if revoked_sources.is_empty() {
+        return Ok(false);
+    }
+    let canonical_sources =
+        merge_subject_soul_source_lineage_v1(owner, [revoked_sources.as_slice()])
+            .map_err(|e| closure_err(e.to_string()))?;
+
+    let intent = SubjectSoulSourceWithdrawalIntentV1 {
+        operation_id: operation_id.into(),
+        actor_subject_id: actor_subject_id.into(),
+        withdrawn_sources: canonical_sources,
+    };
+    let Some(staged) = stage_source_withdrawal(owner, &current, &retained, &intent, recorded_at)?
+    else {
+        return Ok(false);
+    };
+
+    // Derived withdrawal privilege MUST NEVER authorize pre-existing caller protected writes.
+    if batch.mutations.iter().any(|m| {
+        matches!(
+            m,
+            Mutation::PutJson { namespace, .. }
+                | Mutation::DeleteJson { namespace, .. }
+                | Mutation::DeleteJsonIfPresent { namespace, .. }
+                if is_soul_protected_namespace(namespace)
+                    || is_relationship_protected_namespace(namespace)
+                    || is_subject_authority_namespace(namespace)
+        )
+    }) {
+        return Err(closure_err(
+            "evidence withdrawal cannot authorize unrelated protected writes",
+        ));
+    }
+
+    merge_json_preconditions(&mut batch.preconditions, staged.preconditions)?;
+    batch.mutations.extend(staged.mutations);
+    if batch.privilege == WritePrivilege::Standard {
+        batch.privilege = WritePrivilege::SoulGovernance;
+    }
+    Ok(true)
 }
