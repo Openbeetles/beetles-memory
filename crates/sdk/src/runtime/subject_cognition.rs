@@ -3,6 +3,9 @@
 //! returned to the scheduler. No authority survives this borrow.
 #[cfg(feature = "deferred-source-proof")]
 mod deferred;
+#[cfg(all(feature = "deferred-source-proof", not(feature = "target-esp")))]
+#[allow(dead_code)]
+pub(crate) mod deferred_codec;
 #[cfg(feature = "deferred-source-proof")]
 pub use deferred::{DeferredDestination, DeferredEffect, DeferredSourceProof};
 mod tool;

@@ -49,8 +49,9 @@ pub(crate) const RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE: &str = "runtime_skill_s
 pub(crate) const RUNTIME_SKILL_RECORD_NAMESPACE: &str = "runtime_skill_records";
 pub(crate) const AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE: &str =
     "agent_tool_experience_scope_manifests";
-pub(crate) const AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE: &str = "agent_tool_experience_heads";
-pub(crate) const AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE: &str = "agent_tool_experience_materials";
+pub(crate) const AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE: &str = "agent_tool_experience_owner_heads";
+pub(crate) const AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE: &str =
+    "agent_tool_experience_revision_materials";
 pub(crate) const PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE: &str = "procedural_subject_validity_roots";
 pub(crate) const PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE: &str =
     "procedural_subject_initializations";

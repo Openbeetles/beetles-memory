@@ -7,6 +7,7 @@ use bm_core::memory::{
 };
 use bm_core::{Error, Result};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 pub(crate) fn validate_reconciliation_checkpoint_commitment(
     job: &ProceduralFeedbackJobV2,
@@ -137,7 +138,17 @@ pub(crate) fn validate_feedback_application_completion_single_receipt(
     Ok(())
 }
 
-fn digest_serialized<T: Serialize>(domain: &str, value: &T, stage: &'static str) -> Result<String> {
-    bm_core::compact_runtime::digest::digest_json_parts_hex(&[&domain, value])
-        .map_err(|error| Error::config(stage, error.to_string()))
+pub(crate) fn digest_serialized<T: Serialize>(
+    domain: &str,
+    value: &T,
+    stage: &'static str,
+) -> Result<String> {
+    let encoded = bm_core::compact_runtime::json::to_vec(value)
+        .map_err(|error| Error::config(stage, error.to_string()))?;
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain.as_bytes());
+    hasher.update((encoded.len() as u64).to_be_bytes());
+    hasher.update(&encoded);
+    Ok(format!("sha256:{:x}", hasher.finalize()))
 }
