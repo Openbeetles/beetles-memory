@@ -185,7 +185,7 @@ fn feed_precondition(
     Ok(())
 }
 
-pub(super) fn hash_mutations(mutations: &[Mutation], stage: &'static str) -> Result<String> {
+pub(crate) fn hash_mutations(mutations: &[Mutation], stage: &'static str) -> Result<String> {
     let mut hasher = Sha256::new();
     feed_bytes(&mut hasher, b"bm.governance.mutations.v1");
     hasher.update((mutations.len() as u64).to_be_bytes());
@@ -195,7 +195,7 @@ pub(super) fn hash_mutations(mutations: &[Mutation], stage: &'static str) -> Res
     Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
-pub(super) fn hash_mutations_and_preconditions(
+pub(crate) fn hash_mutations_and_preconditions(
     mutations: &[Mutation],
     preconditions: &[Precondition],
     stage: &'static str,

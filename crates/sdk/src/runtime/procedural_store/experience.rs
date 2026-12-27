@@ -503,7 +503,7 @@ impl ProceduralStore {
     }
 }
 
-fn verify_json_preconditions_in_snapshot(
+pub(super) fn verify_json_preconditions_in_snapshot(
     snap: &dyn StorageSnapshot,
     preconditions: &[Precondition],
 ) -> Result<()> {
@@ -560,7 +560,7 @@ fn verify_json_preconditions_in_snapshot(
                 if actual.as_ref() != Some(expected_sha256) {
                     return Err(Error::conflict_code(
                         STORAGE_TX_STAGE,
-                        "precondition_blob_mismatch",
+                        "precondition_blob_digest_mismatch",
                     ));
                 }
             }
