@@ -50,6 +50,16 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
         "scope:sha256:3bdd684d0f09968d071dc5aaff04b651a160b597153c6c6b0b1822b8121688b7";
     const GOLDEN_PERCEPTION_KEY: &str =
         "episode:sha256:c9c265a7bfc3027300cdc6285aa081d48022bdf87ffcc5fd1777f2503057d800";
+    const GOLDEN_SOUL_MAT_KEY: &str =
+        "scope:sha256:6977eaf24ec1fff1ceb0ecef64fd81a575cfb23ced462884c9142c73d4b58547";
+    const GOLDEN_SOUL_TOMB_KEY: &str =
+        "scope:sha256:63a831bdfe25a0ceef3118be79a9aa72a6d5cb43125f9de7312a140456875aa2";
+    const GOLDEN_SOUL_REL_PROJ_KEY: &str =
+        "scope:sha256:d92d1fb906ea14234c06a295b82b2ac96c7803cbcfac6e003687d8267f9f81cb";
+    const GOLDEN_REL_REV_KEY: &str =
+        "scope:sha256:2e01c353b72175aacbaf5c8238eef2c49735b279fcd4d13762c3c6c9dd9a5e71";
+    const GOLDEN_PG_KEY: &str =
+        "scope:sha256:7d4d25a4e3d81c297635aef63e5d154ea64c44af6d0c91223ea7281b74acae22:cefddcaaa584e51edc70f3044ff9d1d72bb00c206ef8d5a6b9d27eaad3bb7c38";
 
     let auth_k = subject_authority_key("space-s2a").unwrap();
     assert_eq!(auth_k, GOLDEN_AUTHORITY_KEY);
@@ -57,26 +67,9 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
     let soul_k =
         subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id).unwrap();
     assert_eq!(soul_k, GOLDEN_SOUL_SCOPE_KEY);
-    assert_eq!(
-        soul_k,
-        crate::store_internal::schema::subject_soul_scope_key(
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.soul_id,
-        )
-        .unwrap()
-    );
 
     let rel_k = relationship_source_scope_key(&owner.memory_space_id, "rel-1").unwrap();
     assert_eq!(rel_k, GOLDEN_REL_SCOPE_KEY);
-    assert_eq!(
-        rel_k,
-        crate::store_internal::schema::relationship_source_scope_key(
-            &owner.memory_space_id,
-            "rel-1",
-        )
-        .unwrap()
-    );
 
     let p_src = PerceptionSourceKey {
         subject_incarnation: 1,
@@ -88,16 +81,6 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
     let ep_k =
         perception_episode_storage_key("space-s2a", "subject:agent:alpha", &p_src, "ep-1").unwrap();
     assert_eq!(ep_k, GOLDEN_PERCEPTION_KEY);
-    assert_eq!(
-        ep_k,
-        crate::store_internal::perception::perception_episode_storage_key(
-            "space-s2a",
-            "subject:agent:alpha",
-            &p_src,
-            "ep-1",
-        )
-        .unwrap()
-    );
 
     assert_eq!(
         subject_soul_revision_material_key(
@@ -108,14 +91,7 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
             3,
         )
         .unwrap(),
-        crate::store_internal::schema::subject_soul_revision_material_key(
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.soul_id,
-            2,
-            3,
-        )
-        .unwrap()
+        GOLDEN_SOUL_MAT_KEY
     );
     assert_eq!(
         subject_soul_generation_tombstone_key(
@@ -125,13 +101,7 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
             1,
         )
         .unwrap(),
-        crate::store_internal::schema::subject_soul_generation_tombstone_key(
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.soul_id,
-            1,
-        )
-        .unwrap()
+        GOLDEN_SOUL_TOMB_KEY
     );
     assert_eq!(
         subject_soul_relationship_projection_key(
@@ -142,32 +112,16 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
             1,
         )
         .unwrap(),
-        crate::store_internal::schema::subject_soul_relationship_projection_key(
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.soul_id,
-            "rel-1",
-            1,
-        )
-        .unwrap()
+        GOLDEN_SOUL_REL_PROJ_KEY
     );
     assert_eq!(
         relationship_source_revision_key(&owner.memory_space_id, "rel-1", 1).unwrap(),
-        crate::store_internal::schema::relationship_source_revision_key(
-            &owner.memory_space_id,
-            "rel-1",
-            1,
-        )
-        .unwrap()
+        GOLDEN_REL_REV_KEY
     );
 
     // Opaque private_garden locator rejects unnormalized path and never leaks raw path in key.
     let pg_key = soul_layer_key(&owner, "private_garden", "notes/daily.md").unwrap();
-    assert_eq!(
-        pg_key,
-        crate::store_internal::schema::soul_layer::key(&owner, "private_garden", "notes/daily.md")
-            .unwrap()
-    );
+    assert_eq!(pg_key, GOLDEN_PG_KEY);
     assert!(!pg_key.contains("daily.md"));
     let valid_pg_doc = SubjectSoulOwnedDocumentV1::new(
         &owner,
@@ -357,42 +311,82 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
         .to_string()
         .contains("registered_root_missing"));
 
-    // Deferred source lineage positive & negative checks.
-    soul_store
-        .check_deferred_source_lineage(&[], &budget, ts, |_, _, _, _, _| Ok(()))
-        .unwrap();
+    // Deferred source lineage positive & negative checks via canonical single owner `deferred_codec`.
+    use crate::runtime::recall_store::manifests::{
+        GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
+        GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+    };
+
     let doc = sample_evidence_document(ts);
-    let ev_ref =
-        SubjectSoulSourceRefV1::Evidence(governed_evidence_source_ref_from_document(&doc).unwrap());
-    assert_eq!(
-        soul_store
-            .check_deferred_source_lineage(
-                std::slice::from_ref(&ev_ref),
-                &budget,
-                ts,
-                |_, _, _, _, _| Ok(())
-            )
-            .unwrap_err()
-            .class(),
-        Some(ErrorClass::Conflict)
-    );
-    storage
-        .commit(
-            WriteBatch::new("tx-put-evidence-1").with_mutation(Mutation::PutJson {
-                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                key: doc.physical_key.clone(),
-                value: serde_json::to_value(&doc).unwrap(),
-            }),
-        )
-        .unwrap();
-    soul_store
-        .check_deferred_source_lineage(
+    let claim = governed_evidence_source_ref_from_document(&doc).unwrap();
+    let ev_ref = SubjectSoulSourceRefV1::Evidence(claim.clone());
+    #[cfg(feature = "deferred-source-proof")]
+    {
+        use crate::runtime::subject_cognition::deferred_codec::check_deferred_source_lineage_in_storage;
+
+        check_deferred_source_lineage_in_storage(&storage, &[], &budget, ts).unwrap();
+        assert!(check_deferred_source_lineage_in_storage(
+            &storage,
             std::slice::from_ref(&ev_ref),
             &budget,
             ts,
-            |_, _, _, _, _| Ok(()),
+        )
+        .is_err());
+    }
+    let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc, &claim).unwrap();
+    let manifest = GovernedEvidenceSourceClaimManifest::build(
+        &doc.memory_space_id,
+        &doc.mounted_subject_id,
+        [binding],
+        budget.store_budget.kv_max_entries,
+    )
+    .unwrap();
+    storage
+        .commit(
+            WriteBatch::new("tx-put-evidence-1")
+                .with_mutation(Mutation::PutJson {
+                    namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                    key: doc.physical_key.clone(),
+                    value: serde_json::to_value(&doc).unwrap(),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    key: claim.physical_key.clone(),
+                    value: serde_json::to_value(&claim).unwrap(),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                    key: manifest.physical_key.clone(),
+                    value: serde_json::to_value(&manifest).unwrap(),
+                }),
         )
         .unwrap();
+    #[cfg(feature = "deferred-source-proof")]
+    {
+        use crate::runtime::subject_cognition::deferred_codec::check_deferred_source_lineage_in_storage;
+
+        check_deferred_source_lineage_in_storage(
+            &storage,
+            std::slice::from_ref(&ev_ref),
+            &budget,
+            ts,
+        )
+        .unwrap();
+        let mut wrong_claim = claim.clone();
+        wrong_claim.content_digest = format!("sha256:{}", "ff".repeat(32));
+        let wrong_ref = SubjectSoulSourceRefV1::Evidence(wrong_claim);
+        assert_eq!(
+            check_deferred_source_lineage_in_storage(
+                &storage,
+                std::slice::from_ref(&wrong_ref),
+                &budget,
+                ts,
+            )
+            .unwrap_err()
+            .class(),
+            Some(ErrorClass::Conflict)
+        );
+    }
 
     // B2 regression: unchanged read-only `JsonExact` precondition must NOT trigger withdrawal or pin head!
     let mut ro_batch =

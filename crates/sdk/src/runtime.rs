@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 pub(crate) mod governance_store;
 pub(crate) mod governed_indexes;
+#[allow(dead_code)]
+pub(crate) mod metric_events;
 #[cfg(not(feature = "target-esp"))]
 #[allow(dead_code)]
 pub(crate) mod perception_store;
@@ -10,6 +12,9 @@ pub(crate) mod procedural_store;
 #[cfg(not(feature = "target-esp"))]
 #[allow(dead_code)]
 pub(crate) mod recall_store;
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod scoped_adapters;
 #[allow(dead_code)]
 pub(crate) mod transcript_store;
 

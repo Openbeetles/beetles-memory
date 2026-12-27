@@ -60,32 +60,19 @@ mod facade {
     use bm_core::{Error, Result};
     use serde::{Deserialize, Serialize};
 
-    use crate::storage::error::StoreMutationBudgetReport;
-    use crate::storage::types::WriteCommitReport;
+    use crate::storage::error::StoreMutationBatchReport;
     use crate::storage::MemoryStorage;
 
     use super::cursor::MountCursorSeed;
 
     pub(crate) const OPS_STAGE: &str = "unified_transcript_store_ops";
 
-    /// Clean storage-backed mutation batch report mirroring `StoreMutationBatchReport`.
-    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptBatchCommitReport {
-        pub transaction_id: String,
-        pub admitted: bool,
-        pub committed: bool,
-        pub mutations: usize,
-        pub events: usize,
-        pub changed_json: usize,
-        pub changed_blobs: usize,
-        pub learning_work_enqueued: bool,
-        pub budget_report: StoreMutationBudgetReport,
-        pub event_ids: Vec<String>,
-    }
+    /// Unified single-source mutation batch report aliased from `storage::error`.
+    pub(crate) type TranscriptBatchCommitReport = StoreMutationBatchReport;
 
-    impl TranscriptBatchCommitReport {
+    impl StoreMutationBatchReport {
         pub(crate) fn from_commit(
-            report: WriteCommitReport,
+            report: crate::storage::types::WriteCommitReport,
             mutations: usize,
             events: usize,
             changed_json: usize,

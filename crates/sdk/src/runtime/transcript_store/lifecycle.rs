@@ -3,9 +3,9 @@
 
 use bm_core::budget::TranscriptGovernanceBudget;
 use bm_core::memory::{
-    ConversationKey, PrivateFactScope, TranscriptLifecycleGranularity, TranscriptLifecycleRequest,
-    TranscriptLifecycleState, TranscriptLifecycleTransition, TranscriptTurnHeader,
-    TranscriptTurnRecord,
+    ConversationKey, MemoryMutationOperationIdentity, PrivateFactScope,
+    TranscriptLifecycleGranularity, TranscriptLifecycleRequest, TranscriptLifecycleState,
+    TranscriptLifecycleTransition, TranscriptTurnHeader, TranscriptTurnRecord,
 };
 use bm_core::{Error, Result};
 
@@ -46,9 +46,18 @@ pub(crate) trait TranscriptLifecycleHooks {
         request: &TranscriptLifecycleRequest,
         mounted_subject_id: &str,
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
-    ) -> Result<LifecycleCascadeDelta> {
-        let _ = (snap, request, mounted_subject_id, changed_records);
-        Ok(LifecycleCascadeDelta::default())
+        operation: &MemoryMutationOperationIdentity,
+        batch: &mut WriteBatch,
+    ) -> Result<()> {
+        let _ = (
+            snap,
+            request,
+            mounted_subject_id,
+            changed_records,
+            operation,
+            batch,
+        );
+        Ok(())
     }
 }
 

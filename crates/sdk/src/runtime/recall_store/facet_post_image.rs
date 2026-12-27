@@ -386,39 +386,28 @@ pub(crate) fn validate_governed_owner_facet_closure_in_batch(
                     &head_key,
                     stage,
                 )?;
-                let (before_mk, before_mat) = match before_head.as_ref() {
-                    Some(h) if h.terminal_transition_ref.is_none() => {
-                        let mk = long_term_version_material_key(
-                            memory_space_id,
-                            memory_space_id,
-                            owner_ref,
-                            h.current_revision,
-                        )?;
-                        let mat =
-                            load_before(snap, LONG_TERM_VERSION_MATERIAL_NAMESPACE, &mk, stage)?;
-                        (mat.as_ref().map(|_| mk), mat)
-                    }
-                    _ => (None, None),
-                };
-                let (after_mk, after_mat) = match after_head.as_ref() {
-                    Some(h) if h.terminal_transition_ref.is_none() => {
-                        let mk = long_term_version_material_key(
-                            memory_space_id,
-                            memory_space_id,
-                            owner_ref,
-                            h.current_revision,
-                        )?;
-                        let mat = load_after(
+                let (before_mk, before_mat) = resolve_long_term_current_material(
+                    before_head.as_ref(),
+                    memory_space_id,
+                    owner_ref,
+                    stage,
+                    |mk| load_before(snap, LONG_TERM_VERSION_MATERIAL_NAMESPACE, mk, stage),
+                )?;
+                let (after_mk, after_mat) = resolve_long_term_current_material(
+                    after_head.as_ref(),
+                    memory_space_id,
+                    owner_ref,
+                    stage,
+                    |mk| {
+                        load_after(
                             snap,
                             &overlay,
                             LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                            &mk,
+                            mk,
                             stage,
-                        )?;
-                        (mat.as_ref().map(|_| mk), mat)
-                    }
-                    _ => (None, None),
-                };
+                        )
+                    },
+                )?;
                 let mat_image = LongTermMemoryVersionMaterialImage {
                     before_physical_key: before_mk,
                     before: before_mat,
@@ -506,4 +495,59 @@ pub(crate) fn validate_governed_owner_facet_closure_in_batch(
         ));
     }
     Ok(())
+}
+
+fn resolve_long_term_current_material<F>(
+    head: Option<&LongTermMemoryHeadManifest>,
+    memory_space_id: &str,
+    owner_ref: &GovernedMemoryOwnerRef,
+    stage: &'static str,
+    mut load_material: F,
+) -> Result<(Option<String>, Option<LongTermMemoryVersionMaterial>)>
+where
+    F: FnMut(&str) -> Result<Option<LongTermMemoryVersionMaterial>>,
+{
+    let Some(h) = head else {
+        return Ok((None, None));
+    };
+    if !h.validate_contract().accepted
+        || h.memory_space_id != memory_space_id
+        || h.factual_owner_id != memory_space_id
+        || h.owner_ref != *owner_ref
+    {
+        return Err(Error::config(
+            stage,
+            "long-term head has invalid contract, scope, or owner binding",
+        ));
+    }
+    if h.terminal_transition_ref.is_some() {
+        return Ok((None, None));
+    }
+    let retained = h
+        .retained_revision_digests
+        .iter()
+        .find(|entry| entry.owner_revision == h.current_revision)
+        .ok_or_else(|| Error::config(stage, "long-term head has no current retained material"))?;
+    let mk = long_term_version_material_key(
+        memory_space_id,
+        memory_space_id,
+        owner_ref,
+        h.current_revision,
+    )?;
+    let mat = load_material(&mk)?.ok_or_else(|| {
+        Error::config(stage, format!("long-term current material {mk} is missing"))
+    })?;
+    if !mat.validate_contract().accepted
+        || mat.memory_space_id != memory_space_id
+        || mat.factual_owner_id != memory_space_id
+        || mat.owner_ref != *owner_ref
+        || mat.owner_revision != h.current_revision
+        || mat.content_digest != retained.content_digest
+    {
+        return Err(Error::config(
+            stage,
+            format!("long-term current material {mk} differs from its exact head binding"),
+        ));
+    }
+    Ok((Some(mk), Some(mat)))
 }

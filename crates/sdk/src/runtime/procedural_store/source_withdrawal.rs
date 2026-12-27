@@ -531,6 +531,13 @@ fn collect_historical_application_sources(
     }
     for (ledger_key, value) in source_ledgers {
         let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(&value, STAGE)?;
+        ledger.validate()?;
+        if ledger.job_id != ledger_key {
+            return Err(Error::config(
+                STAGE,
+                "application ledger key differs from job identity",
+            ));
+        }
         if !targets.contains(&(
             ledger.identity.memory_space_id.as_str(),
             ledger.identity.mounted_subject_id.as_str(),
@@ -539,13 +546,6 @@ fn collect_historical_application_sources(
             ledger.identity.turn_id.as_str(),
         )) {
             continue;
-        }
-        ledger.validate()?;
-        if ledger.job_id != ledger_key {
-            return Err(Error::config(
-                STAGE,
-                "application ledger key differs from job identity",
-            ));
         }
         let job = read_job_in_snapshot(snap, &ledger.job_id)?
             .ok_or_else(|| Error::config(STAGE, "application ledger job is missing"))?;

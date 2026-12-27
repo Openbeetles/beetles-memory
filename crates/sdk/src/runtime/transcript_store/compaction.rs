@@ -314,6 +314,35 @@ pub(crate) fn visible_compaction_with_reader(
     Ok(Some(row))
 }
 
+pub(crate) fn visit_compaction_turns_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    key: &ConversationKey,
+    subject: &str,
+    first: u64,
+    through: u64,
+    mut visit: impl FnMut(TranscriptTurnRecord) -> Result<()>,
+) -> Result<()> {
+    if first > through {
+        return Ok(());
+    }
+    let (_, head, _) = load_conversation_recall_manifest_in_snapshot(snap, key, subject)?;
+    let head = head.ok_or_else(compaction_conflict)?;
+    for page in conversation_page_for_sequence(first)?..=conversation_page_for_sequence(through)? {
+        let headers = load_validated_page_headers_in_snapshot(snap, key, subject, &head, page)?;
+        let mut out = Vec::new();
+        for h in headers {
+            if (first..=through).contains(&h.turn_seq) {
+                out.push(load_and_project_turn_record_in_snapshot(snap, &h)?);
+            }
+        }
+        out.sort_by_key(|r| r.sequence);
+        for record in out {
+            visit(record)?;
+        }
+    }
+    Ok(())
+}
+
 impl TranscriptStore {
     pub(crate) fn compaction_source(
         &self,

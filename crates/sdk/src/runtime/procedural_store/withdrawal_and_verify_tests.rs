@@ -56,9 +56,7 @@ use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::runtime::recall_store::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
-use crate::runtime::transcript_store::lifecycle::{
-    LifecycleCascadeDelta, TranscriptLifecycleHooks,
-};
+use crate::runtime::transcript_store::lifecycle::TranscriptLifecycleHooks;
 use crate::runtime::transcript_store::TranscriptStore;
 use crate::storage::backend::{DomainMaintenanceHook, StorageSnapshot};
 use crate::storage::config::StoreBackendConfig;
@@ -406,15 +404,26 @@ impl TranscriptLifecycleHooks for ProceduralLifecycleTestHooks {
         request: &TranscriptLifecycleRequest,
         _mounted_subject_id: &str,
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
-    ) -> Result<LifecycleCascadeDelta> {
-        plan_transcript_learning_lifecycle_in_snapshot(
+        _operation: &bm_core::memory::MemoryMutationOperationIdentity,
+        batch: &mut crate::storage::types::WriteBatch,
+    ) -> Result<()> {
+        let delta = plan_transcript_learning_lifecycle_in_snapshot(
             snap,
             &self.scope,
             &self.budget,
             changed_records,
             request.transition,
             request.requested_at,
-        )
+        )?;
+        crate::runtime::soul_store::withdrawal::merge_json_preconditions(
+            &mut batch.preconditions,
+            delta.preconditions,
+        )?;
+        batch.mutations.extend(delta.mutations);
+        if delta.privilege != crate::storage::types::WritePrivilege::Standard {
+            batch.privilege = delta.privilege;
+        }
+        Ok(())
     }
 }
 
@@ -2873,5 +2882,97 @@ fn procedural_domain_verifier_propagates_storage_io_errors() {
     assert!(
         matches!(err, Error::Storage { .. }),
         "expected Error::Storage, got {err:?}"
+    );
+}
+
+#[test]
+fn non_target_application_ledger_key_mismatch_fails_closed_before_target_filter() {
+    let storage = open_in_memory();
+    let now = current_unix_secs();
+    let (budget, scope, _, job, _, _, _, _, _) = seed_healthy_procedural_store(&storage, now);
+    let src_id = job.feedback_source().unwrap().identity.clone();
+    let conv_key = ConversationKey::new(
+        &src_id.memory_space_id,
+        &src_id.channel_id,
+        &src_id.conversation_id,
+    )
+    .unwrap();
+    let turn_key = TranscriptTurnHeader::storage_key_for(
+        &conv_key,
+        &src_id.mounted_subject_id,
+        &src_id.turn_id,
+    );
+    let rec = storage
+        .with_snapshot(|snap| {
+            let raw = snap
+                .get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
+                .unwrap();
+            let hdr: TranscriptTurnHeader = decode(&raw, "test")?;
+            crate::runtime::transcript_store::keyring_and_pages::load_and_project_turn_record_in_snapshot(snap, &hdr)
+        })
+        .unwrap();
+
+    // Build a canonically valid application ledger for a DIFFERENT (non-target) turn
+    // and store it under `job.job_id`, so `ledger.validate()` succeeds AND `ledger.identity`
+    // is outside `targets`, proving `ledger.job_id != ledger_key` fails closed BEFORE `!targets.contains`.
+    let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 = storage
+        .with_snapshot(|snap| {
+            let raw = snap
+                .get_json(
+                    PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                    &job.job_id,
+                )?
+                .unwrap();
+            decode(&raw, "test")
+        })
+        .unwrap();
+    let mut other_src = job.feedback_source().unwrap().clone();
+    other_src.identity.turn_id = "turn:non-target-other".into();
+    let other_job = ProceduralFeedbackJobV2::pending_work(
+        bm_core::memory::ProceduralLearningWorkV1::Feedback { source: other_src },
+        job.max_attempts,
+        job.created_at,
+    )
+    .unwrap();
+    let other_ledger = bm_core::memory::ProceduralFeedbackApplicationLedgerV3::build(
+        &other_job,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        ledger.validity_epoch,
+        ledger.validity_reconciliation_job_id.clone(),
+        ledger.completed_at,
+    )
+    .unwrap();
+    other_ledger.validate().unwrap();
+    assert_ne!(other_ledger.job_id, job.job_id);
+    storage
+        .commit(
+            WriteBatch::new("tamper-non-target-ledger").with_mutation(put_json(
+                PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                &job.job_id,
+                encode(&other_ledger, "test").unwrap(),
+            )),
+        )
+        .unwrap();
+
+    let err = storage
+        .with_snapshot(|snap| {
+            plan_transcript_learning_lifecycle_in_snapshot(
+                snap,
+                &scope,
+                &budget,
+                &[(rec.clone(), rec.clone())],
+                TranscriptLifecycleTransition::DeleteRaw,
+                now + 2,
+            )
+        })
+        .err()
+        .expect("mismatched non-target ledger key MUST fail closed before target filter");
+    assert!(
+        err.to_string()
+            .contains("application ledger key differs from job identity"),
+        "unexpected error: {err}"
     );
 }

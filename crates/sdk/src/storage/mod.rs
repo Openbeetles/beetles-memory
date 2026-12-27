@@ -68,7 +68,7 @@ use crate::storage::sqlite::SqliteBackend;
 #[cfg(not(feature = "target-esp"))]
 use crate::storage::types::{StoreSnapshot, WriteBatch, WriteCommitReport};
 
-/// Primary crate-internal storage coordinator replacing the legacy `StorePlatform` mega-facade.
+/// Primary crate-internal storage coordinator over pluggable persistence backends.
 #[cfg(not(feature = "target-esp"))]
 #[derive(Clone)]
 pub(crate) struct MemoryStorage {
@@ -131,6 +131,26 @@ impl MemoryStorage {
             #[cfg(feature = "sqlite-store")]
             sqlite_backend,
         })
+    }
+
+    /// Wraps a virtual/overlaid `StorageBackend` (intentionally sets `sqlite_backend: None` so
+    /// staged SQLite ATTACH cannot bypass an overlay).
+    pub(crate) fn from_backend(
+        config: StoreBackendConfig,
+        budget_authority: Arc<RuntimeBudgetAuthority>,
+        backend: Arc<dyn StorageBackend>,
+    ) -> Self {
+        Self {
+            config,
+            budget_authority,
+            backend,
+            #[cfg(feature = "sqlite-store")]
+            sqlite_backend: None,
+        }
+    }
+
+    pub(crate) fn shares_engine_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.backend, &other.backend)
     }
 
     pub(crate) fn config(&self) -> &StoreBackendConfig {

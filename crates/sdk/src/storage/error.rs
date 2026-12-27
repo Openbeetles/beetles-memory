@@ -86,6 +86,18 @@ impl StoreRepairReport {
             findings: vec![finding.into()],
         }
     }
+
+    pub fn quota_pressure(
+        plane: impl Into<String>,
+        attempted: usize,
+        limit: usize,
+        operation: impl Into<String>,
+        pressure_after_import: bool,
+    ) -> Self {
+        StoreQuotaViolation::new(plane, attempted, limit, operation)
+            .with_pressure_after_import(pressure_after_import)
+            .to_repair_report()
+    }
 }
 
 impl Default for StoreRepairReport {
@@ -240,4 +252,19 @@ pub struct StoreMutationBudgetReport {
     pub event_rows_after: usize,
     pub in_memory: Option<InMemoryMutationCapacity>,
     pub sqlite: Option<SqliteMutationCapacity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMutationBatchReport {
+    pub transaction_id: String,
+    pub admitted: bool,
+    pub committed: bool,
+    pub mutations: usize,
+    pub events: usize,
+    pub changed_json: usize,
+    pub changed_blobs: usize,
+    #[serde(skip)]
+    pub(crate) learning_work_enqueued: bool,
+    pub budget_report: StoreMutationBudgetReport,
+    pub event_ids: Vec<String>,
 }

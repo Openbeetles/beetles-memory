@@ -32,7 +32,8 @@ use super::keyring_and_pages::{
     plan_conversation_page, plan_query_keyring_in_snapshot,
 };
 use super::keys::{
-    scoped_task_artifact_prefix, transcript_attr_storage_key_prefix, GatewayResponseTurnMapRecord,
+    hash_serializable, scoped_task_artifact_prefix, transcript_attr_storage_key_prefix,
+    GatewayResponseTurnMapRecord,
 };
 use super::lifecycle::{
     reject_explicit_forbidden_restore, retract_compaction_in_snapshot, TranscriptLifecycleHooks,
@@ -669,15 +670,6 @@ impl TranscriptStore {
                 &mut mutations,
             )?;
 
-            let cascade = hooks.plan_cross_plane_withdrawal(
-                snap,
-                request,
-                mounted_subject_id,
-                &changed_records,
-            )?;
-            merge_preconditions(&mut preconditions, cascade.preconditions)?;
-            mutations.extend(cascade.mutations);
-
             let intent_bytes =
                 bm_core::compact_runtime::json::to_vec(&(request, &affected_turn_ids, now_secs))
                     .map_err(|e| Error::config("transcript_lifecycle_plan", e.to_string()))?;
@@ -703,9 +695,18 @@ impl TranscriptStore {
                 intent_digest: &intent_digest,
             };
             let tx_seed = format!("transcript-lifecycle:{}:{now_secs}", key.conversation_id);
-            let mut batch = WriteBatch::new(tx_seed.clone()).with_privilege(cascade.privilege);
+            let tx_id = hash_serializable("v32_durable_tx_v1", &(&tx_seed, identity.storage_key()))?;
+            let mut batch = WriteBatch::new(tx_id);
             batch.preconditions = preconditions;
             batch.mutations = mutations;
+            hooks.plan_cross_plane_withdrawal(
+                snap,
+                request,
+                mounted_subject_id,
+                &changed_records,
+                &identity,
+                &mut batch,
+            )?;
             crate::runtime::recall_store::evidence_and_bindings::append_recall_owner_scope_binding_closure(
                 snap,
                 &key.memory_space_id,
@@ -719,6 +720,7 @@ impl TranscriptStore {
                 batch.mutations.len(),
                 now_secs,
             )?;
+            debug_assert_eq!(batch.transaction_id, spec.receipt.transaction_id);
             batch = batch.with_idempotency(spec);
 
             let report = TranscriptLifecycleReport {

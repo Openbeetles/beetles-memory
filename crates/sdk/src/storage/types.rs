@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 
 use bm_core::budget::MutationOperationReceiptQuota;
+use bm_core::compact_runtime::digest::DeterministicSha256;
+use bm_core::memory::authorization::SubjectAuthorityRoot;
 use bm_core::memory::MemoryMutationReceipt;
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -138,6 +140,18 @@ pub struct MemoryStoreEvent {
 }
 
 impl MemoryStoreEvent {
+    pub(crate) fn authority_changed(root: &SubjectAuthorityRoot, now: u64) -> Self {
+        Self::new(
+            format!("subject-authority:{}", root.digest),
+            MemoryStoreEventKind::MemoryPolicy,
+            StoreEventScope::system("subject_authority_changed")
+                .with_memory_space(root.registry.memory_space_id.clone()),
+            now,
+        )
+        .with_content_hash(root.digest.clone())
+        .with_payload("revision", root.revision.to_string())
+    }
+
     pub fn new(
         event_id: impl Into<String>,
         kind: MemoryStoreEventKind,
@@ -376,4 +390,70 @@ pub struct StoreSnapshot {
     pub json: BTreeMap<String, BTreeMap<String, Value>>,
     pub blobs: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     pub events: Vec<MemoryStoreEvent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoreSnapshotExportReport {
+    pub schema_id: String,
+    pub json_docs: usize,
+    pub blobs: usize,
+    pub events: usize,
+    pub state_fingerprint: String,
+    pub event_fingerprint: String,
+}
+
+impl StoreSnapshot {
+    pub fn export_report(&self) -> StoreSnapshotExportReport {
+        StoreSnapshotExportReport {
+            schema_id: self.schema_id.clone(),
+            json_docs: self.json.values().map(BTreeMap::len).sum(),
+            blobs: self.blobs.values().map(BTreeMap::len).sum(),
+            events: self.events.len(),
+            state_fingerprint: self.state_fingerprint(),
+            event_fingerprint: self.event_fingerprint(),
+        }
+    }
+
+    pub fn state_fingerprint(&self) -> String {
+        let mut h = DeterministicSha256::with_domain("store_snapshot_state_v1");
+        h.write_usize(self.json.values().map(BTreeMap::len).sum());
+        for (ns, docs) in &self.json {
+            for (k, v) in docs {
+                h.write_str(ns);
+                h.write_str(k);
+                h.write_str(&bm_core::compact_runtime::json::to_string(v).unwrap_or_default());
+            }
+        }
+        h.write_usize(self.blobs.values().map(BTreeMap::len).sum());
+        for (ns, blobs) in &self.blobs {
+            for (k, bytes) in blobs {
+                h.write_str(ns);
+                h.write_str(k);
+                h.write_bytes(bytes);
+            }
+        }
+        h.finish_hex32()
+    }
+
+    pub fn event_fingerprint(&self) -> String {
+        let mut h = DeterministicSha256::with_domain("store_snapshot_event_v1");
+        h.write_usize(self.events.len());
+        for e in &self.events {
+            h.write_str(&e.event_id);
+            h.write_str(&e.kind_name);
+            h.write_str(&e.scope.agent_id);
+            h.write_str(&e.scope.owner_id);
+            h.write_str(&e.scope.memory_space_id);
+            h.write_str(&e.scope.subject_id);
+            h.write_opt_str(e.scope.conversation_id.as_deref());
+            h.write_str(&e.scope.channel);
+            h.write_str(&e.scope.chat_id);
+            h.write_str(&e.plane);
+            h.write_str(&e.record_key);
+            h.write_str(&e.content_hash);
+            h.write_u32(e.schema_version);
+            h.write_u64(e.timestamp_unix_secs);
+        }
+        h.finish_hex32()
+    }
 }

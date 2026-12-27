@@ -1,8 +1,6 @@
-//! Source withdrawal (transcript, visual, governed evidence) & deferred source lineage verification.
+//! Source withdrawal (transcript, visual, governed evidence) for `SoulStore`.
 
 use std::collections::BTreeMap;
-#[cfg(any(test, feature = "deferred-source-proof"))]
-use std::collections::BTreeSet;
 
 use bm_core::budget::RuntimeBudgetReport;
 use bm_core::memory::{
@@ -14,17 +12,9 @@ use bm_core::memory::{
     SubjectSoulRetainedMaterialV1, SubjectSoulScopeManifestV1, SubjectSoulSourceRefV1,
     SubjectSoulSourceWithdrawalIntentV1, SubjectSoulVerifiedSnapshotV1,
 };
-#[cfg(any(test, feature = "deferred-source-proof"))]
-use bm_core::memory::{
-    PerceptionEpisodeSourceRef, TranscriptTurnHeader, SUBJECT_SOUL_MAX_SOURCE_LINEAGE,
-};
 use bm_core::{Error, Result};
 use serde_json::Value;
 
-#[cfg(any(test, feature = "deferred-source-proof"))]
-use crate::runtime::soul_store::current_unix_secs;
-#[cfg(any(test, feature = "deferred-source-proof"))]
-use crate::runtime::soul_store::keys::subject_soul_source_address;
 use crate::runtime::soul_store::keys::{
     subject_soul_scope_key, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
@@ -34,8 +24,6 @@ use crate::runtime::soul_store::read::{
 };
 use crate::runtime::soul_store::write::{SubjectSoulStoreMutationPlan, SubjectSoulStorePostImage};
 use crate::runtime::soul_store::{SoulStore, SubjectSoulStoreFailure};
-#[cfg(any(test, feature = "deferred-source-proof"))]
-use crate::storage::backend::StorageSnapshot;
 use crate::storage::schema::{
     is_relationship_protected_namespace, is_soul_protected_namespace,
     is_subject_authority_namespace,
@@ -45,8 +33,6 @@ use crate::storage::types::{
     WritePrivilege,
 };
 
-#[cfg(any(test, feature = "deferred-source-proof"))]
-const DEFERRED_STAGE: &str = "deferred_source_lineage";
 const WITHDRAWAL_STAGE: &str = "subject_soul_source_withdrawal";
 
 fn closure_err(msg: impl Into<String>) -> Error {
@@ -435,105 +421,5 @@ impl SoulStore {
             batch.privilege = WritePrivilege::SoulGovernance;
         }
         Ok(true)
-    }
-
-    /// Re-verifies deferred source lineage (Evidence + Transcript + Perception) inside a single
-    /// point-in-time `MemoryStorage` snapshot so original causes and retention controls never skew.
-    ///
-    /// `check_visual_policy` is injected by the caller (`perception_store`) so `soul_store`
-    /// keeps zero coupling to perception internals while still executing inside the exact same snapshot.
-    #[cfg(any(test, feature = "deferred-source-proof"))]
-    pub(crate) fn check_deferred_source_lineage<F>(
-        &self,
-        sources: &[SubjectSoulSourceRefV1],
-        budget: &RuntimeBudgetReport,
-        now: u64,
-        mut check_visual_policy: F,
-    ) -> Result<()>
-    where
-        F: FnMut(
-            &dyn StorageSnapshot,
-            &str,
-            &str,
-            u64,
-            &BTreeSet<&PerceptionEpisodeSourceRef>,
-        ) -> Result<()>,
-    {
-        let unavailable = || Error::conflict(DEFERRED_STAGE, "deferred source unavailable");
-        budget.validate_for_admission(current_unix_secs())?;
-        if now == 0 || sources.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
-            return Err(unavailable());
-        }
-        let Some(first) = sources.first() else {
-            return Ok(());
-        };
-        let mut transcripts = Vec::new();
-        let mut documents = BTreeMap::new();
-        let mut visual = BTreeSet::new();
-        for source in sources {
-            if source.memory_space_id() != first.memory_space_id()
-                || source.subject_id() != first.subject_id()
-            {
-                return Err(unavailable());
-            }
-            match source {
-                SubjectSoulSourceRefV1::Evidence(expected) => {
-                    let (_, key) = subject_soul_source_address(source)?;
-                    if documents.insert(key, expected).is_some() {
-                        return Err(unavailable());
-                    }
-                }
-                SubjectSoulSourceRefV1::Transcript(_) => {
-                    transcripts.push((subject_soul_source_address(source)?, source));
-                }
-                SubjectSoulSourceRefV1::Perception(expected) => {
-                    if !visual.insert(expected) {
-                        return Err(unavailable());
-                    }
-                }
-            }
-        }
-
-        self.storage.with_snapshot(|snap| {
-            for (owner_key, expected) in &documents {
-                let raw = snap
-                    .get_json(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, owner_key)?
-                    .ok_or_else(unavailable)?;
-                validate_evidence_source(&raw, expected).map_err(|_| unavailable())?;
-            }
-
-            let mut bound = BTreeSet::new();
-            for ((ns, key), expected_src) in &transcripts {
-                let raw = snap.get_json(ns, key)?.ok_or_else(unavailable)?;
-                let header: TranscriptTurnHeader =
-                    bm_core::compact_runtime::json::from_value(raw).map_err(|_| unavailable())?;
-                let closure = SubjectSoulSourceRefV1::closure_from_turn_header(&header)
-                    .map_err(|_| unavailable())?;
-                if !closure.contains(*expected_src) {
-                    return Err(unavailable());
-                }
-                for src in closure {
-                    if !sources.contains(&src) {
-                        return Err(unavailable());
-                    }
-                    bound.insert(src);
-                }
-            }
-            if bound.len() != transcripts.len() + visual.len() {
-                return Err(unavailable());
-            }
-
-            if !visual.is_empty() {
-                check_visual_policy(
-                    snap,
-                    first.memory_space_id(),
-                    first.subject_id(),
-                    now,
-                    &visual,
-                )
-                .map_err(|_| unavailable())?;
-            }
-            Ok(())
-        })
     }
 }

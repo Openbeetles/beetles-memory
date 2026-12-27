@@ -73,7 +73,7 @@ fn sample_evidence_doc(
         body: "Evidence note observed during verification".to_string(),
     }];
     let body = "Evidence note observed during verification".to_string();
-    let source_locator = "notes/s2b.md".to_string();
+    let source_locator = format!("notes/{doc_id}.md");
     let canonical_evidence_group = canonical_recall_evidence_group("group-s2b");
     let content_digest = governed_evidence_document_content_digest(
         &source_locator,
@@ -867,20 +867,182 @@ fn procedural_read_fence_and_corrupt_validity_fail_closed() {
     );
 
     // R2-MEDIUM-2: non-adjacent duplicate claim_physical_key in GovernedEvidenceSourceClaimManifest MUST fail
-    let doc_a = sample_evidence_doc("space-a", "subject-1", "doc-a", 1000);
-    let doc_b = sample_evidence_doc("space-a", "subject-1", "doc-b", 1001);
-    let doc_c = sample_evidence_doc("space-a", "subject-1", "doc-c", 1002);
-    let claim_a = governed_evidence_source_ref_from_document(&doc_a).unwrap();
-    let claim_b = governed_evidence_source_ref_from_document(&doc_b).unwrap();
-    let claim_c = governed_evidence_source_ref_from_document(&doc_c).unwrap();
-    let b_a = GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc_a, &claim_a).unwrap();
-    let b_b = GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc_b, &claim_b).unwrap();
-    let mut b_c = GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc_c, &claim_c).unwrap();
-    // Point doc_c's claim_physical_key at claim_a (non-adjacent to doc_a once sorted by owner_physical_key)
-    b_c.claim_physical_key = b_a.claim_physical_key.clone();
+    let mut docs = vec![
+        sample_evidence_doc("space-a", "subject-1", "doc-a", 1000),
+        sample_evidence_doc("space-a", "subject-1", "doc-b", 1001),
+        sample_evidence_doc("space-a", "subject-1", "doc-c", 1002),
+    ];
+    docs.sort_by(|l, r| l.physical_key.cmp(&r.physical_key));
+    let (doc_lo, doc_mid, doc_hi) = (&docs[0], &docs[1], &docs[2]);
+    let claim_lo = governed_evidence_source_ref_from_document(doc_lo).unwrap();
+    let claim_mid = governed_evidence_source_ref_from_document(doc_mid).unwrap();
+    let claim_hi = governed_evidence_source_ref_from_document(doc_hi).unwrap();
+    let b_lo = GovernedEvidenceOwnerClaimBinding::from_document_claim(doc_lo, &claim_lo).unwrap();
+    let b_mid =
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(doc_mid, &claim_mid).unwrap();
+    // Re-sign b_hi cleanly with b_lo's claim_physical_key (guaranteed non-adjacent across doc_mid)
+    // so b_hi.validate() and owner_claim_bindings.windows(2) both pass and claim_keys.windows(2) rejects.
+    let b_hi = GovernedEvidenceOwnerClaimBinding::new(
+        doc_hi.physical_key.clone(),
+        b_lo.claim_physical_key.clone(),
+        doc_hi.owner_revision,
+        doc_hi.source_revision,
+        doc_hi.content_digest.clone(),
+        super::evidence_manifest::GovernedEvidenceOwnerClaimMetadata {
+            owner_incarnation: doc_hi.owner_incarnation,
+            document_id: doc_hi.document_id.clone(),
+            scope: doc_hi.scope,
+            collection_id: doc_hi.collection_id.clone(),
+            logical_document_id: doc_hi.logical_document_id.clone(),
+            part_index: doc_hi.part_index,
+            part_count: doc_hi.part_count,
+            source_kind: doc_hi.source_kind,
+            source_locator_digest: claim_hi.source_locator_digest.clone(),
+            privacy: doc_hi.privacy,
+            valid_from: doc_hi.valid_from,
+            valid_until: doc_hi.valid_until,
+            updated_at: doc_hi.updated_at,
+        },
+    )
+    .unwrap();
+    b_hi.validate().unwrap();
+    assert_ne!(b_lo.claim_physical_key, b_mid.claim_physical_key);
+    let dup_err =
+        GovernedEvidenceSourceClaimManifest::build("space-a", "subject-1", [b_lo, b_mid, b_hi], 16)
+            .unwrap_err();
     assert!(
-        GovernedEvidenceSourceClaimManifest::build("space-a", "subject-1", [b_a, b_b, b_c], 16)
-            .is_err(),
-        "Non-adjacent duplicate claim_physical_key MUST be rejected"
+        dup_err.to_string().contains("duplicate claim physical key"),
+        "Expected duplicate claim physical key rejection, got: {dup_err}"
+    );
+}
+
+#[test]
+fn non_terminal_long_term_head_missing_or_mismatched_material_fails_closed() {
+    use bm_core::memory::{
+        build_long_term_memory_facet_index_doc, long_term_version_head_key,
+        long_term_version_material_key, plan_long_term_memory_upsert, LongTermMemoryDraft,
+        LongTermMemoryEntryPlan, LongTermMemoryHeadManifest, LongTermMemoryKind,
+        LongTermMemoryProvenance, LongTermMemoryRetainedRevisionDigest,
+        LongTermMemoryVersionMaterial, MemorySubjectVisibilityPolicy,
+        LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    };
+
+    let store = open_store();
+    let space = "space-a";
+    let ts = 1_700_000_000;
+    let draft = LongTermMemoryDraft {
+        kind: LongTermMemoryKind::Fact,
+        topic: "coffee preference".to_string(),
+        content: "User prefers dark espresso in the morning".to_string(),
+        keywords: vec!["coffee".to_string()],
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        source_chat_id: Some("chat-1".to_string()),
+        source_type: None,
+        source_scope: None,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::ProgramMemoryCanonical),
+        confidence: None,
+        freshness: None,
+        stale_hint: None,
+        supporting_citations: vec!["synthetic:coffee".to_string()],
+        canonical_entities: Vec::new(),
+        evidence_count: Some(1),
+        observed_at: Some(ts),
+        source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
+    };
+    let entry = match plan_long_term_memory_upsert(None, &draft, ts, None) {
+        LongTermMemoryEntryPlan::Created(entry) | LongTermMemoryEntryPlan::Updated(entry) => entry,
+        other => panic!("expected Created/Updated LT entry, got {other:?}"),
+    };
+    let material = LongTermMemoryVersionMaterial::from_current_projection(
+        space,
+        space,
+        &entry,
+        ts,
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    let head = LongTermMemoryHeadManifest {
+        schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+        memory_space_id: space.to_string(),
+        factual_owner_id: space.to_string(),
+        owner_ref: material.owner_ref.clone(),
+        current_revision: material.owner_revision,
+        retained_revision_digests: vec![LongTermMemoryRetainedRevisionDigest {
+            owner_revision: material.owner_revision,
+            content_digest: material.content_digest.clone(),
+        }],
+        terminal_transition_ref: None,
+        manifest_revision: 1,
+    };
+    let owner_ref = head.owner_ref.clone();
+    let head_key = long_term_version_head_key(space, space, &owner_ref).unwrap();
+    let mat_key = long_term_version_material_key(space, space, &owner_ref, 1).unwrap();
+    let facet = build_long_term_memory_facet_index_doc(
+        &entry,
+        space.to_string(),
+        vec![space.to_string()],
+        1,
+    )
+    .unwrap();
+    let facet_key =
+        bm_core::memory::scoped_memory_facet_owner_storage_key(space, space, &owner_ref).unwrap();
+
+    // Case 1: non-terminal head exists in batch, material is missing -> MUST fail closed
+    let mut missing_mat_batch = WriteBatch::new("lt-missing-mat");
+    missing_mat_batch.mutations.push(Mutation::PutJson {
+        namespace: super::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+        key: head_key.clone(),
+        value: serde_json::to_value(&head).unwrap(),
+    });
+    missing_mat_batch.mutations.push(Mutation::PutJson {
+        namespace: bm_core::memory::MEMORY_FACET_INDEX_NAMESPACE.to_string(),
+        key: facet_key.clone(),
+        value: serde_json::to_value(&facet).unwrap(),
+    });
+    let err_missing = store
+        .storage()
+        .with_snapshot(|snap| {
+            super::facet_post_image::validate_governed_owner_facet_closure_in_batch(
+                snap,
+                space,
+                space,
+                &missing_mat_batch,
+            )
+        })
+        .unwrap_err();
+    assert!(
+        err_missing.to_string().contains("is missing"),
+        "expected missing material error, got: {err_missing}"
+    );
+
+    // Case 2: material exists but content_digest differs from head's retained revision -> MUST fail closed
+    let mut bad_material = material;
+    bad_material.content_digest = format!("sha256:{}", "ff".repeat(32));
+    let mut mismatch_batch = missing_mat_batch;
+    mismatch_batch.mutations.push(Mutation::PutJson {
+        namespace: super::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+        key: mat_key,
+        value: serde_json::to_value(&bad_material).unwrap(),
+    });
+    let err_mismatch = store
+        .storage()
+        .with_snapshot(|snap| {
+            super::facet_post_image::validate_governed_owner_facet_closure_in_batch(
+                snap,
+                space,
+                space,
+                &mismatch_batch,
+            )
+        })
+        .unwrap_err();
+    assert!(
+        err_mismatch
+            .to_string()
+            .contains("differs from its exact head binding")
+            || err_mismatch.to_string().contains("head"),
+        "expected head/material binding mismatch error, got: {err_mismatch}"
     );
 }

@@ -136,15 +136,7 @@ pub(crate) fn validate_subject_authority_entry(address: &str, value: &Value) -> 
 }
 
 pub(crate) fn authority_changed_event(root: &SubjectAuthorityRoot, now: u64) -> MemoryStoreEvent {
-    MemoryStoreEvent::new(
-        format!("subject-authority:{}", root.digest),
-        MemoryStoreEventKind::MemoryPolicy,
-        StoreEventScope::system("subject_authority_changed")
-            .with_memory_space(root.registry.memory_space_id.clone()),
-        now,
-    )
-    .with_content_hash(root.digest.clone())
-    .with_payload("revision", root.revision.to_string())
+    MemoryStoreEvent::authority_changed(root, now)
 }
 
 fn sharing_publication_event(journal: &Journal, now: u64) -> MemoryStoreEvent {

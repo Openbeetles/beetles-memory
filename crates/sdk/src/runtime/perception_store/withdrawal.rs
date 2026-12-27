@@ -199,114 +199,160 @@ impl PerceptionStore {
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
         material_mutations: &[Mutation],
     ) -> Result<(Vec<Mutation>, Vec<Precondition>)> {
-        let mut out = (Vec::new(), Vec::new());
         self.storage.with_snapshot(|snap| {
-            let mut changed = BTreeMap::<String, (PerceptionSourceDependentsRootV1, Value)>::new();
-            for (before, after) in changed_records {
-                if !after.perception_source_uses.is_empty() {
-                    continue;
-                }
-                let owner_key = TranscriptTurnHeader::storage_key_for(
-                    &before.key,
-                    &before.subject,
-                    &before.turn_id,
-                );
-                let before_digest = CanonicalTurnCommitmentV1::from_turn_record(before)?
-                    .perception_dependent_digest(before.lifecycle_state)?;
-                for use_ref in &before.perception_source_uses {
-                    let key = load_root_for_update(snap, &mut changed, &use_ref.source)?;
-                    let (root, _) = changed.get_mut(&key).expect("root inserted above");
-                    let prior_len = root.edges.len();
-                    root.edges.retain(|edge| {
-                        !(edge.kind == PerceptionSourceDependentKindV1::TranscriptTurn
-                            && edge.owner_key == owner_key
-                            && edge.owner_revision == Some(before.sequence)
-                            && edge.content_digest == before_digest)
-                    });
-                    if root.edges.len() + 1 != prior_len {
-                        return Err(invalid("exact Transcript edge is missing or duplicated"));
-                    }
-                }
-            }
-            for mutation in material_mutations {
-                let (owner_key, material, inserting) = match mutation {
-                    Mutation::PutJson {
-                        namespace,
-                        key,
-                        value,
-                    } if namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE => (
-                        key,
-                        bm_core::compact_runtime::json::from_value_ref::<
-                            LongTermMemoryVersionMaterial,
-                        >(value)
-                        .map_err(|error| invalid(error.to_string()))?,
-                        true,
-                    ),
-                    Mutation::DeleteJson { namespace, key }
-                        if namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
-                    {
-                        let value = snap
-                            .get_json(namespace, key)?
-                            .ok_or_else(|| invalid("deleted visual material is missing"))?;
-                        (
-                            key,
-                            bm_core::compact_runtime::json::from_value::<
-                                LongTermMemoryVersionMaterial,
-                            >(value)
-                            .map_err(|error| invalid(error.to_string()))?,
-                            false,
-                        )
-                    }
-                    _ => continue,
-                };
-                for source in &material.governed_content.perception_sources {
-                    let key = load_root_for_update(snap, &mut changed, source)?;
-                    let (root, _) = changed.get_mut(&key).expect("root inserted above");
-                    let edge = PerceptionSourceDependentEdgeV1 {
-                        kind: PerceptionSourceDependentKindV1::LongTermOwnerRevision,
-                        memory_space_id: source.memory_space_id.clone(),
-                        subject_id: source.subject_id.clone(),
-                        relationship_id: source.relationship_id.clone(),
-                        owner_key: owner_key.clone(),
-                        owner_revision: Some(material.owner_revision),
-                        content_digest: format!("sha256:{}", material.content_digest),
-                    };
-                    edge.validate_for(source)?;
-                    if inserting {
-                        if root.edges.contains(&edge) {
-                            return Err(invalid("visual long-term material edge already exists"));
-                        }
-                        root.edges.push(edge);
-                    } else {
-                        let prior_len = root.edges.len();
-                        root.edges.retain(|candidate| candidate != &edge);
-                        if root.edges.len() + 1 != prior_len {
-                            return Err(invalid(
-                                "visual long-term material edge is missing or duplicated",
-                            ));
-                        }
-                    }
-                }
-            }
-            for (key, (root, before)) in changed {
-                let next = PerceptionSourceDependentsRootV1::new(root.source, root.edges)?;
-                out.1.push(Precondition::JsonExact {
-                    namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
-                    key: key.clone(),
-                    expected: before,
-                });
-                out.0.push(Mutation::PutJson {
-                    namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
-                    key,
-                    value: bm_core::compact_runtime::json::to_value(next)
-                        .map_err(|error| invalid(error.to_string()))?,
-                });
-            }
-            Ok(())
-        })?;
-        Ok(out)
+            plan_perception_transcript_withdrawal_in_snapshot(
+                snap,
+                changed_records,
+                material_mutations,
+            )
+        })
     }
+}
 
+pub(crate) fn plan_perception_transcript_withdrawal_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+    material_mutations: &[Mutation],
+) -> Result<(Vec<Mutation>, Vec<Precondition>)> {
+    let mut out = (Vec::new(), Vec::new());
+    let mut changed = BTreeMap::<String, (PerceptionSourceDependentsRootV1, Value)>::new();
+    for (before, after) in changed_records {
+        if before.perception_source_uses.is_empty() {
+            continue;
+        }
+        let owner_key =
+            TranscriptTurnHeader::storage_key_for(&before.key, &before.subject, &before.turn_id);
+        let before_digest = CanonicalTurnCommitmentV1::from_turn_record(before)?
+            .perception_dependent_digest(before.lifecycle_state)?;
+        if after.perception_source_uses.is_empty() {
+            for use_ref in &before.perception_source_uses {
+                let key = load_root_for_update(snap, &mut changed, &use_ref.source)?;
+                let (root, _) = changed.get_mut(&key).expect("root inserted above");
+                let prior_len = root.edges.len();
+                root.edges.retain(|edge| {
+                    !(edge.kind == PerceptionSourceDependentKindV1::TranscriptTurn
+                        && edge.owner_key == owner_key
+                        && edge.owner_revision == Some(before.sequence)
+                        && edge.content_digest == before_digest)
+                });
+                if root.edges.len() + 1 != prior_len {
+                    return Err(invalid("exact Transcript edge is missing or duplicated"));
+                }
+            }
+        } else {
+            let after_digest = CanonicalTurnCommitmentV1::from_turn_record(after)?
+                .perception_dependent_digest(after.lifecycle_state)?;
+            if before_digest == after_digest {
+                continue;
+            }
+            for use_ref in &before.perception_source_uses {
+                let key = load_root_for_update(snap, &mut changed, &use_ref.source)?;
+                let (root, _) = changed.get_mut(&key).expect("root inserted above");
+                let prior_len = root.edges.len();
+                root.edges.retain(|edge| {
+                    !(edge.kind == PerceptionSourceDependentKindV1::TranscriptTurn
+                        && edge.owner_key == owner_key
+                        && edge.owner_revision == Some(before.sequence)
+                        && edge.content_digest == before_digest)
+                });
+                if root.edges.len() + 1 != prior_len {
+                    return Err(invalid("exact Transcript edge is missing or duplicated"));
+                }
+                let next_edge = PerceptionSourceDependentEdgeV1 {
+                    kind: PerceptionSourceDependentKindV1::TranscriptTurn,
+                    memory_space_id: use_ref.source.memory_space_id.clone(),
+                    subject_id: use_ref.source.subject_id.clone(),
+                    relationship_id: use_ref.source.relationship_id.clone(),
+                    owner_key: owner_key.clone(),
+                    owner_revision: Some(after.sequence),
+                    content_digest: after_digest.clone(),
+                };
+                next_edge.validate_for(&use_ref.source)?;
+                if root.edges.contains(&next_edge) {
+                    return Err(invalid("updated Transcript edge already exists"));
+                }
+                root.edges.push(next_edge);
+            }
+        }
+    }
+    for mutation in material_mutations {
+        let (owner_key, material, inserting) = match mutation {
+            Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } if namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE => (
+                key,
+                bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryVersionMaterial>(
+                    value,
+                )
+                .map_err(|error| invalid(error.to_string()))?,
+                true,
+            ),
+            Mutation::DeleteJson { namespace, key }
+                if namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
+            {
+                let value = snap
+                    .get_json(namespace, key)?
+                    .ok_or_else(|| invalid("deleted visual material is missing"))?;
+                (
+                    key,
+                    bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionMaterial>(
+                        value,
+                    )
+                    .map_err(|error| invalid(error.to_string()))?,
+                    false,
+                )
+            }
+            _ => continue,
+        };
+        for source in &material.governed_content.perception_sources {
+            let key = load_root_for_update(snap, &mut changed, source)?;
+            let (root, _) = changed.get_mut(&key).expect("root inserted above");
+            let edge = PerceptionSourceDependentEdgeV1 {
+                kind: PerceptionSourceDependentKindV1::LongTermOwnerRevision,
+                memory_space_id: source.memory_space_id.clone(),
+                subject_id: source.subject_id.clone(),
+                relationship_id: source.relationship_id.clone(),
+                owner_key: owner_key.clone(),
+                owner_revision: Some(material.owner_revision),
+                content_digest: format!("sha256:{}", material.content_digest),
+            };
+            edge.validate_for(source)?;
+            if inserting {
+                if root.edges.contains(&edge) {
+                    return Err(invalid("visual long-term material edge already exists"));
+                }
+                root.edges.push(edge);
+            } else {
+                let prior_len = root.edges.len();
+                root.edges.retain(|candidate| candidate != &edge);
+                if root.edges.len() + 1 != prior_len {
+                    return Err(invalid(
+                        "visual long-term material edge is missing or duplicated",
+                    ));
+                }
+            }
+        }
+    }
+    for (key, (root, before)) in changed {
+        let next = PerceptionSourceDependentsRootV1::new(root.source, root.edges)?;
+        out.1.push(Precondition::JsonExact {
+            namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
+            key: key.clone(),
+            expected: before,
+        });
+        out.0.push(Mutation::PutJson {
+            namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
+            key,
+            value: bm_core::compact_runtime::json::to_value(next)
+                .map_err(|error| invalid(error.to_string()))?,
+        });
+    }
+    Ok(out)
+}
+
+impl PerceptionStore {
     pub(crate) fn append_perception_soul_source_closure(
         &self,
         mutations: &mut Vec<Mutation>,
@@ -538,13 +584,7 @@ pub(crate) fn append_perception_soul_source_closure_in_snapshot(
         let mut edges: Vec<_> = root
             .edges
             .into_iter()
-            .filter(|e| {
-                !matches!(
-                    e.kind,
-                    PerceptionSourceDependentKindV1::SoulRoot
-                        | PerceptionSourceDependentKindV1::SoulRevision
-                )
-            })
+            .filter(|e| !old_soul.contains(e))
             .collect();
         edges.extend(new_soul);
         let updated = PerceptionSourceDependentsRootV1::new(source.clone(), edges)?;

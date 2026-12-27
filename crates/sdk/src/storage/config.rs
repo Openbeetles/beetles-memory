@@ -71,6 +71,34 @@ impl StoreCapacityBudget {
         }
     }
 
+    pub const fn into_runtime_budget(self) -> StoreRuntimeBudget {
+        StoreRuntimeBudget {
+            metric_source_max_items: self.metric_source_max_items,
+            event_log_max_items: self.event_log_max_items,
+            kv_max_entries: self.kv_max_entries,
+            blob_max_bytes: self.blob_max_bytes,
+            snapshot_max_bytes: self.snapshot_max_bytes,
+            logical_namespace_max_bytes: self.logical_namespace_max_bytes,
+            logical_key_max_bytes: self.logical_key_max_bytes,
+            event_record_key_max_bytes: self.event_record_key_max_bytes,
+            export_max_bytes: self.export_max_bytes,
+            import_max_bytes: self.import_max_bytes,
+        }
+    }
+
+    pub const fn admits_runtime_budget(self, budget: StoreRuntimeBudget) -> bool {
+        self.metric_source_max_items >= budget.metric_source_max_items
+            && self.event_log_max_items >= budget.event_log_max_items
+            && self.kv_max_entries >= budget.kv_max_entries
+            && self.blob_max_bytes >= budget.blob_max_bytes
+            && self.snapshot_max_bytes >= budget.snapshot_max_bytes
+            && self.logical_namespace_max_bytes >= budget.logical_namespace_max_bytes
+            && self.logical_key_max_bytes >= budget.logical_key_max_bytes
+            && self.event_record_key_max_bytes >= budget.event_record_key_max_bytes
+            && self.export_max_bytes >= budget.export_max_bytes
+            && self.import_max_bytes >= budget.import_max_bytes
+    }
+
     pub const fn full() -> Self {
         Self {
             metric_source_max_items: 8,
@@ -378,6 +406,17 @@ impl StoreBackendConfig {
     ) -> Self {
         self.nonproduction_runtime_budget_limits = limits;
         self
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub fn try_with_nonproduction_store_budget_limit(
+        mut self,
+        budget: StoreRuntimeBudget,
+    ) -> Result<Self> {
+        self.nonproduction_runtime_budget_limits = self
+            .nonproduction_runtime_budget_limits
+            .try_with_store_budget_limit(budget)?;
+        Ok(self)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]

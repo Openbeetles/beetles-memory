@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use bm_core::memory::{
-    ConversationKey, PrivateFactScope, RedactedTranscriptSlice, TranscriptActivityCandidate,
-    TranscriptActivityCandidateBucket, TranscriptActivityCandidateReport, TranscriptActivityQuery,
-    TranscriptQueryCursor, TranscriptReplayView, TranscriptSearchCandidate,
-    TranscriptSearchCandidatePage, TranscriptSearchLifecycle, TranscriptSearchNormalizerV1,
-    TranscriptSearchQuery, TranscriptSearchScope, TranscriptSessionSlice,
-    MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
+    ConversationCatalogHead, ConversationKey, PrivateFactScope, RedactedTranscriptSlice,
+    TranscriptActivityCandidate, TranscriptActivityCandidateBucket,
+    TranscriptActivityCandidateReport, TranscriptActivityQuery, TranscriptQueryCursor,
+    TranscriptReplayView, TranscriptSearchCandidate, TranscriptSearchCandidatePage,
+    TranscriptSearchLifecycle, TranscriptSearchNormalizerV1, TranscriptSearchQuery,
+    TranscriptSearchScope, TranscriptSessionSlice, MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
 };
 use bm_core::{Error, Result};
 
@@ -269,27 +269,16 @@ impl TranscriptStore {
         })
     }
 
-    pub(crate) fn activity_candidates(
+    /// Pure streaming activity visitor over a single `StorageSnapshot`.
+    /// Returns `(head, true)` strictly when `visit` returns `ControlFlow::Break(())`.
+    pub(crate) fn visit_activity_rows(
         &self,
         query: &TranscriptActivityQuery,
         subject: &str,
-    ) -> Result<TranscriptActivityCandidateReport> {
+        visit: &mut dyn FnMut(usize, TranscriptActivityCandidate) -> Result<ControlFlow<()>>,
+    ) -> Result<(ConversationCatalogHead, bool)> {
         query.validate()?;
-        let budget = self.storage().runtime_budget(current_unix_secs());
-        let mut remaining = budget.store_budget.snapshot_max_bytes;
-        let mut count = budget
-            .transcript_governance_budget
-            .query_budget()
-            .candidate_hydration_limit;
-        let mut buckets: Vec<_> = query
-            .ranges
-            .iter()
-            .map(|range| TranscriptActivityCandidateBucket {
-                range: *range,
-                candidates: Vec::new(),
-            })
-            .collect();
-        let (head, budget_applied) = self.storage().with_snapshot(|snap| {
+        self.storage().with_snapshot(|snap| {
             let head = load_catalog_head_exact_in_snapshot(snap, &query.key, subject)?.ok_or_else(
                 || {
                     Error::config(
@@ -312,27 +301,57 @@ impl TranscriptStore {
                     after_key: None,
                     limit: 8,
                 };
+                let mut caller_stopped = false;
                 let complete = scan_message_rows_in_snapshot(snap, &filter, |row| {
                     let record = indexed_turn_in_snapshot(snap, &row.locator)?;
                     let cand = TranscriptActivityCandidate {
                         record,
                         message_id: row.locator.message_id.unwrap_or_default(),
                     };
-                    let bytes = serialized_len(&cand)?;
-                    if bytes > remaining || count == 0 {
+                    if visit(index, cand)?.is_break() {
+                        caller_stopped = true;
                         return Ok(ControlFlow::Break(()));
                     }
-                    remaining -= bytes;
-                    count -= 1;
-                    buckets[index].candidates.push(cand);
                     Ok(ControlFlow::Continue(()))
                 })?;
-                if !complete {
+                if caller_stopped || !complete {
                     return Ok((head, true));
                 }
             }
             Ok((head, false))
-        })?;
+        })
+    }
+
+    pub(crate) fn activity_candidates(
+        &self,
+        query: &TranscriptActivityQuery,
+        subject: &str,
+    ) -> Result<TranscriptActivityCandidateReport> {
+        let budget = self.storage().runtime_budget(current_unix_secs());
+        let mut remaining = budget.store_budget.snapshot_max_bytes;
+        let mut count = budget
+            .transcript_governance_budget
+            .query_budget()
+            .candidate_hydration_limit;
+        let mut buckets: Vec<_> = query
+            .ranges
+            .iter()
+            .map(|range| TranscriptActivityCandidateBucket {
+                range: *range,
+                candidates: Vec::new(),
+            })
+            .collect();
+        let (head, budget_applied) =
+            self.visit_activity_rows(query, subject, &mut |index, cand| {
+                let bytes = serialized_len(&cand)?;
+                if bytes > remaining || count == 0 {
+                    return Ok(ControlFlow::Break(()));
+                }
+                remaining -= bytes;
+                count -= 1;
+                buckets[index].candidates.push(cand);
+                Ok(ControlFlow::Continue(()))
+            })?;
         if budget_applied {
             for b in &mut buckets {
                 b.candidates.clear();
