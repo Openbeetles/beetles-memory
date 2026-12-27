@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use bm_core::memory::{
     GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, LongTermMemoryControlRevision,
-    LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest, MemoryMutationEffect,
+    LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
     MemoryMutationOperationIdentity, MemoryMutationReceipt, ProceduralMethodSourceDependentV1,
     ProceduralProducerBindingV1, ProceduralProducerHeadV1, ProceduralProducerSourceAuthorityV1,
     ProceduralSourceDependentsRootV1 as Root, ProceduralSourcePostImageV1 as Image,
@@ -18,6 +18,7 @@ use bm_core::skills::{
 use bm_core::Result;
 use serde_json::Value;
 
+use crate::runtime::recall_store::procedural_semantic::validate_producer_operation_proof;
 use crate::runtime::recall_store::{
     LONG_TERM_VERSION_MATERIAL_NAMESPACE as LT_MATERIAL,
     LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE as LT_SCOPE,
@@ -91,22 +92,6 @@ fn validate_single_receipt_operation(
     Ok(())
 }
 
-fn validate_producer_single_receipt(
-    producer: &ProceduralProducerBindingV1,
-    receipt: &MemoryMutationReceipt,
-) -> Result<()> {
-    receipt.validate_contract()?;
-    receipt.business_result_digest()?;
-    if receipt.identity != producer.operation_identity
-        || receipt.intent_digest != producer.control_intent_digest()?
-        || receipt.effect != MemoryMutationEffect::Changed
-        || receipt.committed_at_unix_secs != producer.updated_at
-    {
-        return Err(repair());
-    }
-    Ok(())
-}
-
 fn verify_root_dependents(
     root: &Root,
     read: &mut dyn FnMut(&str, &str) -> Result<Option<Value>>,
@@ -143,7 +128,7 @@ fn verify_root_dependents(
                 )?
                 .ok_or_else(repair)?,
             )?;
-            validate_producer_single_receipt(&producer, &receipt)?;
+            validate_producer_operation_proof(&producer, &receipt)?;
             materials.push(producer);
         }
         if !head.validates_materials(&materials) {

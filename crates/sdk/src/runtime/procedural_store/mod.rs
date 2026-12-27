@@ -39,11 +39,19 @@ pub(crate) mod reconciliation_support;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod runtime_skill_control;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod runtime_skill_withdrawal;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod selection;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod source_dependents;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod source_dependents_verify;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod source_withdrawal;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod verify;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod verify_runtime_sources;
 
 #[cfg(all(test, not(feature = "target-esp")))]
 mod feedback_core_tests;
@@ -51,6 +59,8 @@ mod feedback_core_tests;
 mod method_and_reconciliation_tests;
 #[cfg(all(test, not(feature = "target-esp")))]
 mod selection_and_experience_tests;
+#[cfg(all(test, not(feature = "target-esp")))]
+mod withdrawal_and_verify_tests;
 
 #[cfg(not(feature = "target-esp"))]
 mod standard {

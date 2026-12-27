@@ -463,6 +463,55 @@ pub(crate) fn validate_runtime_skill_scope_image_in_snapshot(
         .map_err(|error| Error::config(stage, error.to_string()))
 }
 
+#[allow(dead_code)]
+pub(crate) fn validate_runtime_skill_store_image_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    max_owners: usize,
+    stage: &'static str,
+) -> Result<()> {
+    if max_owners == 0 {
+        return Err(Error::config(
+            stage,
+            "runtime skill footprint validation requires a positive pinned owner limit",
+        ));
+    }
+    let mut scopes = BTreeSet::new();
+    for (key, value) in snap.list_json_prefix(RUNTIME_SKILL_RECORD_NAMESPACE, "")? {
+        let record: RuntimeSkillOwnerRecord = decode(&value, stage)?;
+        if record.physical_key != key || !record.validate_contract().accepted {
+            return Err(Error::config(
+                stage,
+                "invalid runtime skill owner record in store image",
+            ));
+        }
+        scopes.insert((record.memory_space_id, record.owning_scope));
+    }
+    for (key, value) in snap.list_json_prefix(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE, "")? {
+        let manifest: RuntimeSkillScopeManifest = decode(&value, stage)?;
+        let expected_key =
+            runtime_skill_scope_manifest_key(&manifest.memory_space_id, &manifest.owning_scope)?;
+        if expected_key != key {
+            return Err(Error::config(
+                stage,
+                "runtime skill scope manifest physical key mismatch",
+            ));
+        }
+        scopes.insert((manifest.memory_space_id, manifest.owning_scope));
+    }
+    let empty_overlay = BTreeMap::new();
+    for (memory_space_id, owning_scope) in scopes {
+        validate_runtime_skill_scope_image_in_snapshot(
+            snap,
+            &empty_overlay,
+            &memory_space_id,
+            &owning_scope,
+            max_owners,
+            stage,
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_runtime_skill_owner_post_image_in_snapshot(
     snap: &dyn StorageSnapshot,
     scope: &StoreEventScope,

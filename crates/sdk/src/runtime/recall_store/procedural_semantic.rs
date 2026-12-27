@@ -53,7 +53,7 @@ pub(crate) struct VerifiedProceduralProducer {
     pub(crate) current: ProceduralProducerBindingV1,
 }
 
-fn validate_producer_operation_proof(
+pub(crate) fn validate_producer_operation_proof(
     binding: &ProceduralProducerBindingV1,
     receipt: &MemoryMutationReceipt,
 ) -> Result<()> {
