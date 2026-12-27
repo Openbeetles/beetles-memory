@@ -333,11 +333,12 @@ impl DomainMaintenanceHook for TestDomainHook {
         snapshot: &dyn StorageSnapshot,
     ) -> Result<Vec<SqliteVerificationFinding>> {
         self.saw_verify.store(true, Ordering::SeqCst);
-        let repaired_marker = snapshot.get_json("world_sense", "domain-repaired")?;
+        let repaired_marker =
+            snapshot.get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, "domain-repaired")?;
         if repaired_marker.is_none() {
             Ok(vec![SqliteVerificationFinding {
                 stage: "test_domain_derived_missing",
-                namespace: Some("world_sense".to_string()),
+                namespace: Some(TRANSCRIPT_QUERY_KEYRING_NAMESPACE.to_string()),
                 row_id: None,
                 derived_index: true,
             }])
@@ -350,7 +351,7 @@ impl DomainMaintenanceHook for TestDomainHook {
         self.saw_plan.store(true, Ordering::SeqCst);
         Ok(Some(WriteBatch::new("tx-domain-repair").with_mutation(
             Mutation::PutJson {
-                namespace: "world_sense".to_string(),
+                namespace: TRANSCRIPT_QUERY_KEYRING_NAMESPACE.to_string(),
                 key: "domain-repaired".to_string(),
                 value: json!({"ok": true}),
             },
@@ -477,7 +478,9 @@ fn sqlite_triggers_three_way_verify_repair_and_delete_strict_pragmas() {
     assert!(hook.saw_verify.load(Ordering::SeqCst));
     assert!(hook.saw_plan.load(Ordering::SeqCst));
     assert_eq!(
-        strict.get_json("world_sense", "domain-repaired").unwrap(),
+        strict
+            .get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, "domain-repaired")
+            .unwrap(),
         Some(json!({"ok": true}))
     );
 
@@ -497,8 +500,9 @@ fn sqlite_triggers_three_way_verify_repair_and_delete_strict_pragmas() {
     assert!(!dir.join("strict.sqlite3-shm").exists());
     assert!(!dir.join("strict.sqlite3-journal").exists());
 
-    // Regression for F-3: corrupt JSON in `conversation_message_index` must yield a structured
-    // `corrupt_json_value` finding from `verify_sqlite` instead of crashing with SQLite error.
+    // Regression for F-3: corrupt JSON in `conversation_message_index` (derived) vs `world_sense`
+    // (authoritative) must yield structured `corrupt_json_value` findings with exact `derived_index`
+    // classification instead of crashing with SQLite error.
     drop(strict);
     {
         let raw_conn = rusqlite::Connection::open(&strict_path).unwrap();
@@ -508,7 +512,8 @@ fn sqlite_triggers_three_way_verify_repair_and_delete_strict_pragmas() {
                  DROP INDEX bm_messages_time;
                  DROP INDEX bm_messages_scope_time;
                  INSERT INTO bm_kv(namespace, key, value_json, updated_seq)
-                 VALUES ('conversation_message_index', 'corrupt-msg', '{not-valid-json', 99);",
+                 VALUES ('conversation_message_index', 'corrupt-msg', '{not-valid-json', 99),
+                        ('world_sense', 'corrupt-auth', '{not-valid-json', 100);",
             )
             .unwrap();
     }
@@ -520,10 +525,16 @@ fn sqlite_triggers_three_way_verify_repair_and_delete_strict_pragmas() {
     .unwrap();
     let corrupt_report = strict_corrupt.verify_sqlite(None).unwrap();
     assert!(!corrupt_report.is_valid());
-    assert!(corrupt_report
-        .findings
-        .iter()
-        .any(|f| f.stage == "corrupt_json_value" && !f.derived_index));
+    assert!(corrupt_report.findings.iter().any(|f| {
+        f.stage == "corrupt_json_value"
+            && f.namespace.as_deref() == Some("conversation_message_index")
+            && f.derived_index
+    }));
+    assert!(corrupt_report.findings.iter().any(|f| {
+        f.stage == "corrupt_json_value"
+            && f.namespace.as_deref() == Some("world_sense")
+            && !f.derived_index
+    }));
     drop(strict_corrupt);
 
     let _ = fs::remove_dir_all(&dir);

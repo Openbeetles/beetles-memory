@@ -291,15 +291,23 @@ WHEN OLD.namespace = 'conversation_message_index'
 BEGIN
   UPDATE bm_term_counts
   SET entries = entries - 1
-  WHERE space = OLD.value_json ->> '$.locator.key.memory_space_id'
-    AND subject = OLD.value_json ->> '$.locator.mounted_subject_id'
-    AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json, '$.terms'));
+  WHERE json_valid(OLD.value_json)
+    AND space = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.key.memory_space_id' ELSE '' END)
+    AND subject = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.mounted_subject_id' ELSE '' END)
+    AND term IN (
+      SELECT unhex(value)
+      FROM json_each(CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ELSE '{}' END, '$.terms')
+    );
 
   DELETE FROM bm_term_counts
-  WHERE space = OLD.value_json ->> '$.locator.key.memory_space_id'
-    AND subject = OLD.value_json ->> '$.locator.mounted_subject_id'
-    AND entries = 0
-    AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json, '$.terms'));
+  WHERE json_valid(OLD.value_json)
+    AND space = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.key.memory_space_id' ELSE '' END)
+    AND subject = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.mounted_subject_id' ELSE '' END)
+    AND entries <= 0
+    AND term IN (
+      SELECT unhex(value)
+      FROM json_each(CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ELSE '{}' END, '$.terms')
+    );
 
   DELETE FROM bm_transcript_terms WHERE message_row = OLD.rowid;
 END;
@@ -310,15 +318,23 @@ WHEN NEW.namespace = 'conversation_message_index'
 BEGIN
   UPDATE bm_term_counts
   SET entries = entries - 1
-  WHERE space = OLD.value_json ->> '$.locator.key.memory_space_id'
-    AND subject = OLD.value_json ->> '$.locator.mounted_subject_id'
-    AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json, '$.terms'));
+  WHERE json_valid(OLD.value_json)
+    AND space = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.key.memory_space_id' ELSE '' END)
+    AND subject = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.mounted_subject_id' ELSE '' END)
+    AND term IN (
+      SELECT unhex(value)
+      FROM json_each(CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ELSE '{}' END, '$.terms')
+    );
 
   DELETE FROM bm_term_counts
-  WHERE space = OLD.value_json ->> '$.locator.key.memory_space_id'
-    AND subject = OLD.value_json ->> '$.locator.mounted_subject_id'
-    AND entries = 0
-    AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json, '$.terms'));
+  WHERE json_valid(OLD.value_json)
+    AND space = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.key.memory_space_id' ELSE '' END)
+    AND subject = (CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ->> '$.locator.mounted_subject_id' ELSE '' END)
+    AND entries <= 0
+    AND term IN (
+      SELECT unhex(value)
+      FROM json_each(CASE WHEN json_valid(OLD.value_json) THEN OLD.value_json ELSE '{}' END, '$.terms')
+    );
 
   DELETE FROM bm_transcript_terms WHERE message_row = OLD.rowid;
 

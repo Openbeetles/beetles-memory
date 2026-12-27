@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::budget::MutationOperationReceiptCapacityExhaustion;
-use bm_core::memory::{MemoryMutationReceipt, MEMORY_MUTATION_RECEIPT_NAMESPACE};
+use bm_core::memory::{
+    ConversationCatalogHead, MemoryMutationReceipt, MEMORY_MUTATION_RECEIPT_NAMESPACE,
+};
 use bm_core::{Error, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,6 +21,9 @@ use crate::storage::schema::{
     is_non_deletable_soul_or_relationship_root, is_relationship_protected_namespace,
     is_soul_projection_refresh_namespace, is_soul_protected_namespace,
     is_subject_authority_namespace, lookup_blob_namespace, lookup_json_namespace,
+};
+use crate::storage::transcript_index::{
+    CatalogWindowQuery, MessageIndexWindowHit, MessageIndexWindowQuery,
 };
 use crate::storage::types::{
     IdempotencySpec, MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch,
@@ -46,6 +51,13 @@ pub(crate) trait StorageSnapshot {
 
     fn list_json_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, Value)>>;
 
+    fn list_json_range(
+        &self,
+        namespace: &str,
+        start_inclusive: &str,
+        end_inclusive: &str,
+    ) -> Result<Vec<(String, Value)>>;
+
     fn list_json_keys_prefix_window(
         &self,
         namespace: &str,
@@ -55,6 +67,16 @@ pub(crate) trait StorageSnapshot {
     ) -> Result<Vec<String>>;
 
     fn count_json_prefix(&self, namespace: &str, prefix: &str) -> Result<usize>;
+
+    fn query_catalog_window(
+        &self,
+        query: &CatalogWindowQuery<'_>,
+    ) -> Result<Vec<(String, ConversationCatalogHead)>>;
+
+    fn query_message_index_window(
+        &self,
+        query: &MessageIndexWindowQuery<'_>,
+    ) -> Result<Vec<MessageIndexWindowHit>>;
 
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>>;
 

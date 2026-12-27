@@ -15,6 +15,8 @@ pub(crate) mod in_memory;
 pub(crate) mod schema;
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub(crate) mod sqlite;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod transcript_index;
 pub(crate) mod types;
 
 #[cfg(all(test, feature = "sqlite-store", not(feature = "target-esp")))]
@@ -264,6 +266,24 @@ impl MemoryStorage {
         domain_hook: Option<&dyn DomainMaintenanceHook>,
     ) -> Result<SqliteVerificationReport> {
         self.backend.verify_sqlite(domain_hook)
+    }
+
+    pub(crate) fn verify_sqlite_offline(
+        config: &StoreBackendConfig,
+        domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteVerificationReport> {
+        #[cfg(feature = "sqlite-store")]
+        {
+            crate::storage::sqlite::maintenance::verify_sqlite_offline(config, domain_hook)
+        }
+        #[cfg(not(feature = "sqlite-store"))]
+        {
+            let _ = (config, domain_hook);
+            Err(Error::config_code(
+                "storage_maintenance",
+                "sqlite_store_feature_disabled",
+            ))
+        }
     }
 
     pub(crate) fn repair_sqlite(

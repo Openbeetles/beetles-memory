@@ -16,7 +16,14 @@ use crate::storage::error::{
     read_rwlock, write_rwlock, InMemoryMutationCapacity, StoreMountMode, StoreMutationBudgetReport,
     StoreOpenReport, StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
 };
-use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+use crate::storage::schema::{
+    MESSAGE_INDEX_NAMESPACE, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+    TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+};
+use crate::storage::transcript_index::{
+    select_catalog_window, select_message_index_window, CatalogWindowQuery, MessageIndexWindowHit,
+    MessageIndexWindowQuery,
+};
 use crate::storage::types::{
     MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport,
 };
@@ -99,6 +106,25 @@ impl StorageSnapshot for InMemorySnapshot<'_> {
             .collect())
     }
 
+    fn list_json_range(
+        &self,
+        namespace: &str,
+        start_inclusive: &str,
+        end_inclusive: &str,
+    ) -> Result<Vec<(String, Value)>> {
+        if start_inclusive > end_inclusive {
+            return Ok(Vec::new());
+        }
+        let start = (namespace.to_string(), start_inclusive.to_string());
+        Ok(self
+            .guard
+            .json
+            .range(start..)
+            .take_while(|((ns, k), _)| ns == namespace && k.as_str() <= end_inclusive)
+            .map(|((_, k), (v, _))| (k.clone(), v.clone()))
+            .collect())
+    }
+
     fn list_json_keys_prefix_window(
         &self,
         namespace: &str,
@@ -126,6 +152,39 @@ impl StorageSnapshot for InMemorySnapshot<'_> {
 
     fn count_json_prefix(&self, namespace: &str, prefix: &str) -> Result<usize> {
         Ok(self.guard.count_json_prefix(namespace, prefix))
+    }
+
+    fn query_catalog_window(
+        &self,
+        query: &CatalogWindowQuery<'_>,
+    ) -> Result<Vec<(String, bm_core::memory::ConversationCatalogHead)>> {
+        let ns = TRANSCRIPT_CATALOG_HEAD_NAMESPACE.to_string();
+        let rows = self
+            .guard
+            .json
+            .range((ns.clone(), String::new())..)
+            .take_while(move |((n, _), _)| n == &ns)
+            .map(|((_, k), (v, _))| Ok((k.clone(), v.clone())));
+        select_catalog_window(query, rows)
+    }
+
+    fn query_message_index_window(
+        &self,
+        query: &MessageIndexWindowQuery<'_>,
+    ) -> Result<Vec<MessageIndexWindowHit>> {
+        let ns = MESSAGE_INDEX_NAMESPACE.to_string();
+        let start_key = if query.terms.is_empty() {
+            String::new()
+        } else {
+            query.after_key.unwrap_or("").to_string()
+        };
+        let rows = self
+            .guard
+            .json
+            .range((ns.clone(), start_key)..)
+            .take_while(move |((n, _), _)| n == &ns)
+            .map(|((_, k), (v, _))| Ok((k.clone(), v.clone())));
+        select_message_index_window(query, rows)
     }
 
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {

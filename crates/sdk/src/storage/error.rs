@@ -3,6 +3,8 @@
 #[cfg(not(feature = "target-esp"))]
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use serde::{Deserialize, Serialize};
+
 #[cfg(not(feature = "target-esp"))]
 use bm_core::{Error, Result};
 
@@ -217,21 +219,21 @@ pub struct SqliteCompactionReport {
     pub checkpointed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InMemoryMutationCapacity {
     pub serialized_bytes_before: u64,
     pub serialized_bytes_after: u64,
     pub blob_bytes_after: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqliteMutationCapacity {
     pub main_file_bytes: u64,
     pub wal_file_bytes: u64,
     pub available_growth_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreMutationBudgetReport {
     pub kv_entries_after: usize,
     pub blob_bytes_after: usize,

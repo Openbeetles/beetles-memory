@@ -1,4 +1,9 @@
 pub(crate) mod governed_indexes;
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod recall_store;
+#[allow(dead_code)]
+pub(crate) mod transcript_store;
 
 mod long_term_sources;
 mod memory_graph_list;

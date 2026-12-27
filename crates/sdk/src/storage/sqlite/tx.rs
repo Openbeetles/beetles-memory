@@ -106,109 +106,7 @@ pub(crate) fn commit_batch(
     }
 
     // 2. Verify OCC preconditions.
-    for pre in &batch.preconditions {
-        match pre {
-            Precondition::JsonAbsent { namespace, key } => {
-                let exists: bool = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace = ?1 AND key = ?2)",
-                        params![namespace, key],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
-                if exists {
-                    return Err(Error::conflict_code(
-                        STORAGE_TX_STAGE,
-                        "precondition_json_not_absent",
-                    ));
-                }
-            }
-            Precondition::JsonExact {
-                namespace,
-                key,
-                expected,
-            } => {
-                let raw: Option<String> = tx
-                    .query_row(
-                        "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                        params![namespace, key],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
-                let actual: Option<Value> = raw
-                    .map(|s| serde_json::from_str(&s))
-                    .transpose()
-                    .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))?;
-                if actual.as_ref() != Some(expected) {
-                    return Err(Error::conflict_code(
-                        STORAGE_TX_STAGE,
-                        "precondition_json_mismatch",
-                    ));
-                }
-            }
-            Precondition::JsonPrefixCount {
-                namespace,
-                prefix,
-                expected_count,
-            } => {
-                let upper = if prefix.is_empty() {
-                    None
-                } else {
-                    prefix_upper_bound(prefix)
-                };
-                let count: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM bm_kv
-                         WHERE namespace = ?1 AND key >= ?2 AND (?3 IS NULL OR key < ?3)",
-                        params![namespace, prefix, upper],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
-                if count.max(0) as usize != *expected_count {
-                    return Err(Error::conflict_code(
-                        STORAGE_TX_STAGE,
-                        "precondition_prefix_count_mismatch",
-                    ));
-                }
-            }
-            Precondition::BlobAbsent { namespace, key } => {
-                let exists: bool = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM bm_blobs WHERE namespace = ?1 AND key = ?2)",
-                        params![namespace, key],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
-                if exists {
-                    return Err(Error::conflict_code(
-                        STORAGE_TX_STAGE,
-                        "precondition_blob_not_absent",
-                    ));
-                }
-            }
-            Precondition::BlobExactSha256 {
-                namespace,
-                key,
-                expected_sha256,
-            } => {
-                let actual: Option<Vec<u8>> = tx
-                    .query_row(
-                        "SELECT sha256 FROM bm_blobs WHERE namespace = ?1 AND key = ?2",
-                        params![namespace, key],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
-                if actual.as_deref() != Some(expected_sha256.as_slice()) {
-                    return Err(Error::conflict_code(
-                        STORAGE_TX_STAGE,
-                        "precondition_blob_digest_mismatch",
-                    ));
-                }
-            }
-        }
-    }
+    verify_preconditions_in_tx(&tx, &batch.preconditions)?;
 
     // 3. Apply mutations inside SQLite transaction (any error auto-rolls back on drop).
     let next_gen = current_gen.saturating_add(1);
@@ -761,7 +659,117 @@ pub(crate) fn replace_scope_via_attach(
     }
 }
 
-fn read_counts(tx: &rusqlite::Transaction<'_>) -> Result<(usize, usize, usize)> {
+pub(super) fn verify_preconditions_in_tx(
+    tx: &Connection,
+    preconditions: &[Precondition],
+) -> Result<()> {
+    for pre in preconditions {
+        match pre {
+            Precondition::JsonAbsent { namespace, key } => {
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace = ?1 AND key = ?2)",
+                        params![namespace, key],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
+                if exists {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "precondition_json_not_absent",
+                    ));
+                }
+            }
+            Precondition::JsonExact {
+                namespace,
+                key,
+                expected,
+            } => {
+                let raw: Option<String> = tx
+                    .query_row(
+                        "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
+                        params![namespace, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
+                let actual: Option<Value> = raw
+                    .map(|s| serde_json::from_str(&s))
+                    .transpose()
+                    .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))?;
+                if actual.as_ref() != Some(expected) {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "precondition_json_mismatch",
+                    ));
+                }
+            }
+            Precondition::JsonPrefixCount {
+                namespace,
+                prefix,
+                expected_count,
+            } => {
+                let upper = if prefix.is_empty() {
+                    None
+                } else {
+                    prefix_upper_bound(prefix)
+                };
+                let count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM bm_kv
+                         WHERE namespace = ?1 AND key >= ?2 AND (?3 IS NULL OR key < ?3)",
+                        params![namespace, prefix, upper],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
+                if count.max(0) as usize != *expected_count {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "precondition_prefix_count_mismatch",
+                    ));
+                }
+            }
+            Precondition::BlobAbsent { namespace, key } => {
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM bm_blobs WHERE namespace = ?1 AND key = ?2)",
+                        params![namespace, key],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
+                if exists {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "precondition_blob_not_absent",
+                    ));
+                }
+            }
+            Precondition::BlobExactSha256 {
+                namespace,
+                key,
+                expected_sha256,
+            } => {
+                let actual: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT sha256 FROM bm_blobs WHERE namespace = ?1 AND key = ?2",
+                        params![namespace, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;
+                if actual.as_deref() != Some(expected_sha256.as_slice()) {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "precondition_blob_digest_mismatch",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn read_counts(tx: &Connection) -> Result<(usize, usize, usize)> {
     let kv: i64 = tx
         .query_row("SELECT COUNT(*) FROM bm_kv", [], |r| r.get(0))
         .map_err(|e| Error::storage(STORAGE_TX_STAGE, e))?;

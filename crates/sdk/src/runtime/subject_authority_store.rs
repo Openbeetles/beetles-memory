@@ -190,6 +190,22 @@ pub(crate) fn turn_header_matches_record(
 }
 
 /// Clean repository for `subject_authority_root` and cross-subject sharing journals/indexes.
+pub(crate) fn validate_mounted_authority_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    expected: &SubjectAuthorityRoot,
+) -> Result<()> {
+    let address = subject_authority_key(&expected.registry.memory_space_id)?;
+    let encoded = encode_canonical(expected)?;
+    if snap
+        .get_json(SUBJECT_AUTHORITY_NAMESPACE, &address)?
+        .as_ref()
+        != Some(&encoded)
+    {
+        return Err(Error::conflict(STORE_STAGE, "stale_subject_authority"));
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct SubjectAuthorityStore {
     storage: MemoryStorage,
@@ -247,18 +263,8 @@ impl SubjectAuthorityStore {
     }
 
     pub(crate) fn validate_mounted_authority(&self, expected: &SubjectAuthorityRoot) -> Result<()> {
-        let address = subject_authority_key(&expected.registry.memory_space_id)?;
-        let encoded = encode_canonical(expected)?;
-        self.storage.with_snapshot(|snap| {
-            if snap
-                .get_json(SUBJECT_AUTHORITY_NAMESPACE, &address)?
-                .as_ref()
-                != Some(&encoded)
-            {
-                return Err(Error::conflict(STORE_STAGE, "stale_subject_authority"));
-            }
-            Ok(())
-        })
+        self.storage
+            .with_snapshot(|snap| validate_mounted_authority_in_snapshot(snap, expected))
     }
 
     pub(crate) fn initial_subject_root(registry: SubjectRegistry) -> Result<SubjectAuthorityRoot> {

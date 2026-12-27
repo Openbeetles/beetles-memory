@@ -27,8 +27,7 @@ use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 use crate::storage::sqlite::capacity::{observe_sqlite_file_sizes, sidecar_path};
 use crate::storage::sqlite::ddl::{install_fresh_schema, SQLITE_APPLICATION_ID};
 use crate::storage::sqlite::maintenance::{
-    compact_drained_store, rebuild_transcript_term_indexes, remove_file_if_present,
-    verify_connection,
+    compact_drained_store, remove_file_if_present, repair_connection_atomic, verify_connection,
 };
 use crate::storage::sqlite::queries::SqliteSnapshot;
 use crate::storage::sqlite::tx::{commit_batch, replace_full_snapshot, replace_scope_via_attach};
@@ -450,40 +449,7 @@ impl StorageBackend for SqliteBackend {
             .as_mut()
             .ok_or_else(|| Error::config_code(SQLITE_OPEN_STAGE, "sqlite_writer_closed"))?;
 
-        let initial = verify_connection(conn, domain_hook)?;
-        if initial.is_valid() {
-            return Ok(SqliteRepairOutcome {
-                repaired: false,
-                verification: initial,
-            });
-        }
-        // Never mutate authoritative rows if physical integrity or authoritative payloads are corrupt.
-        let only_derived = initial.physical_complete
-            && initial.omitted_findings == 0
-            && initial.findings.iter().all(|f| f.derived_index);
-        if !only_derived {
-            return Ok(SqliteRepairOutcome {
-                repaired: false,
-                verification: initial,
-            });
-        }
-
-        rebuild_transcript_term_indexes(conn)?;
-        if let Some(hook) = domain_hook {
-            let plan = {
-                let snap = SqliteSnapshot::begin(conn)?;
-                hook.plan_domain_repairs(&snap)?
-            };
-            if let Some(batch) = plan {
-                validate_write_batch(&batch, self.capacity)?;
-                commit_batch(conn, &self.path, self.capacity, batch)?;
-            }
-        }
-        let after = verify_connection(conn, domain_hook)?;
-        Ok(SqliteRepairOutcome {
-            repaired: after.is_valid(),
-            verification: after,
-        })
+        repair_connection_atomic(conn, &self.path, self.capacity, domain_hook)
     }
 
     fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {

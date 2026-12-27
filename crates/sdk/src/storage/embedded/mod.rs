@@ -29,10 +29,21 @@ mod backend_impl {
         read_rwlock, write_rwlock, StoreMountMode, StoreMutationBudgetReport, StoreOpenReport,
         StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
     };
-    use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+    use crate::storage::schema::{
+        MESSAGE_INDEX_NAMESPACE, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+        TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+    };
+    use crate::storage::transcript_index::{
+        select_catalog_window, select_message_index_window, CatalogWindowQuery,
+        MessageIndexWindowHit, MessageIndexWindowQuery,
+    };
     use crate::storage::types::{
         MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport,
     };
+
+    fn decode_embedded_json(raw: &[u8]) -> Result<Value> {
+        serde_json::from_slice(raw).map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))
+    }
 
     #[derive(Default)]
     struct EmbeddedState {
@@ -165,17 +176,29 @@ mod backend_impl {
         }
 
         fn list_json_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<(String, Value)>> {
-            let start = (namespace.to_string(), prefix.to_string());
-            let mut out = Vec::new();
-            for ((ns, k), raw) in self.guard.json.range(start..) {
-                if ns != namespace || !k.starts_with(prefix) {
-                    break;
-                }
-                let val: Value = serde_json::from_slice(raw)
-                    .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))?;
-                out.push((k.clone(), val));
+            self.guard
+                .json
+                .range((namespace.to_string(), prefix.to_string())..)
+                .take_while(|((ns, k), _)| ns == namespace && k.starts_with(prefix))
+                .map(|((_, k), raw)| Ok((k.clone(), decode_embedded_json(raw)?)))
+                .collect()
+        }
+
+        fn list_json_range(
+            &self,
+            namespace: &str,
+            start_inclusive: &str,
+            end_inclusive: &str,
+        ) -> Result<Vec<(String, Value)>> {
+            if start_inclusive > end_inclusive {
+                return Ok(Vec::new());
             }
-            Ok(out)
+            self.guard
+                .json
+                .range((namespace.to_string(), start_inclusive.to_string())..)
+                .take_while(|((ns, k), _)| ns == namespace && k.as_str() <= end_inclusive)
+                .map(|((_, k), raw)| Ok((k.clone(), decode_embedded_json(raw)?)))
+                .collect()
         }
 
         fn list_json_keys_prefix_window(
@@ -205,6 +228,39 @@ mod backend_impl {
 
         fn count_json_prefix(&self, namespace: &str, prefix: &str) -> Result<usize> {
             Ok(self.guard.count_json_prefix(namespace, prefix))
+        }
+
+        fn query_catalog_window(
+            &self,
+            query: &CatalogWindowQuery<'_>,
+        ) -> Result<Vec<(String, bm_core::memory::ConversationCatalogHead)>> {
+            let ns = TRANSCRIPT_CATALOG_HEAD_NAMESPACE.to_string();
+            let rows = self
+                .guard
+                .json
+                .range((ns.clone(), String::new())..)
+                .take_while(move |((n, _), _)| n == &ns)
+                .map(|((_, k), raw)| Ok((k.clone(), decode_embedded_json(raw)?)));
+            select_catalog_window(query, rows)
+        }
+
+        fn query_message_index_window(
+            &self,
+            query: &MessageIndexWindowQuery<'_>,
+        ) -> Result<Vec<MessageIndexWindowHit>> {
+            let ns = MESSAGE_INDEX_NAMESPACE.to_string();
+            let start_key = if query.terms.is_empty() {
+                String::new()
+            } else {
+                query.after_key.unwrap_or("").to_string()
+            };
+            let rows = self
+                .guard
+                .json
+                .range((ns.clone(), start_key)..)
+                .take_while(move |((n, _), _)| n == &ns)
+                .map(|((_, k), raw)| Ok((k.clone(), decode_embedded_json(raw)?)));
+            select_message_index_window(query, rows)
         }
 
         fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
