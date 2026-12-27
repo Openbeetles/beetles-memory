@@ -218,6 +218,66 @@ pub(super) fn run_core_invariants_on_storage(storage: &MemoryStorage) {
         }
     ));
 
+    // RelationshipGovernance CAN atomically refresh Soul projection namespaces,
+    // but MUST be denied core Soul / private_garden writes AND root deletes!
+    storage
+        .commit(
+            WriteBatch::new("tx-rel-projection-refresh-ok")
+                .with_privilege(WritePrivilege::RelationshipGovernance)
+                .with_mutation(Mutation::PutJson {
+                    namespace: "relationship_source_constitutions".to_string(),
+                    key: "rel-1".to_string(),
+                    value: json!({"rev": 1}),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: "subject_soul_relationship_projections".to_string(),
+                    key: "proj-1".to_string(),
+                    value: json!({"rev": 1}),
+                }),
+        )
+        .unwrap();
+    for forbidden_delete in [
+        "subject_soul_lifecycle_heads",
+        "subject_soul_scope_manifests",
+        "relationship_source_constitutions",
+    ] {
+        let del_err = storage
+            .commit(
+                WriteBatch::new("tx-rel-delete-root-denied")
+                    .with_privilege(WritePrivilege::RelationshipGovernance)
+                    .with_mutation(Mutation::DeleteJson {
+                        namespace: forbidden_delete.to_string(),
+                        key: "k1".to_string(),
+                    }),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            del_err,
+            Error::CapabilityUnavailable {
+                reason: CapabilityUnavailableReason::PermissionDenied,
+                ..
+            }
+        ));
+    }
+    let rel_core_err = storage
+        .commit(
+            WriteBatch::new("tx-rel-cannot-write-core")
+                .with_privilege(WritePrivilege::RelationshipGovernance)
+                .with_mutation(Mutation::PutJson {
+                    namespace: "self_authored_core".to_string(),
+                    key: "soul-hijack".to_string(),
+                    value: json!({"v": 1}),
+                }),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        rel_core_err,
+        Error::CapabilityUnavailable {
+            reason: CapabilityUnavailableReason::PermissionDenied,
+            ..
+        }
+    ));
+
     // Allowed under SoulGovernance.
     storage
         .commit(

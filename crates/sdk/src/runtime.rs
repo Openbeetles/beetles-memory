@@ -1388,7 +1388,14 @@ use self::planning_soul_stores::VerifiedSubjectSoulProjectionStores;
 #[allow(unused_imports)]
 use self::planning_soul_stores::VerifiedSubjectSoulRelationshipRuntimeStore;
 mod runtime_core_ops;
+// Stage S-2a clean repositories on `MemoryStorage`; wired into runtime in Stage S-3a.
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod soul_store;
 mod subject_authority;
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod subject_authority_store;
 #[allow(unused_imports)]
 use self::runtime_core_ops::render_governed_subject_soul_summary;
 #[cfg(feature = "sqlite-store")]

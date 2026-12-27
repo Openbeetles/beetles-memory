@@ -497,6 +497,10 @@ mod registry {
         BLOB_NAMESPACES.iter().find(|s| s.namespace == namespace)
     }
 
+    pub(crate) fn is_subject_global_soul_namespace(namespace: &str) -> bool {
+        lookup_json_namespace(namespace).is_some_and(|s| s.domain == Dom::SubjectGlobalSoul)
+    }
+
     pub(crate) fn is_soul_protected_namespace(namespace: &str) -> bool {
         lookup_json_namespace(namespace).is_some_and(|s| {
             matches!(
@@ -504,6 +508,32 @@ mod registry {
                 Dom::SubjectGlobalSoul | Dom::SubjectSoulGovernance
             )
         })
+    }
+
+    /// Subset of Soul governance namespaces that `WritePrivilege::RelationshipGovernance`
+    /// may atomically refresh when updating a relationship source constitution.
+    pub(crate) fn is_soul_projection_refresh_namespace(namespace: &str) -> bool {
+        matches!(
+            namespace,
+            "subject_soul_lifecycle_heads"
+                | "subject_soul_scope_manifests"
+                | "subject_soul_relationship_projections"
+        )
+    }
+
+    /// Immutable/append-only Soul and Relationship root/result namespaces that may NEVER be
+    /// deleted by normal write transactions (including `RelationshipGovernance` / `SoulGovernance`).
+    pub(crate) fn is_non_deletable_soul_or_relationship_root(namespace: &str) -> bool {
+        matches!(
+            namespace,
+            "subject_soul_lifecycle_heads"
+                | "subject_soul_scope_manifests"
+                | "subject_soul_generation_tombstones"
+                | "subject_soul_operation_results"
+                | "relationship_source_constitutions"
+                | "relationship_source_scope_manifests"
+                | "relationship_source_operation_results"
+        )
     }
 
     pub(crate) fn is_relationship_protected_namespace(namespace: &str) -> bool {

@@ -16,7 +16,8 @@ use crate::storage::error::{
     SqliteVerificationReport, StoreOpenReport,
 };
 use crate::storage::schema::{
-    is_relationship_protected_namespace, is_soul_protected_namespace,
+    is_non_deletable_soul_or_relationship_root, is_relationship_protected_namespace,
+    is_soul_projection_refresh_namespace, is_soul_protected_namespace,
     is_subject_authority_namespace, lookup_blob_namespace, lookup_json_namespace,
 };
 use crate::storage::types::{
@@ -164,12 +165,22 @@ pub(crate) fn validate_write_batch(
 
     for mutation in &batch.mutations {
         match mutation {
-            Mutation::PutJson { namespace, key, .. }
-            | Mutation::DeleteJson { namespace, key }
+            Mutation::PutJson { namespace, key, .. } => {
+                require_registered_json_namespace(namespace)?;
+                enforce_logical_key_budget(capacity, namespace, key, "mutation_json")?;
+                enforce_namespace_privilege(namespace, batch.privilege, false)?;
+                if !json_keys.insert((namespace.as_str(), key.as_str())) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate json mutation address ({namespace}, {key})"),
+                    ));
+                }
+            }
+            Mutation::DeleteJson { namespace, key }
             | Mutation::DeleteJsonIfPresent { namespace, key } => {
                 require_registered_json_namespace(namespace)?;
                 enforce_logical_key_budget(capacity, namespace, key, "mutation_json")?;
-                enforce_namespace_privilege(namespace, batch.privilege)?;
+                enforce_namespace_privilege(namespace, batch.privilege, true)?;
                 if !json_keys.insert((namespace.as_str(), key.as_str())) {
                     return Err(Error::invalid_input(
                         STORAGE_TX_STAGE,
@@ -235,6 +246,8 @@ pub(crate) fn validate_write_batch(
                 "idempotency receipt intent_digest must match spec intent_digest",
             ));
         }
+        idem.receipt.validate_contract()?;
+        idem.receipt.business_result_digest()?;
         enforce_logical_key_budget(
             capacity,
             MEMORY_MUTATION_RECEIPT_NAMESPACE,
@@ -278,13 +291,26 @@ pub(crate) fn require_registered_blob_namespace(namespace: &str) -> Result<()> {
 pub(crate) fn enforce_namespace_privilege(
     namespace: &str,
     privilege: WritePrivilege,
+    is_delete: bool,
 ) -> Result<()> {
-    if is_soul_protected_namespace(namespace) && !privilege.allows_soul_protected() {
+    if is_delete && is_non_deletable_soul_or_relationship_root(namespace) {
         return Err(Error::capability_unavailable(
             STORAGE_TX_STAGE,
-            "soul_governance_write",
+            "immutable_root_delete_forbidden",
             bm_core::CapabilityUnavailableReason::PermissionDenied,
         ));
+    }
+    if is_soul_protected_namespace(namespace) {
+        let allowed = privilege.allows_soul_protected()
+            || (is_soul_projection_refresh_namespace(namespace)
+                && privilege.allows_soul_projection_refresh());
+        if !allowed {
+            return Err(Error::capability_unavailable(
+                STORAGE_TX_STAGE,
+                "soul_governance_write",
+                bm_core::CapabilityUnavailableReason::PermissionDenied,
+            ));
+        }
     }
     if is_relationship_protected_namespace(namespace) && !privilege.allows_relationship_protected()
     {
@@ -305,7 +331,8 @@ pub(crate) fn enforce_namespace_privilege(
 }
 
 /// Evaluate idempotency state against an existing stored receipt JSON value.
-/// Returns `Ok(Some(receipt))` on exact replay, `Ok(None)` if absent, or `Err` on digest conflict.
+/// Returns `Ok(Some(receipt))` on exact replay, `Ok(None)` if absent, `Error::Config` on corrupt
+/// receipt contract, or `Error::Conflict` on identity/intent_digest conflict.
 pub(crate) fn evaluate_existing_idempotency(
     existing_json: Option<&Value>,
     spec: &IdempotencySpec,
@@ -319,7 +346,19 @@ pub(crate) fn evaluate_existing_idempotency(
             format!("corrupt stored idempotency receipt: {err}"),
         )
     })?;
-    if existing.intent_digest != spec.intent_digest {
+    existing.validate_contract().map_err(|err| {
+        Error::config(
+            STORAGE_TX_STAGE,
+            format!("corrupt stored idempotency receipt contract: {err}"),
+        )
+    })?;
+    existing.business_result_digest().map_err(|err| {
+        Error::config(
+            STORAGE_TX_STAGE,
+            format!("corrupt stored idempotency receipt business_result: {err}"),
+        )
+    })?;
+    if existing.identity != spec.receipt.identity || existing.intent_digest != spec.intent_digest {
         return Err(Error::conflict_code(
             STORAGE_TX_STAGE,
             "idempotency_intent_digest_conflict",

@@ -275,6 +275,16 @@ impl Journal {
             generation: state.generation(),
         })
     }
+    #[cfg(not(feature = "target-esp"))]
+    pub(crate) fn transition_count(&self) -> usize {
+        self.actions.len()
+    }
+
+    #[cfg(not(feature = "target-esp"))]
+    pub(crate) fn memory_space_id(&self) -> &str {
+        &self.intent.stamp.space_id
+    }
+
     pub(crate) fn event(&self, now: u64) -> crate::store_internal::MemoryStoreEvent {
         use crate::store_internal::event::{
             MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope,

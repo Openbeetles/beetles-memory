@@ -222,6 +222,15 @@ impl WritePrivilege {
         matches!(self, Self::SoulGovernance | Self::Retirement)
     }
 
+    /// Allows refreshing Soul head/manifest/relationship_projection atomically during
+    /// relationship source control without granting access to core Soul/private_garden layers.
+    pub(crate) const fn allows_soul_projection_refresh(self) -> bool {
+        matches!(
+            self,
+            Self::SoulGovernance | Self::RelationshipGovernance | Self::Retirement
+        )
+    }
+
     pub(crate) const fn allows_relationship_protected(self) -> bool {
         matches!(self, Self::RelationshipGovernance | Self::Retirement)
     }
