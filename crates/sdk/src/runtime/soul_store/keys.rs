@@ -423,6 +423,10 @@ fn encode_mutation_digest_part(mutation: &Mutation) -> Result<Vec<u8>> {
                     .map_err(|e| Error::config("subject_soul_full_intent_digest", e.to_string()))?,
             );
         }
+        Mutation::DeleteEventIfPresent { event_id } => {
+            buf.push(8);
+            buf.extend_from_slice(event_id.as_bytes());
+        }
     }
     Ok(buf)
 }

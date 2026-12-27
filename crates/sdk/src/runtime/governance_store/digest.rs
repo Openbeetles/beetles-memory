@@ -129,6 +129,10 @@ fn feed_mutation(hasher: &mut Sha256, mutation: &Mutation, stage: &'static str) 
                 .map_err(|e| Error::config(stage, e.to_string()))?;
             feed_bytes(hasher, &encoded);
         }
+        Mutation::DeleteEventIfPresent { event_id } => {
+            hasher.update([8u8]);
+            feed_bytes(hasher, event_id.as_bytes());
+        }
     }
     Ok(())
 }

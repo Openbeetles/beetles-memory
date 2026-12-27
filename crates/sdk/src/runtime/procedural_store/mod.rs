@@ -203,7 +203,8 @@ mod standard {
                 Mutation::PutBlob { .. }
                 | Mutation::DeleteBlob { .. }
                 | Mutation::DeleteBlobIfPresent { .. }
-                | Mutation::AppendEvent(_) => {}
+                | Mutation::AppendEvent(_)
+                | Mutation::DeleteEventIfPresent { .. } => {}
             }
         }
         overlay

@@ -1,5 +1,6 @@
 //! Native SQLite backend: WAL + 1 writer / N read-only pool + `lifecycle_gate` maintenance lock.
 
+pub(crate) mod archive_swap;
 pub(crate) mod capacity;
 pub(crate) mod ddl;
 pub(crate) mod maintenance;
@@ -24,16 +25,28 @@ use crate::storage::error::{
     StoreOpenReport, StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
 };
 use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+use crate::storage::sqlite::archive_swap::{
+    replace_exact_scope_via_attach, ExactScopeSwapReport, ExactScopeSwapSpec,
+};
 use crate::storage::sqlite::capacity::{observe_sqlite_file_sizes, sidecar_path};
 use crate::storage::sqlite::ddl::{install_fresh_schema, SQLITE_APPLICATION_ID};
 use crate::storage::sqlite::maintenance::{
     compact_drained_store, remove_file_if_present, repair_connection_atomic, verify_connection,
 };
 use crate::storage::sqlite::queries::SqliteSnapshot;
-use crate::storage::sqlite::tx::{commit_batch, replace_full_snapshot, replace_scope_via_attach};
-use crate::storage::types::{StoreSnapshot, WriteBatch, WriteCommitReport};
+use crate::storage::sqlite::tx::{commit_batch, replace_full_snapshot};
+use crate::storage::types::{MemoryStoreEvent, StoreSnapshot, WriteBatch, WriteCommitReport};
 
 const SQLITE_OPEN_STAGE: &str = "storage_sqlite_open";
+fn open_err(e: rusqlite::Error) -> Error {
+    Error::storage(SQLITE_OPEN_STAGE, e)
+}
+fn tx_err(e: rusqlite::Error) -> Error {
+    Error::storage(STORAGE_TX_STAGE, e)
+}
+fn tx_cfg(e: impl std::fmt::Display) -> Error {
+    Error::config(STORAGE_TX_STAGE, e.to_string())
+}
 
 struct ReadPoolInner {
     idle: Vec<Connection>,
@@ -257,41 +270,131 @@ impl SqliteBackend {
         })
     }
 
-    pub(crate) fn replace_scope_from_staged_sqlite(
-        &self,
-        staged_db_path: &Path,
-        key_prefix: &str,
-        include_private: bool,
-        expected_generation: u64,
-    ) -> Result<u64> {
+    fn require_writable(&self) -> Result<()> {
         if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
             return Err(Error::config_code(
                 STORE_MEDIUM_CAPACITY_STAGE,
                 "store_mounted_read_only_capacity",
             ));
         }
+        Ok(())
+    }
+
+    fn with_writer_ref<T>(
+        &self,
+        stage: &'static str,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let _gate = read_rwlock(
+            &self.lifecycle_gate,
+            stage,
+            "sqlite_lifecycle_lock_poisoned",
+        )?;
+        let guard = lock_mutex(&self.writer, stage, "sqlite_writer_lock_poisoned")?;
+        let conn = guard
+            .as_ref()
+            .ok_or_else(|| Error::config_code(stage, "sqlite_writer_closed"))?;
+        f(conn)
+    }
+
+    fn with_writer_mut<T>(
+        &self,
+        stage: &'static str,
+        f: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.require_writable()?;
+        let _gate = read_rwlock(
+            &self.lifecycle_gate,
+            stage,
+            "sqlite_lifecycle_lock_poisoned",
+        )?;
+        let mut guard = lock_mutex(&self.writer, stage, "sqlite_writer_lock_poisoned")?;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| Error::config_code(stage, "sqlite_writer_closed"))?;
+        f(conn)
+    }
+
+    pub(crate) fn replace_exact_scope_from_staged_sqlite(
+        &self,
+        staged_db_path: &Path,
+        spec: &ExactScopeSwapSpec<'_>,
+    ) -> Result<ExactScopeSwapReport> {
+        self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
+            replace_exact_scope_via_attach(conn, &self.path, self.capacity, staged_db_path, spec)
+        })
+    }
+
+    fn with_reader_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let _gate = read_rwlock(
             &self.lifecycle_gate,
             STORAGE_TX_STAGE,
             "sqlite_lifecycle_lock_poisoned",
         )?;
-        let mut writer_guard = lock_mutex(
-            &self.writer,
-            STORAGE_TX_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = writer_guard
-            .as_mut()
-            .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
-        replace_scope_via_attach(
-            conn,
-            &self.path,
-            self.capacity,
-            staged_db_path,
-            key_prefix,
-            include_private,
-            expected_generation,
-        )
+        if self.journal_mode == SqliteJournalMode::Wal {
+            let reader = self.readers.checkout()?;
+            f(reader.conn())
+        } else {
+            let guard = lock_mutex(
+                &self.writer,
+                STORAGE_TX_STAGE,
+                "sqlite_writer_lock_poisoned",
+            )?;
+            let conn = guard
+                .as_ref()
+                .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
+            f(conn)
+        }
+    }
+
+    pub(crate) fn read_events_page(
+        &self,
+        after_seq: u64,
+        max_bytes: usize,
+        max_items: usize,
+    ) -> Result<(Vec<(u64, MemoryStoreEvent)>, bool)> {
+        if max_items == 0 {
+            return Err(Error::invalid_input(
+                STORAGE_TX_STAGE,
+                "event page max_items must be positive",
+            ));
+        }
+        let Ok(after_i64) = i64::try_from(after_seq) else {
+            return Ok((Vec::new(), false));
+        };
+        self.with_reader_conn(|conn| {
+            conn.execute_batch("BEGIN DEFERRED").map_err(tx_err)?;
+            let res = (|| {
+                let mut stmt = conn
+                    .prepare_cached("SELECT seq, payload_json FROM bm_events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
+                    .map_err(tx_err)?;
+                let limit = i64::try_from(max_items.saturating_add(1)).unwrap_or(i64::MAX);
+                let mut rows = stmt.query(rusqlite::params![after_i64, limit]).map_err(tx_err)?;
+                let mut page = Vec::new();
+                let mut bytes = 0usize;
+                let mut has_more = false;
+                while let Some(row) = rows.next().map_err(tx_err)? {
+                    let seq: i64 = row.get(0).map_err(tx_err)?;
+                    let raw: String = row.get(1).map_err(tx_err)?;
+                    if raw.len() > max_bytes {
+                        return Err(crate::storage::config::budget_error(format!(
+                            "event payload bytes {} exceed page budget {max_bytes}",
+                            raw.len()
+                        )));
+                    }
+                    if page.len() >= max_items || bytes.saturating_add(raw.len()) > max_bytes {
+                        has_more = true;
+                        break;
+                    }
+                    let ev: MemoryStoreEvent = serde_json::from_str(&raw).map_err(tx_cfg)?;
+                    bytes = bytes.saturating_add(raw.len());
+                    page.push((seq.max(0) as u64, ev));
+                }
+                Ok((page, has_more))
+            })();
+            let _ = conn.execute_batch("ROLLBACK");
+            res
+        })
     }
 
     #[cfg(test)]
@@ -306,21 +409,10 @@ impl SqliteBackend {
 
     #[cfg(test)]
     pub(crate) fn test_query_writer_pragma_i64(&self, pragma: &str) -> Result<i64> {
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            SQLITE_OPEN_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let guard = lock_mutex(
-            &self.writer,
-            SQLITE_OPEN_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = guard
-            .as_ref()
-            .ok_or_else(|| Error::config_code(SQLITE_OPEN_STAGE, "sqlite_writer_closed"))?;
-        conn.pragma_query_value(Some("main"), pragma, |r| r.get(0))
-            .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))
+        self.with_writer_ref(SQLITE_OPEN_STAGE, |conn| {
+            conn.pragma_query_value(Some("main"), pragma, |r| r.get(0))
+                .map_err(open_err)
+        })
     }
 }
 
@@ -334,131 +426,46 @@ impl StorageBackend for SqliteBackend {
     }
 
     fn with_snapshot(&self, f: &mut dyn FnMut(&dyn StorageSnapshot) -> Result<()>) -> Result<()> {
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            STORAGE_TX_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        if self.journal_mode == SqliteJournalMode::Wal {
-            let reader = self.readers.checkout()?;
-            let snap = SqliteSnapshot::begin(reader.conn())?;
-            f(&snap)
-        } else {
-            let writer_guard = lock_mutex(
-                &self.writer,
-                STORAGE_TX_STAGE,
-                "sqlite_writer_lock_poisoned",
-            )?;
-            let conn = writer_guard
-                .as_ref()
-                .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
+        self.with_reader_conn(|conn| {
             let snap = SqliteSnapshot::begin(conn)?;
             f(&snap)
-        }
+        })
     }
 
     fn commit(&self, batch: WriteBatch) -> Result<WriteCommitReport> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
+        self.require_writable()?;
         validate_write_batch(&batch, self.capacity)?;
-
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            STORAGE_TX_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let mut writer_guard = lock_mutex(
-            &self.writer,
-            STORAGE_TX_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = writer_guard
-            .as_mut()
-            .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
-        commit_batch(conn, &self.path, self.capacity, batch)
+        self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
+            commit_batch(conn, &self.path, self.capacity, batch)
+        })
     }
 
     fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            STORAGE_TX_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let mut writer_guard = lock_mutex(
-            &self.writer,
-            STORAGE_TX_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = writer_guard
-            .as_mut()
-            .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
-        replace_full_snapshot(conn, &self.path, self.capacity, snapshot)
+        self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
+            replace_full_snapshot(conn, &self.path, self.capacity, snapshot)
+        })
     }
 
     fn verify_sqlite(
         &self,
         domain_hook: Option<&dyn DomainMaintenanceHook>,
     ) -> Result<SqliteVerificationReport> {
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            SQLITE_OPEN_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let writer_guard = lock_mutex(
-            &self.writer,
-            SQLITE_OPEN_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = writer_guard
-            .as_ref()
-            .ok_or_else(|| Error::config_code(SQLITE_OPEN_STAGE, "sqlite_writer_closed"))?;
-        verify_connection(conn, domain_hook)
+        self.with_writer_ref(SQLITE_OPEN_STAGE, |conn| {
+            verify_connection(conn, domain_hook)
+        })
     }
 
     fn repair_sqlite(
         &self,
         domain_hook: Option<&dyn DomainMaintenanceHook>,
     ) -> Result<SqliteRepairOutcome> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            SQLITE_OPEN_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let mut writer_guard = lock_mutex(
-            &self.writer,
-            SQLITE_OPEN_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
-        let conn = writer_guard
-            .as_mut()
-            .ok_or_else(|| Error::config_code(SQLITE_OPEN_STAGE, "sqlite_writer_closed"))?;
-
-        repair_connection_atomic(conn, &self.path, self.capacity, domain_hook)
+        self.with_writer_mut(SQLITE_OPEN_STAGE, |conn| {
+            repair_connection_atomic(conn, &self.path, self.capacity, domain_hook)
+        })
     }
 
     fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
+        self.require_writable()?;
         // Acquire exclusive maintenance gate so zero concurrent readers or writers hold handles.
         let _gate = write_rwlock(
             &self.lifecycle_gate,
@@ -520,9 +527,8 @@ fn open_write_connection(path: &Path, lock_timeout: Duration) -> Result<Connecti
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
-    conn.busy_timeout(lock_timeout)
-        .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+    .map_err(open_err)?;
+    conn.busy_timeout(lock_timeout).map_err(open_err)?;
     Ok(conn)
 }
 
@@ -531,11 +537,10 @@ fn open_readonly_connection(path: &Path, lock_timeout: Duration) -> Result<Conne
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
-    conn.busy_timeout(lock_timeout)
-        .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+    .map_err(open_err)?;
+    conn.busy_timeout(lock_timeout).map_err(open_err)?;
     conn.execute_batch("PRAGMA query_only = ON;")
-        .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+        .map_err(open_err)?;
     Ok(conn)
 }
 
@@ -552,7 +557,7 @@ fn configure_journal_pragmas(
             let journal_limit = (capacity.snapshot_max_bytes as i64).max(16 * 1024 * 1024);
             let actual: String = conn
                 .pragma_update_and_check(Some("main"), "journal_mode", "WAL", |r| r.get(0))
-                .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                .map_err(open_err)?;
             if !actual.eq_ignore_ascii_case("wal") {
                 return Err(Error::config_code(
                     SQLITE_OPEN_STAGE,
@@ -565,16 +570,16 @@ fn configure_journal_pragmas(
                  PRAGMA wal_autocheckpoint = 1000;
                  PRAGMA journal_size_limit = {journal_limit};"
             ))
-            .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+            .map_err(open_err)?;
         }
         SqliteJournalMode::DeleteStrict => {
             let current: String = conn
                 .pragma_query_value(Some("main"), "journal_mode", |r| r.get(0))
-                .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                .map_err(open_err)?;
             if current.eq_ignore_ascii_case("wal") {
                 let busy: i64 = conn
                     .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
-                    .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                    .map_err(open_err)?;
                 if busy != 0 {
                     return Err(Error::config_code(
                         SQLITE_OPEN_STAGE,
@@ -584,7 +589,7 @@ fn configure_journal_pragmas(
             }
             let actual: String = conn
                 .pragma_update_and_check(Some("main"), "journal_mode", "DELETE", |r| r.get(0))
-                .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                .map_err(open_err)?;
             if !actual.eq_ignore_ascii_case("delete") {
                 return Err(Error::config_code(
                     SQLITE_OPEN_STAGE,
@@ -593,7 +598,7 @@ fn configure_journal_pragmas(
             }
             let secure: i64 = conn
                 .pragma_update_and_check(Some("main"), "secure_delete", "ON", |r| r.get(0))
-                .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                .map_err(open_err)?;
             if secure != 1 {
                 return Err(Error::config_code(
                     SQLITE_OPEN_STAGE,
@@ -601,7 +606,7 @@ fn configure_journal_pragmas(
                 ));
             }
             conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
-                .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+                .map_err(open_err)?;
             remove_file_if_present(&sidecar_path(path, "-wal"), SQLITE_OPEN_STAGE)?;
             remove_file_if_present(&sidecar_path(path, "-shm"), SQLITE_OPEN_STAGE)?;
         }
@@ -612,10 +617,10 @@ fn configure_journal_pragmas(
 fn verify_existing_schema(conn: &Connection) -> Result<([u8; 16], u64)> {
     let app_id: i32 = conn
         .pragma_query_value(Some("main"), "application_id", |r| r.get(0))
-        .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+        .map_err(open_err)?;
     let user_version: u32 = conn
         .pragma_query_value(Some("main"), "user_version", |r| r.get(0))
-        .map_err(|e| Error::storage(SQLITE_OPEN_STAGE, e))?;
+        .map_err(open_err)?;
     if app_id != SQLITE_APPLICATION_ID || user_version != STORE_SCHEMA_VERSION {
         return Err(Error::config_code(
             SQLITE_OPEN_STAGE,

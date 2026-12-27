@@ -400,6 +400,13 @@ mod backend_impl {
             }
 
             // 2. OCC preconditions.
+            let blob_len = |addr: &(String, String)| -> Option<usize> {
+                if self.flash.is_some() {
+                    guard.live_blobs.get(addr).map(|(_, l)| *l)
+                } else {
+                    guard.ram_blobs.get(addr).map(|(b, _)| b.len())
+                }
+            };
             for pre in &batch.preconditions {
                 match pre {
                     Precondition::JsonAbsent { namespace, key } => {
@@ -436,16 +443,7 @@ mod backend_impl {
                         }
                     }
                     Precondition::BlobAbsent { namespace, key } => {
-                        let exists = if self.flash.is_some() {
-                            guard
-                                .live_blobs
-                                .contains_key(&(namespace.clone(), key.clone()))
-                        } else {
-                            guard
-                                .ram_blobs
-                                .contains_key(&(namespace.clone(), key.clone()))
-                        };
-                        if exists {
+                        if blob_len(&(namespace.clone(), key.clone())).is_some() {
                             return Err(Error::conflict_code(
                                 STORAGE_TX_STAGE,
                                 "precondition_blob_not_absent",
@@ -477,6 +475,8 @@ mod backend_impl {
             let mut staged_flash_blobs: Vec<(String, String, Vec<u8>)> = Vec::new();
             let mut ram_blob_ops: Vec<(String, String, Option<(Vec<u8>, [u8; 32])>)> = Vec::new();
             let mut new_events: Vec<MemoryStoreEvent> = Vec::new();
+            let mut deleted_event_ids: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
 
             for mutation in batch.mutations {
                 match mutation {
@@ -518,15 +518,7 @@ mod backend_impl {
                         bytes,
                     } => {
                         let addr = (namespace.clone(), key.clone());
-                        let old_len = if self.flash.is_some() {
-                            guard.live_blobs.get(&addr).map(|(_, l)| *l).unwrap_or(0)
-                        } else {
-                            guard
-                                .ram_blobs
-                                .get(&addr)
-                                .map(|(b, _)| b.len())
-                                .unwrap_or(0)
-                        };
+                        let old_len = blob_len(&addr).unwrap_or(0);
                         next_blob_bytes = next_blob_bytes - old_len as isize + bytes.len() as isize;
                         if self.flash.is_some() {
                             staged_flash_blobs.push((namespace, key, bytes));
@@ -537,12 +529,7 @@ mod backend_impl {
                     }
                     Mutation::DeleteBlob { namespace, key } => {
                         let addr = (namespace.clone(), key.clone());
-                        let old_len = if self.flash.is_some() {
-                            guard.live_blobs.get(&addr).map(|(_, l)| *l)
-                        } else {
-                            guard.ram_blobs.get(&addr).map(|(b, _)| b.len())
-                        };
-                        let Some(old_len) = old_len else {
+                        let Some(old_len) = blob_len(&addr) else {
                             return Err(Error::config_code(
                                 STORAGE_TX_STAGE,
                                 "delete_blob_target_missing",
@@ -557,12 +544,7 @@ mod backend_impl {
                     }
                     Mutation::DeleteBlobIfPresent { namespace, key } => {
                         let addr = (namespace.clone(), key.clone());
-                        let old_len = if self.flash.is_some() {
-                            guard.live_blobs.get(&addr).map(|(_, l)| *l)
-                        } else {
-                            guard.ram_blobs.get(&addr).map(|(b, _)| b.len())
-                        };
-                        if let Some(old_len) = old_len {
+                        if let Some(old_len) = blob_len(&addr) {
                             next_blob_bytes -= old_len as isize;
                             if self.flash.is_some() {
                                 records.push(EmbeddedRedoRecord::DeleteBlob { namespace, key });
@@ -571,12 +553,17 @@ mod backend_impl {
                             }
                         }
                     }
-                    Mutation::AppendEvent(ev) => {
-                        if guard.event_ids.contains(&ev.event_id) {
-                            return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
-                        }
-                        new_events.push(ev);
+                    Mutation::AppendEvent(ev) => new_events.push(ev),
+                    Mutation::DeleteEventIfPresent { event_id } => {
+                        deleted_event_ids.insert(event_id);
                     }
+                }
+            }
+            for ev in &new_events {
+                if guard.event_ids.contains(&ev.event_id)
+                    && !deleted_event_ids.contains(&ev.event_id)
+                {
+                    return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
                 }
             }
 
@@ -590,17 +577,16 @@ mod backend_impl {
                     raw_json,
                 });
             }
-
             if next_kv > self.capacity.kv_max_entries as isize {
                 return Err(budget_error(format!(
-                    "kv entries {} exceed {}",
-                    next_kv, self.capacity.kv_max_entries
+                    "kv entries {next_kv} exceed {}",
+                    self.capacity.kv_max_entries
                 )));
             }
             if next_blob_bytes > self.capacity.blob_max_bytes as isize {
                 return Err(budget_error(format!(
-                    "total blob bytes {} exceed {}",
-                    next_blob_bytes, self.capacity.blob_max_bytes
+                    "total blob bytes {next_blob_bytes} exceed {}",
+                    self.capacity.blob_max_bytes
                 )));
             }
 
@@ -618,8 +604,26 @@ mod backend_impl {
                 }
             }
 
-            let applied = records.len() + ram_blob_ops.len() + new_events.len();
-            if !new_events.is_empty() {
+            let mut applied = records.len() + ram_blob_ops.len() + new_events.len();
+            if !deleted_event_ids.is_empty() {
+                let mut next_events: Vec<MemoryStoreEvent> = guard
+                    .events
+                    .iter()
+                    .filter(|ev| !deleted_event_ids.contains(&ev.event_id))
+                    .cloned()
+                    .collect();
+                applied += guard.events.len().saturating_sub(next_events.len());
+                next_events.extend(new_events);
+                if self.capacity.event_log_max_items > 0
+                    && next_events.len() > self.capacity.event_log_max_items
+                {
+                    let drop_n = next_events.len() - self.capacity.event_log_max_items;
+                    next_events.drain(..drop_n);
+                }
+                records.push(EmbeddedRedoRecord::ReplaceEvents {
+                    events: next_events,
+                });
+            } else if !new_events.is_empty() {
                 records.push(EmbeddedRedoRecord::AppendEvents {
                     prefix_len: guard.events.len(),
                     max_items: self.capacity.event_log_max_items,

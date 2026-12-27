@@ -87,7 +87,7 @@ fn existing_ancestor(path: &Path) -> PathBuf {
     cur
 }
 
-pub(crate) fn volume_growth_allowance(path: &Path) -> Result<u64> {
+pub(crate) fn volume_growth_allowance_with_unit(path: &Path) -> Result<(u64, u64)> {
     let (total, available, unit) =
         sample_volume(path).map_err(|e| Error::io(STORE_MEDIUM_CAPACITY_STAGE, e))?;
     let headroom = FilesystemHeadroom::from_volume_bytes(total, available)
@@ -95,7 +95,11 @@ pub(crate) fn volume_growth_allowance(path: &Path) -> Result<u64> {
         .ok_or_else(|| {
             Error::config_code(STORE_MEDIUM_CAPACITY_STAGE, "volume_headroom_unavailable")
         })?;
-    Ok(headroom.writable_growth_bytes)
+    Ok((headroom.writable_growth_bytes, unit))
+}
+
+pub(crate) fn volume_growth_allowance(path: &Path) -> Result<u64> {
+    Ok(volume_growth_allowance_with_unit(path)?.0)
 }
 
 pub(crate) fn sidecar_path(main_path: &Path, suffix: &str) -> PathBuf {

@@ -1,5 +1,8 @@
 #[cfg(not(feature = "target-esp"))]
 #[allow(dead_code)]
+pub(crate) mod archive_engine;
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
 pub(crate) mod governance_store;
 pub(crate) mod governed_indexes;
 #[allow(dead_code)]

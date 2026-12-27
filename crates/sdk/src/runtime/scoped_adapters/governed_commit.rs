@@ -141,7 +141,7 @@ fn check_duplicate_caller_addresses(mutations: &[Mutation]) -> Result<()> {
                     ));
                 }
             }
-            Mutation::AppendEvent(_) => {}
+            Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
         }
     }
     Ok(())
@@ -179,7 +179,7 @@ fn compute_effect_plan_digest(batch: &WriteBatch) -> Result<String> {
             | Mutation::DeleteBlobIfPresent { namespace, key } => {
                 summary.push(("del_blob", namespace.as_str(), key.as_str(), None))
             }
-            Mutation::AppendEvent(_) => {}
+            Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
         }
     }
     let bytes = bm_core::compact_runtime::json::to_vec(&summary)

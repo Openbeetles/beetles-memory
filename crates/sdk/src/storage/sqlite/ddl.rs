@@ -10,6 +10,10 @@ use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 pub(crate) const SQLITE_APPLICATION_ID: i32 = 0x424D_454D;
 pub(crate) const SQLITE_DDL_STAGE: &str = "storage_sqlite_ddl";
 
+fn derr(e: rusqlite::Error) -> Error {
+    Error::storage(SQLITE_DDL_STAGE, e)
+}
+
 pub(crate) const CORE_TABLES_DDL: &str = r#"
 CREATE TABLE bm_meta (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -369,14 +373,12 @@ pub(crate) fn install_fresh_schema(
     created_at: u64,
 ) -> Result<()> {
     db.execute_batch("PRAGMA auto_vacuum = NONE; PRAGMA foreign_keys = ON;")
-        .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
+        .map_err(derr)?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
-    tx.execute_batch(CORE_TABLES_DDL)
-        .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
-    tx.execute_batch(INDEXES_AND_VIEWS_DDL)
-        .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
+        .map_err(derr)?;
+    tx.execute_batch(CORE_TABLES_DDL).map_err(derr)?;
+    tx.execute_batch(INDEXES_AND_VIEWS_DDL).map_err(derr)?;
     tx.execute(
         "INSERT INTO bm_meta(id, schema_id, schema_version, store_id, generation, created_at)
          VALUES (1, ?1, ?2, ?3, 0, ?4)",
@@ -387,12 +389,11 @@ pub(crate) fn install_fresh_schema(
             created_at as i64
         ],
     )
-    .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
+    .map_err(derr)?;
     tx.execute_batch(&format!(
         "PRAGMA application_id = {SQLITE_APPLICATION_ID}; PRAGMA user_version = {STORE_SCHEMA_VERSION};"
     ))
-    .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
-    tx.commit()
-        .map_err(|e| Error::storage(SQLITE_DDL_STAGE, e))?;
+    .map_err(derr)?;
+    tx.commit().map_err(derr)?;
     Ok(())
 }

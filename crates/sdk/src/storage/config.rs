@@ -196,58 +196,35 @@ pub struct StorePathBudget {
 }
 
 impl StorePathBudget {
+    const fn new(
+        max_file_name_bytes: usize,
+        max_directory_name_bytes: usize,
+        max_relative_path_bytes: usize,
+    ) -> Self {
+        Self {
+            max_file_name_bytes,
+            max_directory_name_bytes,
+            max_relative_path_bytes,
+            physical_key_digest_hex_chars: 24,
+        }
+    }
     pub const fn esp_compact() -> Self {
-        Self {
-            max_file_name_bytes: 32,
-            max_directory_name_bytes: 48,
-            max_relative_path_bytes: 160,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(32, 48, 160)
     }
-
     pub const fn linux_device() -> Self {
-        Self {
-            max_file_name_bytes: 64,
-            max_directory_name_bytes: 64,
-            max_relative_path_bytes: 384,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(64, 64, 384)
     }
-
     pub const fn desktop_macos() -> Self {
-        Self {
-            max_file_name_bytes: 96,
-            max_directory_name_bytes: 96,
-            max_relative_path_bytes: 512,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(96, 96, 512)
     }
-
     pub const fn desktop_linux() -> Self {
-        Self {
-            max_file_name_bytes: 128,
-            max_directory_name_bytes: 128,
-            max_relative_path_bytes: 1024,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(128, 128, 1024)
     }
-
     pub const fn desktop_windows() -> Self {
-        Self {
-            max_file_name_bytes: 64,
-            max_directory_name_bytes: 64,
-            max_relative_path_bytes: 240,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(64, 64, 240)
     }
-
     pub const fn server_linux() -> Self {
-        Self {
-            max_file_name_bytes: 128,
-            max_directory_name_bytes: 128,
-            max_relative_path_bytes: 1024,
-            physical_key_digest_hex_chars: 24,
-        }
+        Self::new(128, 128, 1024)
     }
 }
 

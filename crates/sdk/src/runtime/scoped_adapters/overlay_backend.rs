@@ -442,6 +442,12 @@ impl StorageBackend for OverlayStorageBackend {
                         state.events.push(ev);
                         applied += 1;
                     }
+                    Mutation::DeleteEventIfPresent { event_id } => {
+                        state.event_ids.remove(&event_id);
+                        state.events.retain(|ev| ev.event_id != event_id);
+                        state.deleted_event_ids.insert(event_id);
+                        applied += 1;
+                    }
                 }
             }
 
@@ -559,6 +565,11 @@ impl ScopedStoragePlatform {
                     .mutations
                     .push(Mutation::DeleteBlobIfPresent { namespace, key }),
             }
+        }
+        for event_id in staged.deleted_event_ids {
+            final_batch
+                .mutations
+                .push(Mutation::DeleteEventIfPresent { event_id });
         }
         for event in staged.events {
             final_batch.mutations.push(Mutation::AppendEvent(event));

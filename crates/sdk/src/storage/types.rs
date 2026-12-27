@@ -312,6 +312,9 @@ pub(crate) enum Mutation {
         key: String,
     },
     AppendEvent(MemoryStoreEvent),
+    DeleteEventIfPresent {
+        event_id: String,
+    },
 }
 
 /// Single-record atomic idempotency specification stored in `memory_mutation_receipts`.

@@ -181,6 +181,29 @@ mod registry {
     const fn priv_arch(ns: &'static str, domain: Dom, preserve: Pres) -> JsonNamespaceSpec {
         spec(ns, domain, DocPol::PrivateArchiveOnly, preserve)
     }
+    const fn priv_ns(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
+        spec(
+            ns,
+            domain,
+            DocPol::PrivateArchiveOnly,
+            Pres::FollowProtected,
+        )
+    }
+    const fn pf_sr(ns: &'static str) -> JsonNamespaceSpec {
+        prot_sr(ns, Dom::ProceduralFeedback)
+    }
+    const fn ate_sr(ns: &'static str) -> JsonNamespaceSpec {
+        prot_sr(ns, Dom::AgentToolExperience)
+    }
+    const fn ptg_prot(ns: &'static str) -> JsonNamespaceSpec {
+        prot(ns, Dom::PostTurnGovernance)
+    }
+    const fn rc_pub(ns: &'static str) -> JsonNamespaceSpec {
+        pub_ns(ns, Dom::RuntimeAndContinuity)
+    }
+    const fn mg_pub(ns: &'static str) -> JsonNamespaceSpec {
+        pub_ns(ns, Dom::MemoryGraph)
+    }
 
     const fn pub_ns(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
         spec(ns, domain, DocPol::PublicClosure, Pres::FollowProtected)
@@ -197,21 +220,18 @@ mod registry {
     /// Complete registry of all 110 Store v37 JSON namespaces.
     pub(crate) const JSON_NAMESPACES: &[JsonNamespaceSpec] = &[
         // Runtime & Continuity (13)
-        pub_ns("skill_meta", Dom::RuntimeAndContinuity),
-        pub_ns("execution_state", Dom::RuntimeAndContinuity),
-        pub_ns("long_term_extraction_state", Dom::RuntimeAndContinuity),
-        pub_ns("world_sense", Dom::RuntimeAndContinuity),
-        pub_ns("continuity_capsule", Dom::RuntimeAndContinuity),
-        pub_ns("remind_at", Dom::RuntimeAndContinuity),
-        pub_ns("task_run", Dom::RuntimeAndContinuity),
-        pub_ns("task_artifact", Dom::RuntimeAndContinuity),
-        pub_ns("task_learning", Dom::RuntimeAndContinuity),
-        pub_ns(
-            "continuity_capsule_scope_indexes",
-            Dom::RuntimeAndContinuity,
-        ),
-        pub_ns("active_task_run_by_chat_indexes", Dom::RuntimeAndContinuity),
-        pub_ns("task_learning_by_chat_indexes", Dom::RuntimeAndContinuity),
+        rc_pub("skill_meta"),
+        rc_pub("execution_state"),
+        rc_pub("long_term_extraction_state"),
+        rc_pub("world_sense"),
+        rc_pub("continuity_capsule"),
+        rc_pub("remind_at"),
+        rc_pub("task_run"),
+        rc_pub("task_artifact"),
+        rc_pub("task_learning"),
+        rc_pub("continuity_capsule_scope_indexes"),
+        rc_pub("active_task_run_by_chat_indexes"),
+        rc_pub("task_learning_by_chat_indexes"),
         spec_priv_ev(
             "recall_owner_scope_bindings",
             Dom::RuntimeAndContinuity,
@@ -256,62 +276,51 @@ mod registry {
         prot(COMPACTION_CHECKPOINT_NAMESPACE, Dom::ConversationCompaction),
         prot(COMPACTION_GOVERNANCE_NAMESPACE, Dom::ConversationCompaction),
         // Transcript Query & Recall (10)
-        priv_arch(
+        priv_ns(
             "conversation_transcript_attr",
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             "conversation_transcript_derived_ref",
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             TRANSCRIPT_CATALOG_STATE_NAMESPACE,
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
-            MESSAGE_INDEX_NAMESPACE,
-            Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
-        ),
+        priv_ns(MESSAGE_INDEX_NAMESPACE, Dom::TranscriptQueryAndRecall),
         priv_arch(
             TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
             Dom::TranscriptQueryAndRecall,
             Pres::PreserveWhenOmitted,
         ),
-        priv_arch(
+        priv_ns(
             "conversation_recall_manifests",
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             "conversation_transcript_pages",
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             "conversation_transcript_aux_manifests",
             Dom::TranscriptQueryAndRecall,
-            Pres::FollowProtected,
         ),
         pub_ns("archive_recall_addresses", Dom::TranscriptQueryAndRecall),
         // Memory Graph (9)
-        pub_ns(MEMORY_GRAPH_NODE_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_EDGE_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_BACKLINK_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_INDEX_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_REVISION_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_MANIFEST_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE, Dom::MemoryGraph),
-        pub_ns(MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, Dom::MemoryGraph),
+        mg_pub(MEMORY_GRAPH_NODE_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_EDGE_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_BACKLINK_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_INDEX_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_REVISION_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_MANIFEST_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE),
+        mg_pub(MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE),
         // Memory Facet (2)
         spec(
             MEMORY_FACET_INDEX_NAMESPACE,
@@ -361,51 +370,27 @@ mod registry {
         prot("runtime_skill_records", Dom::RuntimeSkill),
         prot("runtime_skill_scope_manifests", Dom::RuntimeSkill),
         // Agent Tool Experience (3)
-        prot_sr(
-            "agent_tool_experience_revision_materials",
-            Dom::AgentToolExperience,
-        ),
-        prot_sr(
-            "agent_tool_experience_owner_heads",
-            Dom::AgentToolExperience,
-        ),
-        prot_sr(
-            "agent_tool_experience_scope_manifests",
-            Dom::AgentToolExperience,
-        ),
+        ate_sr("agent_tool_experience_revision_materials"),
+        ate_sr("agent_tool_experience_owner_heads"),
+        ate_sr("agent_tool_experience_scope_manifests"),
         // Procedural Feedback (8) & Procedural Selection (1)
-        prot_sr("procedural_feedback_jobs", Dom::ProceduralFeedback),
-        prot_sr("procedural_producer_bindings", Dom::ProceduralFeedback),
-        prot_sr("procedural_producer_heads", Dom::ProceduralFeedback),
-        prot_sr("procedural_subject_validity_roots", Dom::ProceduralFeedback),
-        prot_sr(
-            "procedural_subject_initializations",
-            Dom::ProceduralFeedback,
-        ),
-        prot_sr("procedural_source_dependents", Dom::ProceduralFeedback),
-        prot_sr("procedural_feedback_scope_indexes", Dom::ProceduralFeedback),
-        prot_sr(
-            "procedural_feedback_application_ledgers",
-            Dom::ProceduralFeedback,
-        ),
+        pf_sr("procedural_feedback_jobs"),
+        pf_sr("procedural_producer_bindings"),
+        pf_sr("procedural_producer_heads"),
+        pf_sr("procedural_subject_validity_roots"),
+        pf_sr("procedural_subject_initializations"),
+        pf_sr("procedural_source_dependents"),
+        pf_sr("procedural_feedback_scope_indexes"),
+        pf_sr("procedural_feedback_application_ledgers"),
         prot(
             PROCEDURAL_SELECTION_AUTHORITY_NAMESPACE,
             Dom::ProceduralSelection,
         ),
         // Post-Turn Governance (4)
-        prot(
-            POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE,
-            Dom::PostTurnGovernance,
-        ),
-        prot(
-            POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE,
-            Dom::PostTurnGovernance,
-        ),
-        prot(POST_TURN_GOVERNANCE_JOB_NAMESPACE, Dom::PostTurnGovernance),
-        prot(
-            POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-            Dom::PostTurnGovernance,
-        ),
+        ptg_prot(POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE),
+        ptg_prot(POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE),
+        ptg_prot(POST_TURN_GOVERNANCE_JOB_NAMESPACE),
+        ptg_prot(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE),
         // Mutation Operation Receipt (1 - single-record idempotency, no audit mirror)
         spec(
             MEMORY_MUTATION_RECEIPT_NAMESPACE,
@@ -414,17 +399,9 @@ mod registry {
             Pres::FollowProtected,
         ),
         // Perception (9)
-        priv_arch(
-            "perception_episodes",
-            Dom::Perception,
-            Pres::FollowProtected,
-        ),
+        priv_ns("perception_episodes", Dom::Perception),
         prot("perception_episode_tombstones", Dom::Perception),
-        priv_arch(
-            "perception_source_dependents",
-            Dom::Perception,
-            Pres::FollowProtected,
-        ),
+        priv_ns("perception_source_dependents", Dom::Perception),
         priv_arch(
             "perception_turn_taints",
             Dom::Perception,
@@ -432,37 +409,23 @@ mod registry {
         ),
         prot("perception_source_fences", Dom::Perception),
         prot("perception_source_authorizations", Dom::Perception),
-        priv_arch(
-            "perception_historical_authorizations",
-            Dom::Perception,
-            Pres::FollowProtected,
-        ),
+        priv_ns("perception_historical_authorizations", Dom::Perception),
         prot("perception_source_retention_bans", Dom::Perception),
-        priv_arch(
-            "perception_source_episode_counts",
-            Dom::Perception,
-            Pres::FollowProtected,
-        ),
+        priv_ns("perception_source_episode_counts", Dom::Perception),
         // Subject Working Continuity (1)
         prot(
             SUBJECT_WORKING_CONTINUITY_NAMESPACE,
             Dom::SubjectWorkingContinuity,
         ),
         // Unified Transcript (4)
-        priv_arch(
-            CONVERSATION_META_NAMESPACE,
-            Dom::UnifiedTranscript,
-            Pres::FollowProtected,
-        ),
-        priv_arch(
+        priv_ns(CONVERSATION_META_NAMESPACE, Dom::UnifiedTranscript),
+        priv_ns(
             CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
             Dom::UnifiedTranscript,
-            Pres::FollowProtected,
         ),
-        priv_arch(
+        priv_ns(
             CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
             Dom::UnifiedTranscript,
-            Pres::FollowProtected,
         ),
         prot(GATEWAY_RESPONSE_TURN_MAP_NAMESPACE, Dom::UnifiedTranscript),
     ];

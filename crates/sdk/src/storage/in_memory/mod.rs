@@ -386,6 +386,8 @@ impl StorageBackend for InMemoryBackend {
         let mut prepared_json: Vec<(String, String, Option<(Value, usize)>)> = Vec::new();
         let mut prepared_blobs: Vec<(String, String, Option<(Vec<u8>, [u8; 32])>)> = Vec::new();
         let mut prepared_events: Vec<MemoryStoreEvent> = Vec::new();
+        let mut deleted_event_ids: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
 
         for mutation in batch.mutations {
             match mutation {
@@ -447,11 +449,17 @@ impl StorageBackend for InMemoryBackend {
                     }
                 }
                 Mutation::AppendEvent(ev) => {
-                    if guard.event_ids.contains(&ev.event_id) {
-                        return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
-                    }
                     prepared_events.push(ev);
                 }
+                Mutation::DeleteEventIfPresent { event_id } => {
+                    deleted_event_ids.insert(event_id);
+                }
+            }
+        }
+
+        for ev in &prepared_events {
+            if guard.event_ids.contains(&ev.event_id) && !deleted_event_ids.contains(&ev.event_id) {
+                return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
             }
         }
 
@@ -483,7 +491,18 @@ impl StorageBackend for InMemoryBackend {
         }
 
         // 4. Apply all mutations infallibly.
-        let applied = prepared_json.len() + prepared_blobs.len() + prepared_events.len();
+        let mut applied = prepared_json.len() + prepared_blobs.len() + prepared_events.len();
+        if !deleted_event_ids.is_empty() {
+            let before = guard.events.len();
+            guard
+                .events
+                .retain(|ev| !deleted_event_ids.contains(&ev.event_id));
+            let removed = before.saturating_sub(guard.events.len());
+            applied += removed;
+            for id in &deleted_event_ids {
+                guard.event_ids.remove(id);
+            }
+        }
         for (ns, key, entry) in prepared_json {
             match entry {
                 Some((val, len)) => {

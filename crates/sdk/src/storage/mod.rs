@@ -42,12 +42,6 @@ use bm_core::{Error, Result};
 use serde_json::Value;
 
 #[cfg(not(feature = "target-esp"))]
-use crate::storage::archive::{
-    export_scoped_archive, export_scoped_archive_streaming, replace_scoped_archive,
-    replace_scoped_archive_streaming, ArchiveStreamProgress, ScopedArchiveFilter,
-    ScopedArchivePayload,
-};
-#[cfg(not(feature = "target-esp"))]
 use crate::storage::backend::{DomainMaintenanceHook, StorageBackend, StorageSnapshot};
 #[cfg(not(feature = "target-esp"))]
 use crate::storage::config::{
@@ -215,70 +209,32 @@ impl MemoryStorage {
         self.backend.replace_snapshot(snapshot)
     }
 
-    pub(crate) fn export_scoped_archive(
-        &self,
-        filter: &ScopedArchiveFilter,
-    ) -> Result<ScopedArchivePayload> {
-        let cap = self.capacity();
-        self.with_snapshot(|snap| export_scoped_archive(snap, filter, cap))
-    }
-
-    pub(crate) fn export_scoped_archive_streaming(
-        &self,
-        filter: &ScopedArchiveFilter,
-        progress: &mut dyn ArchiveStreamProgress,
-    ) -> Result<ScopedArchivePayload> {
-        let cap = self.capacity();
-        self.with_snapshot(|snap| {
-            export_scoped_archive_streaming(snap, filter, cap, Some(progress))
-        })
-    }
-
-    pub(crate) fn replace_scoped_archive(
-        &self,
-        filter: &ScopedArchiveFilter,
-        incoming: ScopedArchivePayload,
-        transaction_id: impl Into<String>,
-    ) -> Result<usize> {
-        replace_scoped_archive(self.backend.as_ref(), filter, incoming, transaction_id)
-    }
-
-    pub(crate) fn replace_scoped_archive_streaming(
-        &self,
-        filter: &ScopedArchiveFilter,
-        incoming: ScopedArchivePayload,
-        transaction_id: impl Into<String>,
-        progress: &mut dyn ArchiveStreamProgress,
-    ) -> Result<usize> {
-        replace_scoped_archive_streaming(
-            self.backend.as_ref(),
-            filter,
-            incoming,
-            transaction_id,
-            Some(progress),
-        )
+    #[cfg(feature = "sqlite-store")]
+    fn require_sqlite(&self, code: &'static str) -> Result<&SqliteBackend> {
+        self.sqlite_backend
+            .as_deref()
+            .ok_or_else(|| Error::config_code("storage_archive", code))
     }
 
     #[cfg(feature = "sqlite-store")]
-    pub(crate) fn replace_scope_from_staged_sqlite(
+    pub(crate) fn replace_exact_scope_from_staged_sqlite(
         &self,
         staged_db_path: &Path,
-        key_prefix: &str,
-        include_private: bool,
-        expected_generation: u64,
-    ) -> Result<u64> {
-        let Some(sqlite) = &self.sqlite_backend else {
-            return Err(Error::config_code(
-                "storage_archive",
-                "staged_sqlite_attach_requires_sqlite_backend",
-            ));
-        };
-        sqlite.replace_scope_from_staged_sqlite(
-            staged_db_path,
-            key_prefix,
-            include_private,
-            expected_generation,
-        )
+        spec: &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec<'_>,
+    ) -> Result<crate::storage::sqlite::archive_swap::ExactScopeSwapReport> {
+        self.require_sqlite("staged_sqlite_attach_requires_sqlite_backend")?
+            .replace_exact_scope_from_staged_sqlite(staged_db_path, spec)
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn read_sqlite_events_page(
+        &self,
+        after_seq: u64,
+        max_bytes: usize,
+        max_items: usize,
+    ) -> Result<(Vec<(u64, crate::storage::types::MemoryStoreEvent)>, bool)> {
+        self.require_sqlite("sqlite_store_required")?
+            .read_events_page(after_seq, max_bytes, max_items)
     }
 
     pub(crate) fn verify_sqlite(

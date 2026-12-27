@@ -231,6 +231,7 @@ mod facade {
                     events += 1;
                     event_ids.push(ev.event_id.clone());
                 }
+                Mutation::DeleteEventIfPresent { .. } => {}
             }
         }
         (events, json, blobs, event_ids)

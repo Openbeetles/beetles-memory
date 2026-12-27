@@ -20,6 +20,7 @@ pub(super) struct OverlayState {
     pub(super) blobs: BTreeMap<(String, String), Option<Vec<u8>>>,
     pub(super) events: Vec<MemoryStoreEvent>,
     pub(super) event_ids: BTreeSet<String>,
+    pub(super) deleted_event_ids: BTreeSet<String>,
     pub(super) base_preconditions: Vec<Precondition>,
     pub(super) staged_receipt_keys: BTreeSet<String>,
     pub(super) privilege: WritePrivilege,
@@ -28,7 +29,10 @@ pub(super) struct OverlayState {
 
 impl OverlayState {
     pub(super) fn is_empty(&self) -> bool {
-        self.json.is_empty() && self.blobs.is_empty() && self.events.is_empty()
+        self.json.is_empty()
+            && self.blobs.is_empty()
+            && self.events.is_empty()
+            && self.deleted_event_ids.is_empty()
     }
 
     pub(super) fn has_json_overlay_in_ns(&self, ns: &str) -> bool {
@@ -242,6 +246,9 @@ impl StorageSnapshot for OverlaySnapshot<'_> {
 
     fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
         let mut out = self.base.read_events()?;
+        if !self.overlay.deleted_event_ids.is_empty() {
+            out.retain(|ev| !self.overlay.deleted_event_ids.contains(&ev.event_id));
+        }
         out.extend(self.overlay.events.iter().cloned());
         Ok(out)
     }
@@ -283,6 +290,10 @@ impl StorageSnapshot for OverlaySnapshot<'_> {
                     }
                 }
             }
+        }
+        if !self.overlay.deleted_event_ids.is_empty() {
+            snap.events
+                .retain(|ev| !self.overlay.deleted_event_ids.contains(&ev.event_id));
         }
         snap.events.extend(self.overlay.events.iter().cloned());
         Ok(snap)

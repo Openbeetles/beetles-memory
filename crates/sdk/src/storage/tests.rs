@@ -1,7 +1,6 @@
 //! Cross-backend negative-case, WAL concurrency, compaction, and crash-recovery tests for `storage`.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,14 +19,16 @@ use bm_core::memory::{
 use bm_core::{CapabilityUnavailableReason, Error, ErrorClass};
 use serde_json::json;
 
-use crate::storage::archive::{ArchiveStreamProgress, ScopedArchiveFilter, ScopedArchivePayload};
+use crate::storage::archive::{
+    mutation_receipt_included_in_archive, validate_archive_blob_namespace,
+    validate_archive_json_namespace,
+};
 use crate::storage::backend::sha256_bytes;
 use crate::storage::config::StoreBackendConfig;
 use crate::storage::embedded::storage_io::{DefaultVfsStorageIo, EmbeddedStorageIo};
 use crate::storage::embedded::wal::{decode_compact_snapshot, decode_wal_stream, WAL_LOG_FILE};
 use crate::storage::schema::{
-    BLOB_NAMESPACES, JSON_NAMESPACES, PERCEPTION_MEDIA_NAMESPACE, STORE_SCHEMA_ID,
-    STORE_SCHEMA_VERSION, SUBJECT_AUTHORITY_NAMESPACE,
+    BLOB_NAMESPACES, JSON_NAMESPACES, PERCEPTION_MEDIA_NAMESPACE, SUBJECT_AUTHORITY_NAMESPACE,
 };
 use crate::storage::types::{
     IdempotencySpec, MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition,
@@ -493,263 +494,127 @@ pub(super) fn run_core_invariants_on_storage(storage: &MemoryStorage) {
         .is_none());
 }
 
-struct CancelOnFirstChunk;
-impl ArchiveStreamProgress for CancelOnFirstChunk {
-    fn on_chunk(&mut self, _processed_records: u64, _processed_bytes: u64) -> bm_core::Result<()> {
-        Err(Error::config_code(
-            "storage_archive",
-            "archive_stream_cancelled",
-        ))
-    }
-}
-
 #[test]
-fn in_memory_backend_satisfies_core_invariants_and_scoped_archive() {
-    let cfg = StoreBackendConfig::in_memory(native_persistent_profile()).unwrap();
-    let storage = MemoryStorage::open(cfg).unwrap();
-    run_core_invariants_on_storage(&storage);
-
-    // Seed LocalProtectedScopedRead, PrivateArchiveOnly blob, ByMutationOperationKind receipts
-    // (protected Soul, private BeginTurn, public Write), plus unknown-plane & private-event events.
+fn storage_archive_policies_and_delete_event_if_present_work_across_backends() {
     let hex_a = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let soul_receipt =
         sample_receipt_with_kind("op-soul", hex_a, MemoryMutationOperationKind::SoulRevision);
     let priv_receipt =
         sample_receipt_with_kind("op-priv", hex_a, MemoryMutationOperationKind::BeginTurn);
     let pub_receipt = sample_receipt_with_kind("op-pub", hex_a, MemoryMutationOperationKind::Write);
-    let unknown_plane_ev = MemoryStoreEvent::new(
-        "ev-unknown-plane",
-        MemoryStoreEventKind::MemoryWrite,
-        StoreEventScope::new("agent", "owner", "cli", "chat")
-            .with_memory_space("space-1")
-            .with_subject("subject-1"),
-        100,
-    )
-    .with_plane("unregistered_secret_plane")
-    .with_record_key("scopeA:x");
-    let priv_ev = MemoryStoreEvent::new(
-        "ev-priv-src-ref",
-        MemoryStoreEventKind::MemoryWrite,
-        StoreEventScope::new("agent", "owner", "cli", "chat")
-            .with_memory_space("space-1")
-            .with_subject("subject-1"),
-        100,
-    )
-    .with_plane("governed_evidence_source_refs")
-    .with_record_key("scopeA:x");
 
-    storage
+    assert!(!mutation_receipt_included_in_archive(
+        &serde_json::to_value(&soul_receipt).unwrap(),
+        true
+    )
+    .unwrap());
+    assert!(!mutation_receipt_included_in_archive(
+        &serde_json::to_value(&priv_receipt).unwrap(),
+        false
+    )
+    .unwrap());
+    assert!(mutation_receipt_included_in_archive(
+        &serde_json::to_value(&priv_receipt).unwrap(),
+        true
+    )
+    .unwrap());
+    assert!(mutation_receipt_included_in_archive(
+        &serde_json::to_value(&pub_receipt).unwrap(),
+        false
+    )
+    .unwrap());
+    assert!(mutation_receipt_included_in_archive(&json!({"bad": true}), true).is_err());
+
+    assert!(validate_archive_json_namespace("world_sense", false).is_ok());
+    assert!(validate_archive_json_namespace("self_authored_core", true).is_err());
+    assert!(validate_archive_json_namespace("procedural_feedback_jobs", true).is_err());
+    assert!(validate_archive_json_namespace("governed_evidence_documents", false).is_err());
+    assert!(validate_archive_json_namespace("governed_evidence_documents", true).is_ok());
+    assert!(validate_archive_json_namespace("unknown_ns", true).is_err());
+    assert!(validate_archive_blob_namespace(PERCEPTION_MEDIA_NAMESPACE, false).is_err());
+    assert!(validate_archive_blob_namespace(PERCEPTION_MEDIA_NAMESPACE, true).is_ok());
+    assert!(validate_archive_blob_namespace("state_fs", false).is_ok());
+    assert!(validate_archive_blob_namespace("unknown_blob", true).is_err());
+
+    // Verify InMemory core invariants + DeleteEventIfPresent (including delete+re-append same event_id).
+    let in_mem =
+        MemoryStorage::open(StoreBackendConfig::in_memory(native_persistent_profile()).unwrap())
+            .unwrap();
+    run_core_invariants_on_storage(&in_mem);
+    let make_ev = |id: &str, hash: &str| {
+        MemoryStoreEvent::new(
+            id,
+            MemoryStoreEventKind::MemoryWrite,
+            StoreEventScope::new("a", "o", "cli", "chat")
+                .with_memory_space("space-1")
+                .with_subject("subj-1"),
+            100,
+        )
+        .with_content_hash(hash)
+    };
+    in_mem
         .commit(
-            WriteBatch::new("tx-seed-archive-guards")
-                .with_mutation(Mutation::PutJson {
-                    namespace: "procedural_feedback_jobs".to_string(),
-                    key: "scopeA:job1".to_string(),
-                    value: json!({"secret_job": true}),
-                })
-                .with_mutation(Mutation::PutJson {
-                    namespace: "world_sense".to_string(),
-                    key: "scopeA:pub".to_string(),
-                    value: json!({"v": 1}),
-                })
-                .with_mutation(Mutation::PutJson {
-                    namespace: "governed_evidence_documents".to_string(),
-                    key: "scopeA:ev-doc-1".to_string(),
-                    value: json!({"privacy": "private_garden", "text": "local-only"}),
-                })
-                .with_mutation(Mutation::PutJson {
-                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
-                    key: "scopeA:r-soul".to_string(),
-                    value: serde_json::to_value(&soul_receipt).unwrap(),
-                })
-                .with_mutation(Mutation::PutJson {
-                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
-                    key: "scopeA:r-priv".to_string(),
-                    value: serde_json::to_value(&priv_receipt).unwrap(),
-                })
-                .with_mutation(Mutation::PutJson {
-                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
-                    key: "scopeA:r-pub".to_string(),
-                    value: serde_json::to_value(&pub_receipt).unwrap(),
-                })
-                .with_mutation(Mutation::PutBlob {
-                    namespace: PERCEPTION_MEDIA_NAMESPACE.to_string(),
-                    key: "scopeA:priv-img".to_string(),
-                    bytes: b"private-image".to_vec(),
-                })
-                .with_mutation(Mutation::AppendEvent(unknown_plane_ev))
-                .with_mutation(Mutation::AppendEvent(priv_ev)),
+            WriteBatch::new("tx-ev-seed")
+                .with_mutation(Mutation::AppendEvent(make_ev("del-ev-1", "h1")))
+                .with_mutation(Mutation::AppendEvent(make_ev("del-ev-2", "h2"))),
         )
         .unwrap();
-
-    let filter = ScopedArchiveFilter {
-        memory_space_id: "space-1".to_string(),
-        include_private: false,
-        key_prefix: Some("scopeA:".to_string()),
-    };
-    let exported = storage.export_scoped_archive(&filter).unwrap();
-    // Protected Soul, LocalProtectedScopedRead, PrivateArchiveOnly blob, protected/private MOR
-    // receipts, unknown-plane events, and private-event-policy planes must NEVER leak.
-    assert!(!exported.json.contains_key("self_authored_core"));
-    assert!(!exported.json.contains_key("procedural_feedback_jobs"));
-    assert!(!exported.json.contains_key("governed_evidence_documents"));
-    assert!(!exported.blobs.contains_key(PERCEPTION_MEDIA_NAMESPACE));
-    assert!(exported.json.contains_key("world_sense"));
-    let exported_receipts = exported
-        .json
-        .get(MEMORY_MUTATION_RECEIPT_NAMESPACE)
+    in_mem
+        .commit(
+            WriteBatch::new("tx-ev-replace")
+                .with_mutation(Mutation::DeleteEventIfPresent {
+                    event_id: "del-ev-1".to_string(),
+                })
+                .with_mutation(Mutation::DeleteEventIfPresent {
+                    event_id: "del-ev-missing".to_string(),
+                })
+                .with_mutation(Mutation::AppendEvent(make_ev("del-ev-1", "h1-new"))),
+        )
         .unwrap();
-    assert!(exported_receipts.contains_key("scopeA:r-pub"));
-    assert!(!exported_receipts.contains_key("scopeA:r-soul"));
-    assert!(!exported_receipts.contains_key("scopeA:r-priv"));
-    assert!(exported
-        .events
+    let events = in_mem.with_snapshot(|s| s.read_events()).unwrap();
+    assert!(events
         .iter()
-        .all(|e| e.event_id != "ev-unknown-plane" && e.event_id != "ev-priv-src-ref"));
+        .any(|e| e.event_id == "del-ev-1" && e.content_hash == "h1-new"));
+    assert!(events
+        .iter()
+        .any(|e| e.event_id == "del-ev-2" && e.content_hash == "h2"));
 
-    // Public scoped replacement MUST preserve private blobs, LocalProtectedScopedRead docs,
-    // and protected/private MOR receipts while replacing public receipts!
-    let mut pub_payload = ScopedArchivePayload {
-        schema_id: STORE_SCHEMA_ID.to_string(),
-        schema_version: STORE_SCHEMA_VERSION,
-        memory_space_id: "space-1".to_string(),
-        json: BTreeMap::new(),
-        blobs: BTreeMap::new(),
-        events: Vec::new(),
-    };
-    pub_payload
-        .json
-        .entry("world_sense".to_string())
-        .or_default()
-        .insert("scopeA:pub".to_string(), json!({"v": 2}));
-    storage
-        .replace_scoped_archive(&filter, pub_payload.clone(), "tx-pub-replace")
+    // Verify Embedded flash WAL replay persists DeleteEventIfPresent across reopen.
+    let dir = temp_dir("embedded_del_ev");
+    {
+        let emb = MemoryStorage::open(
+            StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap(),
+        )
         .unwrap();
-    assert_eq!(
-        storage
-            .get_blob(PERCEPTION_MEDIA_NAMESPACE, "scopeA:priv-img")
-            .unwrap(),
-        Some(b"private-image".to_vec())
-    );
-    assert_eq!(
-        storage
-            .get_json("procedural_feedback_jobs", "scopeA:job1")
-            .unwrap(),
-        Some(json!({"secret_job": true}))
-    );
-    // Regression for R4-1: PerDocumentPrivacyClass local docs MUST survive `!include_private` replace!
-    assert_eq!(
-        storage
-            .get_json("governed_evidence_documents", "scopeA:ev-doc-1")
-            .unwrap(),
-        Some(json!({"privacy": "private_garden", "text": "local-only"}))
-    );
-    assert!(storage
-        .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "scopeA:r-soul")
-        .unwrap()
-        .is_some());
-    assert!(storage
-        .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "scopeA:r-priv")
-        .unwrap()
-        .is_some());
-    assert!(storage
-        .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "scopeA:r-pub")
-        .unwrap()
-        .is_none());
-
-    // Importing a protected-owner receipt via scoped archive MUST be rejected.
-    let mut bad_mor = ScopedArchivePayload {
-        schema_id: STORE_SCHEMA_ID.to_string(),
-        schema_version: STORE_SCHEMA_VERSION,
-        memory_space_id: "space-1".to_string(),
-        json: BTreeMap::new(),
-        blobs: BTreeMap::new(),
-        events: Vec::new(),
-    };
-    bad_mor
-        .json
-        .entry(MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string())
-        .or_default()
-        .insert(
-            "scopeA:smuggled-soul".to_string(),
-            serde_json::to_value(&soul_receipt).unwrap(),
-        );
-    assert!(storage
-        .replace_scoped_archive(&filter, bad_mor, "tx-bad-mor")
-        .is_err());
-
-    // Regression for R3-1: smuggling a valid public `Write` receipt under the key of a preserved
-    // local Soul or private receipt MUST be rejected without overwriting the original receipt!
-    for preserved_key in ["scopeA:r-soul", "scopeA:r-priv"] {
-        let mut overwrite_mor = ScopedArchivePayload {
-            schema_id: STORE_SCHEMA_ID.to_string(),
-            schema_version: STORE_SCHEMA_VERSION,
-            memory_space_id: "space-1".to_string(),
-            json: BTreeMap::new(),
-            blobs: BTreeMap::new(),
-            events: Vec::new(),
-        };
-        overwrite_mor
-            .json
-            .entry(MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string())
-            .or_default()
-            .insert(
-                preserved_key.to_string(),
-                serde_json::to_value(&pub_receipt).unwrap(),
-            );
-        assert!(
-            storage
-                .replace_scoped_archive(&filter, overwrite_mor, "tx-overwrite-preserved")
-                .is_err(),
-            "public receipt overwrite of preserved key {preserved_key} must fail"
-        );
+        emb.commit(
+            WriteBatch::new("tx-emb-ev-seed")
+                .with_mutation(Mutation::AppendEvent(make_ev("emb-1", "h1")))
+                .with_mutation(Mutation::AppendEvent(make_ev("emb-2", "h2"))),
+        )
+        .unwrap();
+        emb.commit(
+            WriteBatch::new("tx-emb-ev-del")
+                .with_mutation(Mutation::DeleteEventIfPresent {
+                    event_id: "emb-1".to_string(),
+                })
+                .with_mutation(Mutation::AppendEvent(make_ev("emb-1", "h1-v2"))),
+        )
+        .unwrap();
     }
-    assert_eq!(
-        storage
-            .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "scopeA:r-soul")
-            .unwrap(),
-        Some(serde_json::to_value(&soul_receipt).unwrap())
-    );
-    assert_eq!(
-        storage
-            .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "scopeA:r-priv")
-            .unwrap(),
-        Some(serde_json::to_value(&priv_receipt).unwrap())
-    );
-
-    // Cooperative cancellation via ArchiveStreamProgress aborts with zero mutation.
-    let mut cancel_cb = CancelOnFirstChunk;
-    let cancel_err = storage
-        .replace_scoped_archive_streaming(&filter, pub_payload, "tx-cancel", &mut cancel_cb)
-        .unwrap_err();
-    assert!(cancel_err.to_string().contains("archive_stream_cancelled"));
-
-    // Importing LocalProtectedScopedRead, PerDocumentPrivacyClass (`!include_private`),
-    // or an out-of-prefix key MUST be rejected.
-    for (ns, key) in [
-        ("self_authored_core", "scopeA:evil"),
-        ("procedural_feedback_jobs", "scopeA:evil-job"),
-        ("governed_evidence_documents", "scopeA:priv-doc"),
-        ("world_sense", "scopeB:victim"),
-    ] {
-        let mut bad = ScopedArchivePayload {
-            schema_id: STORE_SCHEMA_ID.to_string(),
-            schema_version: STORE_SCHEMA_VERSION,
-            memory_space_id: "space-1".to_string(),
-            json: BTreeMap::new(),
-            blobs: BTreeMap::new(),
-            events: Vec::new(),
-        };
-        bad.json
-            .entry(ns.to_string())
-            .or_default()
-            .insert(key.to_string(), json!({"hijack": true}));
-        assert!(
-            storage
-                .replace_scoped_archive(&filter, bad, format!("tx-bad-{ns}"))
-                .is_err(),
-            "expected rejection for ({ns}, {key})"
-        );
-    }
+    let reopened = MemoryStorage::open(
+        StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap(),
+    )
+    .unwrap();
+    let emb_events = reopened.with_snapshot(|s| s.read_events()).unwrap();
+    assert_eq!(emb_events.len(), 2);
+    assert!(emb_events
+        .iter()
+        .any(|e| e.event_id == "emb-1" && e.content_hash == "h1-v2"));
+    assert!(emb_events
+        .iter()
+        .any(|e| e.event_id == "emb-2" && e.content_hash == "h2"));
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

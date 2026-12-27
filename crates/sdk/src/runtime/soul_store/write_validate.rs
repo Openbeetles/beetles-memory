@@ -696,6 +696,10 @@ pub(crate) fn canonical_effect_plan_digest(mutations: &[Mutation]) -> String {
                 h.update(b"E");
                 h.update(ev.event_id.as_bytes());
             }
+            Mutation::DeleteEventIfPresent { event_id } => {
+                h.update(b"R");
+                h.update(event_id.as_bytes());
+            }
         }
     }
     format!("sha256:{:x}", h.finalize())

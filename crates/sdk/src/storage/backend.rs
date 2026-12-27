@@ -184,6 +184,7 @@ pub(crate) fn validate_write_batch(
     let mut json_keys = BTreeSet::new();
     let mut blob_keys = BTreeSet::new();
     let mut event_ids = BTreeSet::new();
+    let mut deleted_event_ids = BTreeSet::new();
 
     for mutation in &batch.mutations {
         match mutation {
@@ -252,7 +253,28 @@ pub(crate) fn validate_write_batch(
                     ));
                 }
             }
+            Mutation::DeleteEventIfPresent { event_id } => {
+                if event_id.trim().is_empty() {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        "delete event_id must not be empty",
+                    ));
+                }
+                if !deleted_event_ids.insert(event_id.as_str()) {
+                    return Err(Error::invalid_input(
+                        STORAGE_TX_STAGE,
+                        format!("duplicate delete event_id {event_id} in batch"),
+                    ));
+                }
+            }
         }
+    }
+    if capacity.event_log_max_items > 0 && event_ids.len() > capacity.event_log_max_items {
+        return Err(budget_error(format!(
+            "batch events {} exceed {}",
+            event_ids.len(),
+            capacity.event_log_max_items
+        )));
     }
 
     if let Some(idem) = &batch.idempotency {

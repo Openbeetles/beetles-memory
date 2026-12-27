@@ -21,7 +21,9 @@ use crate::storage::sqlite::queries::prefix_upper_bound;
 use crate::storage::tests::{
     native_persistent_profile, run_core_invariants_on_storage, sample_receipt_with_kind, temp_dir,
 };
-use crate::storage::types::{Mutation, WriteBatch};
+use crate::storage::types::{
+    MemoryStoreEvent, MemoryStoreEventKind, Mutation, StoreEventScope, WriteBatch,
+};
 use crate::storage::MemoryStorage;
 
 #[test]
@@ -164,14 +166,41 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
     );
     drop(copied);
 
-    // Negative 10 + CJK UTF-8 boundary: `replace_scope_via_attach` with trailing 0xBF scalar `丿`
-    // MUST NOT delete sibling `a乀:keep` or touch `PreserveWhenOmitted` under sibling prefix.
-    // Seed a protected Soul receipt under prefix "a丿" to verify `replace_scope_via_attach`
-    // preserves protected-owner receipts while swapping normal keys.
+    // Negative 10 + CJK UTF-8 boundary + exact-address SQLite ATTACH swap:
+    // Prefix scan for "a丿" (trailing 0xBF scalar) MUST return ONLY "a丿:old", never sibling "a乀:sibling".
     let soul_receipt = sample_receipt_with_kind(
         "op-attach-soul",
         "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         MemoryMutationOperationKind::SoulRevision,
+    );
+    let pub_receipt = sample_receipt_with_kind(
+        "op-attach-pub",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        MemoryMutationOperationKind::Write,
+    );
+    let ev_old = MemoryStoreEvent::new(
+        "ev-swap-old",
+        MemoryStoreEventKind::MemoryWrite,
+        StoreEventScope::new("a", "o", "cli", "chat")
+            .with_memory_space("space-1")
+            .with_subject("subj-a"),
+        10,
+    );
+    let ev_sibling = MemoryStoreEvent::new(
+        "ev-swap-sibling",
+        MemoryStoreEventKind::MemoryWrite,
+        StoreEventScope::new("a", "o", "cli", "chat")
+            .with_memory_space("space-1")
+            .with_subject("subj-b"),
+        11,
+    );
+    let ev_new = MemoryStoreEvent::new(
+        "ev-swap-new",
+        MemoryStoreEventKind::MemoryWrite,
+        StoreEventScope::new("a", "o", "cli", "chat")
+            .with_memory_space("space-1")
+            .with_subject("subj-a"),
+        12,
     );
     storage_arc
         .commit(
@@ -195,16 +224,33 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
                     namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
                     key: "a\u{4E3F}:r-soul".to_string(),
                     value: serde_json::to_value(&soul_receipt).unwrap(),
-                }),
+                })
+                .with_mutation(Mutation::PutBlob {
+                    namespace: "state_fs".to_string(),
+                    key: "a\u{4E3F}:b-old".to_string(),
+                    bytes: b"old-blob".to_vec(),
+                })
+                .with_mutation(Mutation::PutBlob {
+                    namespace: "state_fs".to_string(),
+                    key: "a\u{4E40}:b-sib".to_string(),
+                    bytes: b"sib-blob".to_vec(),
+                })
+                .with_mutation(Mutation::AppendEvent(ev_old))
+                .with_mutation(Mutation::AppendEvent(ev_sibling)),
         )
         .unwrap();
 
-    // Prefix scan for "a丿" must return ONLY "a丿:old", never sibling "a乀:sibling".
     let scanned = storage_arc
         .list_json_prefix("world_sense", "a\u{4E3F}")
         .unwrap();
     assert_eq!(scanned.len(), 1);
     assert_eq!(scanned[0].0, "a\u{4E3F}:old");
+    assert_eq!(
+        storage_arc
+            .with_snapshot(|s| s.list_blob_keys_prefix("state_fs", "a\u{4E3F}"))
+            .unwrap(),
+        vec!["a\u{4E3F}:b-old".to_string()]
+    );
 
     let staged_path = dir.join("staged.sqlite3");
     let staged = MemoryStorage::open(
@@ -221,25 +267,75 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
                     key: "a\u{4E3F}:new".to_string(),
                     value: json!({"from": "staged"}),
                 })
-                // Put keyring ONLY under a different prefix to verify PreserveWhenOmitted prefix scoping.
-                .with_mutation(Mutation::PutJson {
-                    namespace: TRANSCRIPT_QUERY_KEYRING_NAMESPACE.to_string(),
-                    key: "other:kr".to_string(),
-                    value: json!({"other": true}),
-                }),
+                .with_mutation(Mutation::PutBlob {
+                    namespace: "state_fs".to_string(),
+                    key: "a\u{4E3F}:b-new".to_string(),
+                    bytes: b"new-blob".to_vec(),
+                })
+                .with_mutation(Mutation::AppendEvent(ev_new)),
         )
         .unwrap();
     drop(staged);
 
+    let del_json = vec![("world_sense".to_string(), "a\u{4E3F}:old".to_string())];
+    let del_blobs = vec![("state_fs".to_string(), "a\u{4E3F}:b-old".to_string())];
+    let del_events = vec!["ev-swap-old".to_string()];
+    let extra_ok = vec![(
+        "procedural_source_dependents".to_string(),
+        "dep:k1".to_string(),
+        json!({"ok": true}),
+    )];
     let gen = storage_arc.with_snapshot(|s| s.generation()).unwrap();
     let gen_err = storage_arc
-        .replace_scope_from_staged_sqlite(&staged_path, "a\u{4E3F}", true, gen.saturating_sub(1))
+        .replace_exact_scope_from_staged_sqlite(
+            &staged_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen.saturating_sub(1),
+                delete_json: &del_json,
+                delete_blobs: &del_blobs,
+                delete_event_ids: &del_events,
+                extra_derived_json: &extra_ok,
+            },
+        )
         .unwrap_err();
     assert_eq!(gen_err.class(), Some(ErrorClass::Conflict));
 
-    storage_arc
-        .replace_scope_from_staged_sqlite(&staged_path, "a\u{4E3F}", true, gen)
+    // Disallowed namespace in extra_derived_json must fail closed.
+    let extra_bad = vec![("world_sense".to_string(), "bad".to_string(), json!({}))];
+    assert!(storage_arc
+        .replace_exact_scope_from_staged_sqlite(
+            &staged_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen,
+                delete_json: &del_json,
+                delete_blobs: &del_blobs,
+                delete_event_ids: &del_events,
+                extra_derived_json: &extra_bad,
+            },
+        )
+        .is_err());
+
+    let swap_report = storage_arc
+        .replace_exact_scope_from_staged_sqlite(
+            &staged_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen,
+                delete_json: &del_json,
+                delete_blobs: &del_blobs,
+                delete_event_ids: &del_events,
+                extra_derived_json: &extra_ok,
+            },
+        )
         .unwrap();
+    assert_eq!(swap_report.deleted_json, 1);
+    assert_eq!(swap_report.inserted_json, 1);
+    assert_eq!(swap_report.deleted_blobs, 1);
+    assert_eq!(swap_report.inserted_blobs, 1);
+    assert_eq!(swap_report.deleted_events, 1);
+    assert_eq!(swap_report.inserted_events, 1);
     assert_eq!(
         storage_arc
             .get_json("world_sense", "a\u{4E3F}:old")
@@ -266,19 +362,49 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
     );
     assert_eq!(
         storage_arc
-            .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "a\u{4E3F}:r-soul")
+            .get_json("procedural_source_dependents", "dep:k1")
             .unwrap(),
-        Some(serde_json::to_value(&soul_receipt).unwrap())
+        Some(json!({"ok": true}))
+    );
+    assert_eq!(
+        storage_arc.get_blob("state_fs", "a\u{4E40}:b-sib").unwrap(),
+        Some(b"sib-blob".to_vec())
+    );
+    assert_eq!(
+        storage_arc.get_blob("state_fs", "a\u{4E3F}:b-new").unwrap(),
+        Some(b"new-blob".to_vec())
     );
 
-    // Regression for R3-1 on SQLite ATTACH: a staged DB carrying a valid public `Write` receipt at
-    // the exact key of a preserved local Soul receipt MUST fail without overwriting it.
+    // Deleting or overwriting a preserved local Soul receipt MUST fail closed.
+    let gen2 = storage_arc.with_snapshot(|s| s.generation()).unwrap();
+    let del_soul = vec![(
+        MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
+        "a\u{4E3F}:r-soul".to_string(),
+    )];
+    let empty_staged = dir.join("staged_empty.sqlite3");
+    let _ = MemoryStorage::open(
+        StoreBackendConfig::sqlite(&empty_staged, profile)
+            .unwrap()
+            .with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict),
+    )
+    .unwrap();
+    assert!(storage_arc
+        .replace_exact_scope_from_staged_sqlite(
+            &empty_staged,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen2,
+                delete_json: &del_soul,
+                delete_blobs: &[],
+                delete_event_ids: &[],
+                extra_derived_json: &[],
+            },
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("cannot delete preserved local mutation receipt"));
+
     let evil_staged_path = dir.join("staged_evil_overwrite.sqlite3");
-    let pub_receipt = sample_receipt_with_kind(
-        "op-attach-pub",
-        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        MemoryMutationOperationKind::Write,
-    );
     {
         let evil = MemoryStorage::open(
             StoreBackendConfig::sqlite(&evil_staged_path, profile)
@@ -295,9 +421,18 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
         )
         .unwrap();
     }
-    let gen2 = storage_arc.with_snapshot(|s| s.generation()).unwrap();
     let overwrite_err = storage_arc
-        .replace_scope_from_staged_sqlite(&evil_staged_path, "a\u{4E3F}", true, gen2)
+        .replace_exact_scope_from_staged_sqlite(
+            &evil_staged_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen2,
+                delete_json: &[],
+                delete_blobs: &[],
+                delete_event_ids: &[],
+                extra_derived_json: &[],
+            },
+        )
         .unwrap_err();
     assert!(overwrite_err
         .to_string()
@@ -307,6 +442,32 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "a\u{4E3F}:r-soul")
             .unwrap(),
         Some(serde_json::to_value(&soul_receipt).unwrap())
+    );
+
+    // Event history pagination retains events beyond single-tx event_log_max_items.
+    let mut seq = 0u64;
+    let mut all_ids = Vec::new();
+    loop {
+        let (page, has_more) = storage_arc
+            .read_sqlite_events_page(seq, 1024 * 1024, 1)
+            .unwrap();
+        for (s, ev) in page {
+            seq = s;
+            all_ids.push(ev.event_id);
+        }
+        if !has_more {
+            break;
+        }
+    }
+    assert!(all_ids.contains(&"ev-swap-sibling".to_string()));
+    assert!(all_ids.contains(&"ev-swap-new".to_string()));
+    assert!(!all_ids.contains(&"ev-swap-old".to_string()));
+    assert!(storage_arc.read_sqlite_events_page(0, 4096, 0).is_err());
+    assert_eq!(
+        storage_arc
+            .read_sqlite_events_page(u64::MAX, 4096, 10)
+            .unwrap(),
+        (Vec::new(), false)
     );
 
     // Regression for G6: drained ReadPool MUST fail fast rather than deadlocking `with_snapshot`.
@@ -615,9 +776,19 @@ fn sqlite_unavailable_headroom_mounts_read_only_capacity_and_blocks_all_writes()
         STORE_MEDIUM_CAPACITY_STAGE
     );
     assert_eq!(
-        ro.replace_scope_from_staged_sqlite(&db_path, "scope:", false, 0)
-            .unwrap_err()
-            .stage(),
+        ro.replace_exact_scope_from_staged_sqlite(
+            &db_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: false,
+                expected_generation: 0,
+                delete_json: &[],
+                delete_blobs: &[],
+                delete_event_ids: &[],
+                extra_derived_json: &[],
+            },
+        )
+        .unwrap_err()
+        .stage(),
         STORE_MEDIUM_CAPACITY_STAGE
     );
 

@@ -610,7 +610,7 @@ pub(crate) fn append_governed_write_events_for_mutations(
                 .with_payload("transaction_id", transaction_id);
                 events.push(Mutation::AppendEvent(ev));
             }
-            Mutation::AppendEvent(_) => {}
+            Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
         }
     }
     batch.mutations.extend(events);

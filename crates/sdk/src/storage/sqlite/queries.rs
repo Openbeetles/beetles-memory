@@ -22,6 +22,9 @@ use crate::storage::types::{MemoryStoreEvent, StoreSnapshot};
 const QUERY_STAGE: &str = "storage_sqlite_query";
 const CATALOG_INDEX_STAGE: &str = "conversation_transcript_catalog_index";
 
+fn qcfg(e: impl std::fmt::Display) -> Error {
+    Error::config(QUERY_STAGE, e.to_string())
+}
 fn qerr(e: rusqlite::Error) -> Error {
     Error::storage(QUERY_STAGE, e)
 }
@@ -35,8 +38,7 @@ fn collect_kv_rows(
     let mut out = Vec::new();
     for row in rows {
         let (k, raw) = row.map_err(qerr)?;
-        let val: Value =
-            serde_json::from_str(&raw).map_err(|e| Error::config(QUERY_STAGE, e.to_string()))?;
+        let val: Value = serde_json::from_str(&raw).map_err(qcfg)?;
         out.push((k, val));
     }
     Ok(out)
@@ -50,8 +52,7 @@ pub(crate) struct SqliteSnapshot<'conn> {
 
 impl<'conn> SqliteSnapshot<'conn> {
     pub(crate) fn begin(conn: &'conn Connection) -> Result<Self> {
-        conn.execute_batch("BEGIN DEFERRED")
-            .map_err(|e| Error::storage(QUERY_STAGE, e))?;
+        conn.execute_batch("BEGIN DEFERRED").map_err(qerr)?;
         Ok(Self {
             conn,
             owns_tx: true,
@@ -85,7 +86,7 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| Error::storage(QUERY_STAGE, e))?;
+            .map_err(qerr)?;
         raw.map(|s| {
             serde_json::from_str(&s)
                 .map_err(|e| Error::config(QUERY_STAGE, format!("corrupt json row: {e}")))
@@ -473,7 +474,7 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| Error::storage(QUERY_STAGE, e))
+            .map_err(qerr)
     }
 
     fn list_blob_keys_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<String>> {
@@ -506,7 +507,7 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
             .map_err(qerr)?
             .map(|r| {
                 let raw = r.map_err(qerr)?;
-                serde_json::from_str(&raw).map_err(|e| Error::config(QUERY_STAGE, e.to_string()))
+                serde_json::from_str(&raw).map_err(qcfg)
             })
             .collect();
         out
@@ -529,8 +530,7 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
             .map_err(qerr)?
         {
             let (ns, k, raw) = row.map_err(qerr)?;
-            let val: Value = serde_json::from_str(&raw)
-                .map_err(|e| Error::config(QUERY_STAGE, e.to_string()))?;
+            let val: Value = serde_json::from_str(&raw).map_err(qcfg)?;
             json.entry(ns).or_default().insert(k, val);
         }
         let mut blobs: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
@@ -568,7 +568,7 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
             .query_row("SELECT generation FROM bm_meta WHERE id = 1", [], |row| {
                 row.get(0)
             })
-            .map_err(|e| Error::storage(QUERY_STAGE, e))?;
+            .map_err(qerr)?;
         Ok(gen.max(0) as u64)
     }
 }
