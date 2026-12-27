@@ -295,11 +295,32 @@ impl<R: Read> Decoder<R> {
             offset: 0,
             ended: false,
             remaining: limit,
+            last_error: None,
         };
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf).map_err(io_err)?;
-        let envelope: VerifiedArchiveEnvelopeV1 =
-            serde_json::from_slice(&buf).map_err(|e| Error::config(WIRE_STAGE, e.to_string()))?;
+        let envelope: VerifiedArchiveEnvelopeV1 = match serde_json::from_reader(&mut reader) {
+            Ok(env) => env,
+            Err(err) => {
+                if let Some(wire_err) = reader.last_error.take() {
+                    return Err(wire_err);
+                }
+                return Err(Error::config(WIRE_STAGE, err.to_string()));
+            }
+        };
+        if let Some(wire_err) = reader.last_error.take() {
+            return Err(wire_err);
+        }
+        // Drain trailing EOF frame check in case serde stopped right at closing brace.
+        let mut extra = [0u8; 1];
+        match reader.read(&mut extra) {
+            Ok(0) => {}
+            Ok(_) => return Err(invalid("trailing_control_bytes")),
+            Err(err) => {
+                if let Some(wire_err) = reader.last_error.take() {
+                    return Err(wire_err);
+                }
+                return Err(io_err(err));
+            }
+        }
         super::types::admit_archive_envelope(envelope)
     }
 
@@ -395,6 +416,7 @@ struct ControlReader<'a, R> {
     offset: usize,
     ended: bool,
     remaining: usize,
+    last_error: Option<Error>,
 }
 
 impl<R: Read> Read for ControlReader<'_, R> {
@@ -408,16 +430,23 @@ impl<R: Read> Read for ControlReader<'_, R> {
             }
             self.bytes.clear();
             self.offset = 0;
-            let kind = self.decoder.kind().map_err(io::Error::other)?;
-            self.decoder
-                .frame(
-                    kind,
-                    CONTROL_MORE,
-                    CONTROL_END,
-                    self.remaining,
-                    &mut self.bytes,
-                )
-                .map_err(io::Error::other)?;
+            let kind = match self.decoder.kind() {
+                Ok(k) => k,
+                Err(err) => {
+                    self.last_error = Some(err);
+                    return Err(io::Error::other("control_frame_kind_error"));
+                }
+            };
+            if let Err(err) = self.decoder.frame(
+                kind,
+                CONTROL_MORE,
+                CONTROL_END,
+                self.remaining,
+                &mut self.bytes,
+            ) {
+                self.last_error = Some(err);
+                return Err(io::Error::other("control_frame_error"));
+            }
             self.remaining -= self.bytes.len();
             self.ended = kind == CONTROL_END;
         }

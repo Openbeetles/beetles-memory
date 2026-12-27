@@ -311,6 +311,16 @@ impl MemoryStorage {
     }
 
     #[cfg(feature = "sqlite-store")]
+    pub(crate) fn run_sqlite_if_generation_matches<T>(
+        &self,
+        expected_generation: u64,
+        f: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.require_sqlite("sqlite_store_required")?
+            .run_if_generation_matches(expected_generation, f)
+    }
+
+    #[cfg(feature = "sqlite-store")]
     pub(crate) fn read_sqlite_events_page(
         &self,
         after_seq: u64,

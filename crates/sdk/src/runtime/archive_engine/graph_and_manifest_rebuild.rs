@@ -47,18 +47,24 @@ pub(crate) fn rebuild_projected_graph_closure(
     if !snapshot.json.keys().any(|ns| is_memory_graph_namespace(ns)) {
         return Ok(());
     }
-    let manifests: Vec<MemoryGraphScopeManifest> =
-        ns_values::<MemoryGraphScopeManifest>(snapshot, MEMORY_GRAPH_MANIFEST_NAMESPACE)?
-            .into_iter()
-            .map(|(_, v)| v)
-            .collect();
+    let manifests: Vec<(String, MemoryGraphScopeManifest)> =
+        ns_values::<MemoryGraphScopeManifest>(snapshot, MEMORY_GRAPH_MANIFEST_NAMESPACE)?;
     if manifests.len() != 1 {
         return Err(Error::config(
             EXPORT_STAGE,
             "projected graph closure requires exactly one scope manifest",
         ));
     }
-    let manifest = &manifests[0];
+    let (manifest_key, manifest) = &manifests[0];
+    if manifest.memory_space_id != memory_space_id
+        || manifest.mounted_subject_id != mounted_subject_id
+        || *manifest_key != memory_graph_scope_manifest_key(memory_space_id, mounted_subject_id)
+    {
+        return Err(Error::config(
+            EXPORT_STAGE,
+            "projected graph scope manifest is outside exact archive scope",
+        ));
+    }
     let memberships: Vec<MemoryGraphNodeMembership> =
         ns_values::<MemoryGraphNodeMembership>(snapshot, MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE)?
             .into_iter()
@@ -109,19 +115,19 @@ pub(crate) fn rebuild_projected_graph_closure(
             })
         })
         .collect::<Result<_>>()?;
-    let ev_revs: BTreeMap<GovernedMemoryOwnerRef, u64> =
+    let mut ev_revs = BTreeMap::<GovernedMemoryOwnerRef, u64>::new();
+    for (_, d) in
         ns_values::<GovernedEvidenceDocument>(snapshot, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)?
-            .into_iter()
-            .map(|(_, d)| {
-                (
-                    GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::EvidenceDocument,
-                        d.document_id,
-                    ),
-                    d.owner_revision,
-                )
-            })
-            .collect();
+    {
+        let owner_ref =
+            GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::EvidenceDocument, d.document_id);
+        if ev_revs.insert(owner_ref, d.owner_revision).is_some() {
+            return Err(Error::config(
+                EXPORT_STAGE,
+                "duplicate governed evidence document owner in projected graph closure",
+            ));
+        }
+    }
     let owner_bindings: Vec<MemoryGraphOwnerBinding> = memberships
         .iter()
         .map(|m| {
@@ -171,29 +177,31 @@ pub(crate) fn rebuild_projected_graph_closure(
         .map(|m| (m.backlink_key.as_str(), m))
         .collect();
     for node in nodes {
-        insert_json(
-            snapshot,
-            MEMORY_GRAPH_NODE_NAMESPACE,
-            n_map[node.node_id.as_str()].document_key.clone(),
-            node,
-        )?;
+        let doc_key = n_map
+            .get(node.node_id.as_str())
+            .ok_or_else(|| Error::config(EXPORT_STAGE, "rebuilt graph node membership missing"))?
+            .document_key
+            .clone();
+        insert_json(snapshot, MEMORY_GRAPH_NODE_NAMESPACE, doc_key, node)?;
     }
     for edge in edges {
-        insert_json(
-            snapshot,
-            MEMORY_GRAPH_EDGE_NAMESPACE,
-            e_map[edge.edge_id.as_str()].document_key.clone(),
-            edge,
-        )?;
+        let doc_key = e_map
+            .get(edge.edge_id.as_str())
+            .ok_or_else(|| Error::config(EXPORT_STAGE, "rebuilt graph edge membership missing"))?
+            .document_key
+            .clone();
+        insert_json(snapshot, MEMORY_GRAPH_EDGE_NAMESPACE, doc_key, edge)?;
     }
     for bl in backlinks {
         let k = memory_graph_backlink_key(&bl.source_kind, &bl.source_id);
-        insert_json(
-            snapshot,
-            MEMORY_GRAPH_BACKLINK_NAMESPACE,
-            b_map[k.as_str()].document_key.clone(),
-            bl,
-        )?;
+        let doc_key = b_map
+            .get(k.as_str())
+            .ok_or_else(|| {
+                Error::config(EXPORT_STAGE, "rebuilt graph backlink membership missing")
+            })?
+            .document_key
+            .clone();
+        insert_json(snapshot, MEMORY_GRAPH_BACKLINK_NAMESPACE, doc_key, bl)?;
     }
     for m in plan.node_memberships {
         insert_json(

@@ -37,9 +37,6 @@ use crate::storage::types::{Mutation, StoreEventScope, WriteBatch};
 
 use super::control_cascades::BoundedSnapshotReader;
 use super::feedback_common::plan_subject_reconciliation_in_snapshot;
-#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
-#[allow(unused_imports)]
-pub(crate) use super::source_dependents_verify::private_restore_root_in_snapshot;
 #[allow(unused_imports)]
 pub(crate) use super::source_dependents_verify::{
     read_verified_source_dependents_in_snapshot, validate_source_dependents_image_in_snapshot,

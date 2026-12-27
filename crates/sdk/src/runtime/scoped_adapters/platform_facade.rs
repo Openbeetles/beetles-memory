@@ -20,7 +20,10 @@ use crate::runtime::governance_store::binding_and_index::completed_job_if_same_r
 use crate::runtime::governance_store::completion::{plan_completion_in_snapshot, CompletionPlan};
 use crate::runtime::metric_events::StoreMetricEventSourceRead;
 use crate::runtime::perception_store::compaction_visual_authority_in_snapshot;
-use crate::runtime::soul_store::keys::SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE;
+use crate::runtime::soul_store::keys::{
+    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+    SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE, SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+};
 use crate::runtime::soul_store::write::{
     SubjectSoulStoreMutationOutcome, SubjectSoulStoreMutationPlan,
 };
@@ -495,7 +498,51 @@ impl ScopedStoragePlatform {
                 && !is_relationship_protected_namespace(ns)
                 && !is_subject_authority_namespace(ns)
         });
+        let touches_soul_perception_surface = plan.batch.mutations.iter().any(|m| {
+            matches!(
+                m,
+                Mutation::PutJson { namespace, .. }
+                    | Mutation::DeleteJson { namespace, .. }
+                    | Mutation::DeleteJsonIfPresent { namespace, .. }
+                    if matches!(
+                        namespace.as_str(),
+                        SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE
+                            | SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE
+                            | SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE
+                    )
+            )
+        });
         if !has_cross_plane {
+            if touches_soul_perception_surface {
+                let now = current_unix_secs().max(1);
+                runtime_budget
+                    .validate_for_admission(now)
+                    .map_err(SubjectSoulStoreFailure::from_store)?;
+                let validated_gen = self
+                    .storage()
+                    .with_snapshot(|snap| {
+                        let gen = snap.generation()?;
+                        super::extended_validators::validate_extended_governed_post_image_in_snapshot(
+                            snap,
+                            self.event_scope(),
+                            &mut plan.batch,
+                            runtime_budget,
+                            None,
+                        )?;
+                        Ok(gen)
+                    })
+                    .map_err(SubjectSoulStoreFailure::from_store)?;
+                if let Some(existing) = plan.batch.expected_generation {
+                    if existing != validated_gen {
+                        return Err(SubjectSoulStoreFailure::from_store(Error::conflict_code(
+                            "subject_soul_store",
+                            "stale_generation",
+                        )));
+                    }
+                } else {
+                    plan.batch.expected_generation = Some(validated_gen);
+                }
+            }
             return self
                 .soul_store()
                 .commit_subject_soul_mutation(plan, runtime_budget);

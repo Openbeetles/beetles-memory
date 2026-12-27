@@ -20,22 +20,17 @@ use bm_core::{Error, Result};
 use serde::Serialize;
 
 use crate::ops::MemoryArchiveScope;
-use crate::runtime::perception_store::archive_and_verify::validate_perception_store_image;
 use crate::runtime::recall_store::manifests::{
     control_plane_scope_manifest_key, ControlPlaneScopeEntry, ControlPlaneScopeManifest,
     GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
     CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
 };
-use crate::runtime::recall_store::verify::RecallDomainVerifier;
 use crate::runtime::recall_store::{
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
     LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
 };
-use crate::storage::backend::{DomainMaintenanceHook, StorageBackend};
-use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
-use crate::storage::error::StoreMountMode;
-use crate::storage::in_memory::InMemoryBackend;
+use crate::storage::config::StoreCapacityBudget;
 use crate::storage::types::StoreSnapshot;
 
 const EXPORT_STAGE: &str = "memory_space_export";
@@ -424,6 +419,15 @@ pub(crate) fn rebuild_projected_facet_closure(
                 .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?;
             if retained_owners.contains(&doc.owner_ref) {
                 let lane = lane_for(doc.owner_ref.owner_plane)?;
+                if doc.memory_space_id != memory_space_id
+                    || doc.subject_ids.len() != 1
+                    || doc.subject_ids[0] != lane
+                {
+                    return Err(Error::config(
+                        EXPORT_STAGE,
+                        "projected facet index uses a non-canonical owner lane",
+                    ));
+                }
                 owner_versions
                     .entry(lane.to_string())
                     .or_default()
@@ -450,21 +454,46 @@ pub(crate) fn rebuild_projected_facet_closure(
                     .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?;
                 let expected = memory_facet_manifest_key(memory_space_id, &m.subject_id)
                     .map_err(|e| Error::config(EXPORT_STAGE, format!("{e:?}")))?;
-                if m.memory_space_id != memory_space_id || k != expected {
+                if m.memory_space_id != memory_space_id
+                    || (m.subject_id != memory_space_id && m.subject_id != mounted_subject_id)
+                    || k != expected
+                {
                     return Err(Error::config(
                         EXPORT_STAGE,
                         "facet manifest is outside exact archive scope",
                     ));
                 }
-                manifest_docs.insert(m.subject_id.clone(), (k, m));
+                if manifest_docs.insert(m.subject_id.clone(), (k, m)).is_some() {
+                    return Err(Error::config(
+                        EXPORT_STAGE,
+                        "duplicate owner-lane facet manifest in archive",
+                    ));
+                }
                 continue;
             }
             let mut posting: MemoryFacetPostingDoc = bm_core::compact_runtime::json::from_value(v)
                 .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?;
+            if posting.memory_space_id != memory_space_id
+                || (posting.subject_id != memory_space_id
+                    && posting.subject_id != mounted_subject_id)
+            {
+                return Err(Error::config(
+                    EXPORT_STAGE,
+                    "facet posting is outside exact archive scope",
+                ));
+            }
             posting
                 .owner_versions
                 .retain(|ov| retained_owners.contains(&ov.owner_ref));
             if !posting.owner_versions.is_empty() {
+                for ov in &posting.owner_versions {
+                    if lane_for(ov.owner_ref.owner_plane)? != posting.subject_id {
+                        return Err(Error::config(
+                            EXPORT_STAGE,
+                            "facet posting mixes owner lanes",
+                        ));
+                    }
+                }
                 posting.owner_versions.compact_sort();
                 posting_revs
                     .entry(posting.subject_id.clone())
@@ -505,31 +534,12 @@ pub(crate) fn rebuild_projected_facet_closure(
     Ok(())
 }
 
-/// Validates perception image + recall/long-term/evidence/graph/facet closures against a snapshot.
+/// Validates perception image, transcript domain, open-turn ban, and full recall/orphan closures.
 pub(crate) fn validate_scoped_governed_closure(
     snapshot: &StoreSnapshot,
-    _scope: &MemoryArchiveScope,
+    scope: &MemoryArchiveScope,
     capacity: StoreCapacityBudget,
 ) -> Result<()> {
-    validate_perception_store_image(snapshot)?;
-    let cfg =
-        StoreBackendConfig::in_memory(bm_core::feature_gate::ProfileId::DesktopLinuxEmbeddedSdk)?;
-    let backend = InMemoryBackend::open(&cfg, capacity, StoreMountMode::ReadWrite)?;
-    backend.replace_snapshot(snapshot.clone())?;
-    let mut findings = Vec::new();
-    backend.with_snapshot(&mut |snap| {
-        findings = RecallDomainVerifier.verify_domain(snap)?;
-        Ok(())
-    })?;
-    if let Some(first) = findings.first() {
-        return Err(Error::config(
-            "store_scoped_projection",
-            format!(
-                "governed closure invalid: {} in {}",
-                first.stage,
-                first.namespace.as_deref().unwrap_or("store")
-            ),
-        ));
-    }
-    Ok(())
+    let view = super::snapshot_verify::SnapshotRefView::new(snapshot);
+    super::snapshot_verify::validate_scoped_governed_closure_in_snapshot(&view, scope, capacity)
 }

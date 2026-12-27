@@ -257,7 +257,7 @@ impl LongTermMemoryReadStore for ScopedLongTermMemoryStore {
     }
 }
 
-trait ScopedControlReadDoc: Sized {
+pub(crate) trait ScopedControlReadDoc: Sized {
     const EXPECTED_NAMESPACE: &'static str;
 
     fn decode_for_scope(

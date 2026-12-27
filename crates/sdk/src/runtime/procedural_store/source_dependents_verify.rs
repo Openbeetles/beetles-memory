@@ -424,8 +424,7 @@ pub(crate) fn validate_source_dependents_image_in_snapshot(
 
 /// Builds a reverse root for an unpublished private archive destination from the
 /// independently validated source image.
-#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
-#[allow(dead_code)]
+#[cfg(not(feature = "target-esp"))]
 pub(crate) fn private_restore_root_in_snapshot(
     snap: &dyn StorageSnapshot,
     namespace: &str,

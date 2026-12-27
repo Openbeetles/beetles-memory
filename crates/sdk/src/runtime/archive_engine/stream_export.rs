@@ -1,4 +1,6 @@
 //! Bounded `BMSCOPE\x02` streaming export over `MemoryStorage` + WAL read pool.
+//! Streams large transcript items/indexes/pages and blobs directly without loading
+//! full snapshots into RAM, and publishes under `run_sqlite_if_generation_matches`.
 
 use std::io::BufWriter;
 use std::ops::ControlFlow;
@@ -16,7 +18,9 @@ use crate::storage::config::StoreCapacityBudget;
 use crate::storage::schema::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
 
 use super::disclosure::{event_matches_archive_scope, ArchiveEventDisclosure};
-use super::projection::{project_shared_program_archive, project_subject_archive};
+use super::projection::{
+    project_shared_program_archive, project_subject_archive_with_blob_fallback,
+};
 use super::scope_ownership::collect_scoped_json_addresses_in_snapshot;
 use super::staging::Staging;
 use super::types::{
@@ -93,61 +97,55 @@ pub(crate) fn export_memory_space_stream_impl(
         encoder.start_documents(visual)?;
         check_progress(&mut on_progress, 0)?;
         let mut snap = empty_v37_snapshot();
-        platform.storage().with_snapshot(|s| {
+        let mut media_keys = Vec::<String>::new();
+        let mut transcript_blob_keys = Vec::<String>::new();
+        let disc = platform.storage().with_snapshot(|s| {
+            if s.generation()? != source_gen {
+                return Err(Error::conflict_code(
+                    ARCHIVE_STREAM_STAGE,
+                    "source_changed_during_archive_export",
+                ));
+            }
             let docs = collect_scoped_json_addresses_in_snapshot(s, &scope, true, capacity)?;
             for ((ns, k), v) in docs {
                 snap.json.entry(ns).or_default().insert(k, v);
             }
+            let (_, disc) = project_subject_archive_with_blob_fallback(
+                &mut snap,
+                Some(s),
+                &scope,
+                policy.includes_private(),
+                visual,
+                capacity,
+                budget
+                    .governed_state_budget
+                    .max_retained_long_term_revisions_per_owner,
+            )?;
             if visual {
                 let flat: Vec<(&str, &str, &Value)> = snap
                     .json
                     .iter()
                     .flat_map(|(ns, m)| m.iter().map(move |(k, v)| (ns.as_str(), k.as_str(), v)))
                     .collect();
-                for key in scoped_visual_media_owners(
+                media_keys = scoped_visual_media_owners(
                     scope.memory_space_id(),
                     scope.mounted_subject_id(),
                     &flat,
                 )?
                 .into_keys()
-                {
-                    if let Some(bytes) = s.get_blob(PERCEPTION_MEDIA_NAMESPACE, &key)? {
-                        snap.blobs
-                            .entry(PERCEPTION_MEDIA_NAMESPACE.to_string())
-                            .or_default()
-                            .insert(key, bytes);
-                    }
-                }
+                .collect();
             }
             if policy.includes_private() {
                 if let Some(items) = snap
                     .json
                     .get(crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
                 {
-                    for key in scoped_transcript_blob_owners(items)?.into_keys() {
-                        if let Some(bytes) =
-                            s.get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, &key)?
-                        {
-                            snap.blobs
-                                .entry(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string())
-                                .or_default()
-                                .insert(key, bytes);
-                        }
-                    }
+                    transcript_blob_keys =
+                        scoped_transcript_blob_owners(items)?.into_keys().collect();
                 }
             }
-            Ok(())
+            Ok(disc)
         })?;
-        let (_, disc) = project_subject_archive(
-            &mut snap,
-            &scope,
-            policy.includes_private(),
-            visual,
-            capacity,
-            budget
-                .governed_state_budget
-                .max_retained_long_term_revisions_per_owner,
-        )?;
         for (ns, map) in snap.json {
             for (k, v) in map {
                 encoder.document(
@@ -162,18 +160,33 @@ pub(crate) fn export_memory_space_stream_impl(
                 check_progress(&mut on_progress, 0)?;
             }
         }
-        for (ns, map) in snap.blobs {
-            for (k, bytes) in map {
-                encoder.document(
-                    &ArchiveDataRow::Blob(ArchiveBlobRow {
-                        namespace: ns.clone(),
-                        key: k,
-                        value: bytes,
-                    }),
-                    row_limit,
-                )?;
-                volume::checkpoint(staging.workspace())?;
-                check_progress(&mut on_progress, 0)?;
+        // Stream blobs lazily one-by-one from the live DB so multi-MiB media never piles in RAM.
+        for (ns, keys) in [
+            (PERCEPTION_MEDIA_NAMESPACE, media_keys),
+            (CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, transcript_blob_keys),
+        ] {
+            for k in keys {
+                let bytes = platform.storage().with_snapshot(|s| {
+                    if s.generation()? != source_gen {
+                        return Err(Error::conflict_code(
+                            ARCHIVE_STREAM_STAGE,
+                            "source_changed_during_archive_export",
+                        ));
+                    }
+                    s.get_blob(ns, &k)
+                })?;
+                if let Some(value) = bytes {
+                    encoder.document(
+                        &ArchiveDataRow::Blob(ArchiveBlobRow {
+                            namespace: ns.to_string(),
+                            key: k,
+                            value,
+                        }),
+                        row_limit,
+                    )?;
+                    volume::checkpoint(staging.workspace())?;
+                    check_progress(&mut on_progress, 0)?;
+                }
             }
         }
         disc
@@ -216,13 +229,12 @@ pub(crate) fn export_memory_space_stream_impl(
         .map_err(|e| Error::io(ARCHIVE_STREAM_STAGE, e))?;
     drop(file);
 
-    let current_gen = platform.storage().with_snapshot(|s| s.generation())?;
-    if current_gen != source_gen {
-        return Err(Error::conflict(
-            ARCHIVE_STREAM_STAGE,
-            "source changed during archive export",
-        ));
-    }
-    staging.publish()?;
+    platform
+        .storage()
+        .run_sqlite_if_generation_matches(source_gen, || staging.publish())
+        .map_err(|err| match err {
+            Error::Conflict { message, .. } => Error::conflict(ARCHIVE_STREAM_STAGE, message),
+            other => other,
+        })?;
     Ok(report)
 }

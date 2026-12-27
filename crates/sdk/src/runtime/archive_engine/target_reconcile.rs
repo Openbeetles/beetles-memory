@@ -1,0 +1,449 @@
+//! Unified live-target preservation, `ExcludePrivate` event disclosure checks,
+//! and procedural `source_dependents` planning for portable and streaming imports.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bm_core::memory::ProceduralSourceDependentsRootV1;
+use bm_core::{Error, Result};
+use serde_json::Value;
+
+use crate::ops::{MemoryArchiveScope, MemorySpacePrivateMaterialPolicy};
+use crate::runtime::perception_store::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE;
+use crate::runtime::procedural_store::source_dependents::append_source_dependents_in_snapshot;
+use crate::runtime::procedural_store::source_dependents_verify::private_restore_root_in_snapshot;
+use crate::runtime::recall_store::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
+use crate::runtime::recall_store::{
+    LONG_TERM_HEAD_MANIFEST_NAMESPACE, PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
+};
+use crate::storage::archive::mutation_receipt_included_in_archive;
+use crate::storage::backend::StorageSnapshot;
+use crate::storage::config::StoreCapacityBudget;
+use crate::storage::schema::{
+    lookup_json_namespace, ArchiveDocumentPolicy, ScopedReplacePreservePolicy,
+    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
+};
+use crate::storage::types::{Mutation, Precondition, StoreEventScope, WriteBatch};
+
+use super::disclosure::{
+    json_document_is_protected_owner, snapshot_doc_requires_private_export, ArchiveEventDisclosure,
+};
+use super::projection::project_subject_archive;
+use super::types::empty_v37_snapshot;
+
+pub(crate) struct LiveTargetPlan {
+    /// Live keys preserved untouched (never deleted, never overwritten).
+    pub(crate) preserve_live_keys: BTreeSet<(String, String)>,
+    /// Live keys that are replaced or deleted by the import.
+    pub(crate) delete_json: Vec<(String, String)>,
+    /// Live target's public-projection disclosure for `ExcludePrivate` event retention/checks.
+    pub(crate) live_disclosure: ArchiveEventDisclosure,
+}
+
+/// General live-target classification replacing the 4-namespace mixed-root allowlist.
+///
+/// On `ExcludePrivate`, projects the live target's own public closure once and preserves
+/// every private document, every hidden-owner document dropped by projection, and every
+/// mixed/shared document whose live value differs from its public projection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn classify_live_target_preservation(
+    stage: &'static str,
+    live_docs: &BTreeMap<(String, String), Value>,
+    incoming_lookup: impl Fn(&str, &str) -> Result<Option<Value>>,
+    incoming_has_namespace: impl Fn(&str) -> Result<bool>,
+    scope: &MemoryArchiveScope,
+    include_private: bool,
+    capacity: StoreCapacityBudget,
+    max_retained_ltm_revisions: usize,
+) -> Result<(LiveTargetPlan, BTreeSet<(String, String)>)> {
+    let mut skip_incoming_keys = BTreeSet::<(String, String)>::new();
+    let mut preserve_live_keys = BTreeSet::<(String, String)>::new();
+    let mut delete_json = Vec::<(String, String)>::new();
+
+    let live_pub_and_disclosure = if !include_private && scope.mounted_subject_id().is_some() {
+        let mut live_pub = empty_v37_snapshot();
+        for ((ns, k), v) in live_docs {
+            if !json_document_is_protected_owner(ns, v)?
+                && ns != TRANSCRIPT_QUERY_KEYRING_NAMESPACE
+                && ns != PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
+            {
+                live_pub
+                    .json
+                    .entry(ns.clone())
+                    .or_default()
+                    .insert(k.clone(), v.clone());
+            }
+        }
+        let (_, disc) = project_subject_archive(
+            &mut live_pub,
+            scope,
+            false,
+            false,
+            capacity,
+            max_retained_ltm_revisions,
+        )?;
+        Some((live_pub, disc))
+    } else {
+        None
+    };
+
+    for ((ns, k), live_val) in live_docs {
+        let Some(spec) = lookup_json_namespace(ns) else {
+            continue;
+        };
+        if !spec.archive_policy.is_archive_eligible()
+            || spec.preserve_policy == ScopedReplacePreservePolicy::AlwaysPreserveLocal
+            || (spec.preserve_policy == ScopedReplacePreservePolicy::PreserveWhenOmitted
+                && !incoming_has_namespace(ns)?)
+            || (!include_private && spec.archive_policy.is_private_only_namespace())
+        {
+            preserve_live_keys.insert((ns.clone(), k.clone()));
+            continue;
+        }
+        if spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind
+            && !mutation_receipt_included_in_archive(live_val, include_private)?
+        {
+            preserve_live_keys.insert((ns.clone(), k.clone()));
+            continue;
+        }
+        if !include_private
+            && spec.archive_policy.is_per_document_privacy()
+            && snapshot_doc_requires_private_export(ns, live_val)
+        {
+            preserve_live_keys.insert((ns.clone(), k.clone()));
+            continue;
+        }
+        if let Some((live_pub, _)) = &live_pub_and_disclosure {
+            let projected = live_pub.json.get(ns).and_then(|m| m.get(k));
+            match projected {
+                None => {
+                    if incoming_lookup(ns, k)?.is_some() {
+                        return Err(Error::conflict(
+                            stage,
+                            format!("public archive conflicts with hidden local document {ns}/{k}"),
+                        ));
+                    }
+                    preserve_live_keys.insert((ns.clone(), k.clone()));
+                    continue;
+                }
+                Some(proj_val) if proj_val != live_val => {
+                    let inc_val = incoming_lookup(ns, k)?;
+                    if inc_val.as_ref() != Some(proj_val) {
+                        return Err(Error::conflict(
+                            stage,
+                            format!("public archive conflicts with live mixed root {ns}/{k}"),
+                        ));
+                    }
+                    preserve_live_keys.insert((ns.clone(), k.clone()));
+                    skip_incoming_keys.insert((ns.clone(), k.clone()));
+                    continue;
+                }
+                Some(_) => {}
+            }
+        }
+        delete_json.push((ns.clone(), k.clone()));
+    }
+
+    let live_disclosure = live_pub_and_disclosure
+        .map(|(_, disc)| disc)
+        .unwrap_or_default();
+    Ok((
+        LiveTargetPlan {
+            preserve_live_keys,
+            delete_json,
+            live_disclosure,
+        },
+        skip_incoming_keys,
+    ))
+}
+
+/// Checks incoming public event addresses against the live target's current disclosure.
+pub(crate) fn check_incoming_event_disclosure(
+    stage: &'static str,
+    event: &crate::storage::types::MemoryStoreEvent,
+    policy: MemorySpacePrivateMaterialPolicy,
+    live_disclosure: &ArchiveEventDisclosure,
+) -> Result<()> {
+    if !live_disclosure.permits(event, policy) {
+        return Err(Error::config_code(
+            stage,
+            "event_outside_current_disclosure",
+        ));
+    }
+    if !policy.includes_private()
+        && !live_disclosure.public_event_address_is_disclosed(&event.plane, &event.record_key)
+    {
+        return Err(Error::config_code(
+            stage,
+            "event_outside_current_disclosure",
+        ));
+    }
+    Ok(())
+}
+
+/// Builds fresh `procedural_source_dependents` roots for an unpublished new SQLite restore.
+/// Uses `private_restore_root_in_snapshot` so both `Present` and `Terminated` heads succeed.
+pub(crate) fn plan_restore_source_dependents_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    scope: &MemoryArchiveScope,
+    tx_id: &str,
+) -> Result<Vec<(String, String, Value)>> {
+    let mut out = Vec::new();
+    for ns in [
+        LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+    ] {
+        for (_, val) in snap.list_json_prefix(ns, "")? {
+            let root: ProceduralSourceDependentsRootV1 =
+                private_restore_root_in_snapshot(snap, ns, &val, scope.memory_space_id(), tx_id)?;
+            let key = root.physical_key.clone();
+            let encoded = bm_core::compact_runtime::json::to_value(root)
+                .map_err(|e| Error::config("memory_space_archive_stream", e.to_string()))?;
+            out.push((
+                PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE.to_string(),
+                key,
+                encoded,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Computes `procedural_source_dependents` preconditions and mutations for mounted imports.
+///
+/// Brand-new source owners (absent in `live_snap`) are initialized via
+/// `private_restore_root_in_snapshot` (handling `Image::Terminated` cleanly), while
+/// existing or deleted source owners flow through `append_source_dependents_in_snapshot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_archive_source_dependents_in_snapshot(
+    live_snap: &dyn StorageSnapshot,
+    incoming_snap: &dyn StorageSnapshot,
+    scope: &MemoryArchiveScope,
+    delete_json: &[(String, String)],
+    incoming_puts: &[(String, String, Value)],
+    now_secs: u64,
+    capacity: StoreCapacityBudget,
+) -> Result<(Vec<Precondition>, Vec<Mutation>)> {
+    let mut dep_scope =
+        StoreEventScope::system("archive_import").with_memory_space(scope.memory_space_id());
+    if let Some(subject) = scope.mounted_subject_id() {
+        dep_scope = dep_scope.with_subject(subject);
+    }
+
+    let mut existing_batch = WriteBatch::new("archive_source_deps_existing");
+    let mut brand_new = Vec::new();
+    for (ns, k) in delete_json {
+        existing_batch
+            .mutations
+            .push(Mutation::DeleteJsonIfPresent {
+                namespace: ns.clone(),
+                key: k.clone(),
+            });
+    }
+    for (ns, k, v) in incoming_puts {
+        let is_source_ns = matches!(
+            ns.as_str(),
+            LONG_TERM_HEAD_MANIFEST_NAMESPACE | GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+        );
+        if is_source_ns && live_snap.get_json(ns, k)?.is_none() {
+            brand_new.push((ns.as_str(), v));
+        } else {
+            existing_batch.mutations.push(Mutation::PutJson {
+                namespace: ns.clone(),
+                key: k.clone(),
+                value: v.clone(),
+            });
+        }
+    }
+
+    let orig_len = existing_batch.mutations.len();
+    append_source_dependents_in_snapshot(
+        live_snap,
+        &dep_scope,
+        &mut existing_batch,
+        None,
+        now_secs,
+        capacity,
+    )?;
+    let mut preconditions = existing_batch.preconditions;
+    let mut mutations: Vec<Mutation> = existing_batch
+        .mutations
+        .into_iter()
+        .skip(orig_len)
+        .collect();
+
+    for (ns, val) in brand_new {
+        let root: ProceduralSourceDependentsRootV1 = private_restore_root_in_snapshot(
+            incoming_snap,
+            ns,
+            val,
+            scope.memory_space_id(),
+            "archive_import_source_deps",
+        )?;
+        let key = root.physical_key.clone();
+        let encoded = bm_core::compact_runtime::json::to_value(root)
+            .map_err(|e| Error::config("memory_space_import", e.to_string()))?;
+        preconditions.push(Precondition::JsonAbsent {
+            namespace: PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE.to_string(),
+            key: key.clone(),
+        });
+        mutations.push(Mutation::PutJson {
+            namespace: PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE.to_string(),
+            key,
+            value: encoded,
+        });
+    }
+
+    Ok((preconditions, mutations))
+}
+
+/// Refreshes ONLY recall-index entries and owner-scope bindings referencing rebound settled turns,
+/// leaving unrelated aux manifests (e.g., attr/derived_ref) and non-turn bindings untouched.
+pub(super) fn refresh_rebound_turn_recall_refs(
+    stage: &'static str,
+    staged_snap: &dyn StorageSnapshot,
+    rebound_turns: &BTreeMap<String, Value>,
+    out: &mut Vec<Mutation>,
+) -> Result<()> {
+    use crate::runtime::recall_store::index::{
+        decode_typed_recall_index, ArchiveRecallAddress, ConversationTranscriptAuxManifest,
+        ConversationTranscriptPageIndex, RecallIndexAddress, RecallIndexAddressKind,
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE, CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+    };
+    use crate::runtime::recall_store::manifests::{
+        RecallOwnerScopeBinding, RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
+    };
+    use crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+    use sha2::{Digest, Sha256};
+
+    if rebound_turns.is_empty() {
+        return Ok(());
+    }
+    let enc = |v: &Value| {
+        bm_core::compact_runtime::json::to_vec(v).map_err(|e| Error::config(stage, e.to_string()))
+    };
+    for (k, v) in staged_snap.list_json_prefix(RECALL_OWNER_SCOPE_BINDING_NAMESPACE, "")? {
+        let b: RecallOwnerScopeBinding = bm_core::compact_runtime::json::from_value(v)
+            .map_err(|e| Error::config(stage, e.to_string()))?;
+        b.validate()?;
+        if b.owner_kind == "json" && b.owner_namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
+            if let Some(turn_val) = rebound_turns.get(&b.owner_key) {
+                let rebuilt = RecallOwnerScopeBinding::build(
+                    &b.memory_space_id,
+                    &b.mounted_subject_id,
+                    &b.owner_kind,
+                    &b.owner_namespace,
+                    &b.owner_key,
+                    &format!("sha256:{:x}", Sha256::digest(enc(turn_val)?)),
+                )?;
+                out.push(Mutation::PutJson {
+                    namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
+                    key: k,
+                    value: bm_core::compact_runtime::json::to_value(rebuilt)
+                        .map_err(|e| Error::config(stage, e.to_string()))?,
+                });
+            }
+        }
+    }
+    let refresh_entries =
+        |entries: &[RecallIndexAddress]| -> Result<(bool, Vec<RecallIndexAddress>)> {
+            let mut changed = false;
+            let mut next = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.kind == RecallIndexAddressKind::Json
+                    && entry.namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                {
+                    if let Some(turn_val) = rebound_turns.get(&entry.key) {
+                        next.push(RecallIndexAddress::json(
+                            &entry.namespace,
+                            &entry.key,
+                            entry.revision,
+                            entry.updated_at,
+                            turn_val,
+                        )?);
+                        changed = true;
+                        continue;
+                    }
+                }
+                next.push(entry.clone());
+            }
+            Ok((changed, next))
+        };
+    for ns in [
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE,
+    ] {
+        for (k, v) in staged_snap.list_json_prefix(ns, "")? {
+            let updated: Option<Value> = match ns {
+                CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
+                    let m = decode_typed_recall_index::<ConversationTranscriptPageIndex>(&k, v)?;
+                    let (changed, next) = refresh_entries(&m.entries)?;
+                    if changed {
+                        Some(
+                            bm_core::compact_runtime::json::to_value(
+                                ConversationTranscriptPageIndex::build(
+                                    m.revision,
+                                    &m.memory_space_id,
+                                    &m.mounted_subject_id,
+                                    &m.channel_id,
+                                    &m.conversation_id,
+                                    &m.page_id,
+                                    next,
+                                )?,
+                            )
+                            .map_err(|e| Error::config(stage, e.to_string()))?,
+                        )
+                    } else {
+                        None
+                    }
+                }
+                CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
+                    let m = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(&k, v)?;
+                    let (changed, next) = refresh_entries(&m.entries)?;
+                    if changed {
+                        Some(
+                            bm_core::compact_runtime::json::to_value(
+                                ConversationTranscriptAuxManifest::build(
+                                    m.revision,
+                                    &m.memory_space_id,
+                                    &m.mounted_subject_id,
+                                    &m.channel_id,
+                                    &m.conversation_id,
+                                    &m.turn_id,
+                                    next,
+                                )?,
+                            )
+                            .map_err(|e| Error::config(stage, e.to_string()))?,
+                        )
+                    } else {
+                        None
+                    }
+                }
+                ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
+                    let m = decode_typed_recall_index::<ArchiveRecallAddress>(&k, v)?;
+                    let (changed, next) = refresh_entries(&m.entries)?;
+                    if changed {
+                        Some(
+                            bm_core::compact_runtime::json::to_value(
+                                m.with_entries(m.revision, next)?,
+                            )
+                            .map_err(|e| Error::config(stage, e.to_string()))?,
+                        )
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(value) = updated {
+                out.push(Mutation::PutJson {
+                    namespace: ns.to_string(),
+                    key: k,
+                    value,
+                });
+            }
+        }
+    }
+    Ok(())
+}

@@ -7,14 +7,14 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde_json::Value;
 
 use crate::storage::archive::{
-    mutation_receipt_included_in_archive, validate_archive_blob_namespace,
-    validate_archive_json_namespace,
+    mutation_receipt_included_in_archive, per_document_json_included_in_archive,
+    validate_archive_blob_namespace, validate_archive_json_namespace,
 };
 use crate::storage::backend::STORAGE_TX_STAGE;
 use crate::storage::config::{budget_error, StoreCapacityBudget};
 use crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE;
 use crate::storage::schema::{
-    ArchiveDocumentPolicy, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+    ArchiveDocumentPolicy, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION, SUBJECT_AUTHORITY_NAMESPACE,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 use crate::storage::sqlite::capacity::volume_growth_allowance;
@@ -37,6 +37,7 @@ fn cerr(e: impl std::fmt::Display) -> Error {
 pub(crate) struct ExactScopeSwapSpec<'a> {
     pub include_private: bool,
     pub expected_generation: u64,
+    pub expected_subject_authority: Option<(String, Value)>,
     pub delete_json: &'a [(String, String)],
     pub delete_blobs: &'a [(String, String)],
     pub delete_event_ids: &'a [String],
@@ -212,10 +213,30 @@ pub(crate) fn replace_exact_scope_via_attach(
         staged_db_path,
         spec.expected_generation,
         |tx, next_gen| {
+            if let Some((auth_key, expected_val)) = &spec.expected_subject_authority {
+                let live_val = tx
+                    .query_row(
+                        "SELECT value_json FROM main.bm_kv WHERE namespace = ?1 AND key = ?2",
+                        params![SUBJECT_AUTHORITY_NAMESPACE, auth_key],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .map_err(serr)?
+                    .map(|raw| serde_json::from_str::<Value>(&raw).map_err(cerr))
+                    .transpose()?;
+                if live_val.as_ref() != Some(expected_val) {
+                    return Err(Error::conflict_code(
+                        STORAGE_TX_STAGE,
+                        "stale_subject_authority",
+                    ));
+                }
+            }
             let mut deleted_json = 0usize;
             for (ns, key) in spec.delete_json {
                 let ns_spec = validate_archive_json_namespace(ns, spec.include_private)?;
-                if ns_spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind {
+                if ns_spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind
+                    || (ns_spec.archive_policy.is_per_document_privacy() && !spec.include_private)
+                {
                     if let Some(raw) = tx
                         .query_row(
                             "SELECT value_json FROM main.bm_kv WHERE namespace = ?1 AND key = ?2",
@@ -225,12 +246,22 @@ pub(crate) fn replace_exact_scope_via_attach(
                         .optional()
                         .map_err(serr)?
                     {
-                        check_receipt_value(
-                            &raw,
-                            key,
-                            spec.include_private,
-                            "cannot delete preserved local mutation receipt",
-                        )?;
+                        if ns_spec.archive_policy.is_per_document_privacy() {
+                            let val: Value = serde_json::from_str(&raw).map_err(cerr)?;
+                            if !per_document_json_included_in_archive(ns, &val, false)? {
+                                return Err(Error::config(
+                                    STORAGE_TX_STAGE,
+                                    format!("cannot delete preserved private document {ns}/{key}"),
+                                ));
+                            }
+                        } else {
+                            check_receipt_value(
+                                &raw,
+                                key,
+                                spec.include_private,
+                                "cannot delete preserved local mutation receipt",
+                            )?;
+                        }
                     }
                 }
                 deleted_json += tx
@@ -241,9 +272,12 @@ pub(crate) fn replace_exact_scope_via_attach(
                     .map_err(serr)?;
             }
             for ns in query_distinct_namespaces(tx, "staged.bm_kv")? {
-                if validate_archive_json_namespace(&ns, spec.include_private)?.archive_policy
-                    == ArchiveDocumentPolicy::ByMutationOperationKind
-                {
+                let ns_spec = validate_archive_json_namespace(&ns, spec.include_private)?;
+                let is_receipt =
+                    ns_spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind;
+                let is_per_doc =
+                    ns_spec.archive_policy.is_per_document_privacy() && !spec.include_private;
+                if is_receipt || is_per_doc {
                     let rows = read_kv_rows(
                         tx,
                         "SELECT key, value_json FROM staged.bm_kv WHERE namespace = ?1",
@@ -260,15 +294,25 @@ pub(crate) fn replace_exact_scope_via_attach(
                         if exists {
                             return Err(Error::config(
                                 STORAGE_TX_STAGE,
-                                format!("cannot overwrite preserved local mutation receipt {k}"),
+                                format!("cannot overwrite preserved local document {ns}/{k}"),
                             ));
                         }
-                        check_receipt_value(
-                            &raw,
-                            &k,
-                            spec.include_private,
-                            "protected or private staged receipt cannot be imported:",
-                        )?;
+                        if is_per_doc {
+                            let val: Value = serde_json::from_str(&raw).map_err(cerr)?;
+                            if !per_document_json_included_in_archive(&ns, &val, false)? {
+                                return Err(Error::config(
+                                    STORAGE_TX_STAGE,
+                                    format!("private staged document {ns}/{k} cannot be imported"),
+                                ));
+                            }
+                        } else {
+                            check_receipt_value(
+                                &raw,
+                                &k,
+                                spec.include_private,
+                                "protected or private staged receipt cannot be imported:",
+                            )?;
+                        }
                     }
                 }
             }
@@ -339,7 +383,14 @@ pub(crate) fn replace_exact_scope_via_attach(
                      FROM staged.bm_events ORDER BY seq ASC",
                     [],
                 )
-                .map_err(serr)?;
+                .map_err(|e| match &e {
+                    rusqlite::Error::SqliteFailure(err, _)
+                        if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                    {
+                        Error::conflict_code(STORAGE_TX_STAGE, "archive_event_id_conflict")
+                    }
+                    _ => serr(e),
+                })?;
             Ok(ExactScopeSwapReport {
                 deleted_json,
                 inserted_json,

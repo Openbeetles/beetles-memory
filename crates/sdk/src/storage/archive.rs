@@ -1,6 +1,9 @@
 //! Pure-storage archive namespace and receipt policy predicates shared across backends.
 
-use bm_core::memory::MemoryMutationReceipt;
+use bm_core::memory::{
+    GovernedEvidenceDocument, LongTermMemoryVersionMaterial, MemoryFacetIndexDoc,
+    MemoryMutationReceipt, MEMORY_FACET_INDEX_NAMESPACE,
+};
 use bm_core::{Error, Result};
 use serde_json::Value;
 
@@ -12,7 +15,8 @@ use crate::storage::schema::{
 pub(crate) const STORAGE_ARCHIVE_STAGE: &str = "storage_archive";
 
 /// Validates that `ns` is registered, archive-eligible, not `AlwaysPreserveLocal`,
-/// and permitted by `include_private`.
+/// and permitted by `include_private`. `PerDocumentPrivacyClass` namespaces are validated
+/// row-by-row via [`per_document_json_included_in_archive`].
 pub(crate) fn validate_archive_json_namespace(
     ns: &str,
     include_private: bool,
@@ -31,7 +35,7 @@ pub(crate) fn validate_archive_json_namespace(
             format!("protected local namespace {ns} cannot be imported via scoped archive"),
         ));
     }
-    if !include_private && spec.archive_policy.requires_private_archive() {
+    if !include_private && spec.archive_policy.is_private_only_namespace() {
         return Err(Error::config(
             STORAGE_ARCHIVE_STAGE,
             format!("private archive namespace {ns} requires include_private=true"),
@@ -41,7 +45,7 @@ pub(crate) fn validate_archive_json_namespace(
 }
 
 /// Validates that blob namespace `ns` is registered, archive-eligible, and permitted
-/// by `include_private`.
+/// by `include_private`. All archive blobs are treated as private-only when excluded.
 pub(crate) fn validate_archive_blob_namespace(
     ns: &str,
     include_private: bool,
@@ -58,13 +62,54 @@ pub(crate) fn validate_archive_blob_namespace(
             format!("protected blob namespace {ns} cannot be imported via scoped archive"),
         ));
     }
-    if !include_private && spec.archive_policy.requires_private_archive() {
+    if !include_private
+        && (spec.archive_policy.is_private_only_namespace()
+            || spec.archive_policy.is_per_document_privacy())
+    {
         return Err(Error::config(
             STORAGE_ARCHIVE_STAGE,
             format!("private blob namespace {ns} requires include_private=true"),
         ));
     }
     Ok(spec)
+}
+
+/// Fail-closed classifier for `ArchiveDocumentPolicy::PerDocumentPrivacyClass` JSON rows.
+pub(crate) fn per_document_json_included_in_archive(
+    namespace: &str,
+    value: &Value,
+    include_private: bool,
+) -> Result<bool> {
+    if include_private {
+        return Ok(true);
+    }
+    let bad = |e: serde_json::Error| {
+        Error::config(
+            STORAGE_ARCHIVE_STAGE,
+            format!("corrupt {namespace} document in archive filter: {e}"),
+        )
+    };
+    match namespace {
+        "long_term_version_materials" => {
+            let doc: LongTermMemoryVersionMaterial =
+                serde_json::from_value(value.clone()).map_err(bad)?;
+            Ok(doc.privacy_class.projection_content_allowed()
+                && doc.governed_content.perception_sources.is_empty())
+        }
+        "governed_evidence_documents" => {
+            let doc: GovernedEvidenceDocument =
+                serde_json::from_value(value.clone()).map_err(bad)?;
+            Ok(doc.privacy.projection_content_allowed())
+        }
+        MEMORY_FACET_INDEX_NAMESPACE => {
+            let doc: MemoryFacetIndexDoc = serde_json::from_value(value.clone()).map_err(bad)?;
+            Ok(doc.privacy.projection_content_allowed())
+        }
+        _ => Err(Error::config(
+            STORAGE_ARCHIVE_STAGE,
+            format!("unhandled per-document privacy namespace {namespace}"),
+        )),
+    }
 }
 
 /// Fail-closed classifier for `ArchiveDocumentPolicy::ByMutationOperationKind` documents.

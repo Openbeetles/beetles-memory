@@ -358,6 +358,49 @@ fn pin_perception_cas_fences_in_snapshot(
                     }
                 }
             }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    || namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
+            {
+                pin_json_before_image(snap, batch, existing_json_pre, namespace, key)?;
+            }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if namespace == SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE =>
+            {
+                pin_json_before_image(snap, batch, existing_json_pre, namespace, key)?;
+                if let Some(before) = snap.get_json(namespace, key)? {
+                    let mat: bm_core::memory::SubjectSoulRevisionMaterialV1 =
+                        bm_core::compact_runtime::json::from_value(before).map_err(|e| {
+                            Error::config("perception_cross_plane_decode", e.to_string())
+                        })?;
+                    let scope_key = crate::runtime::soul_store::keys::subject_soul_scope_key(
+                        &mat.memory_space_id,
+                        &mat.subject_id,
+                        &mat.soul_id,
+                    )?;
+                    pin_json_before_image(
+                        snap,
+                        batch,
+                        existing_json_pre,
+                        SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+                        &scope_key,
+                    )?;
+                    pin_json_before_image(
+                        snap,
+                        batch,
+                        existing_json_pre,
+                        SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+                        &scope_key,
+                    )?;
+                    for src in &mat.source_lineage {
+                        if let bm_core::memory::SubjectSoulSourceRefV1::Perception(p) = src {
+                            pin_source_ref_fences(snap, batch, existing_json_pre, p)?;
+                        }
+                    }
+                }
+            }
             Mutation::PutJson {
                 namespace,
                 key,
@@ -538,6 +581,18 @@ pub(crate) fn validate_extended_governed_post_image_in_snapshot(
                     break;
                 }
                 continue;
+            }
+            if matches!(
+                m,
+                Mutation::DeleteJson { .. } | Mutation::DeleteJsonIfPresent { .. }
+            ) && matches!(
+                ns,
+                CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    | LONG_TERM_VERSION_MATERIAL_NAMESPACE
+                    | SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE
+            ) {
+                needs_perception_check = true;
+                break;
             }
             let Mutation::PutJson {
                 namespace, value, ..

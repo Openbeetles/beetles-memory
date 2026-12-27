@@ -9,6 +9,8 @@ pub(crate) mod graph_and_manifest_rebuild;
 pub(crate) mod portable_ops;
 pub(crate) mod projection;
 pub(crate) mod scope_ownership;
+pub(crate) mod snapshot_verify;
+pub(crate) mod target_reconcile;
 pub(crate) mod types;
 
 #[cfg(all(feature = "sqlite-store", windows))]
@@ -22,10 +24,14 @@ pub(crate) mod stream_export;
 #[cfg(feature = "sqlite-store")]
 pub(crate) mod stream_import;
 #[cfg(feature = "sqlite-store")]
+pub(crate) mod stream_reader;
+#[cfg(feature = "sqlite-store")]
 mod volume;
 #[cfg(feature = "sqlite-store")]
 mod wire;
 
+#[cfg(all(test, feature = "sqlite-store"))]
+mod hardening_tests;
 #[cfg(all(test, feature = "sqlite-store"))]
 mod stream_tests;
 #[cfg(test)]

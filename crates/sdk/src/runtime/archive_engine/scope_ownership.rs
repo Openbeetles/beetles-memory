@@ -11,7 +11,9 @@ use bm_core::memory::{
     LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest, MemoryFacetIndexDoc,
     MemoryFacetIndexManifest, MemoryGraphBacklinkMembership, MemoryGraphEdgeMembership,
     MemoryGraphNodeMembership, MemoryGraphScopeManifest, PerceptionSourceDependentsRootV1,
-    TranscriptItemRecord, TranscriptTurnHeader, MEMORY_FACET_INDEX_NAMESPACE,
+    TranscriptItemRecord, TranscriptTurnHeader, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, MEMORY_FACET_INDEX_NAMESPACE,
     MEMORY_FACET_POSTING_NAMESPACE, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
     MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
     MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -304,6 +306,17 @@ pub(crate) fn json_document_belongs_to_scope(
                 && r.identity.memory_space_id() == space
                 && r.identity.mounted_subject_id() == subject
         }),
+        RECALL_OWNER_SCOPE_BINDING_NAMESPACE
+        | LONG_TERM_CONTROL_REVISION_NAMESPACE
+        | LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE
+        | LONG_TERM_CONTROL_AUDIT_NAMESPACE
+        | LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
+        | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
+        | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
+        | "task_run"
+        | "task_learning" => super::disclosure::control_or_task_doc_belongs_to_scope(
+            namespace, key, value, space, subject, lt_owner,
+        ),
         _ => false,
     }
 }
@@ -354,7 +367,7 @@ fn root_addresses_for_scope(scope: &MemoryArchiveScope) -> Result<Vec<(String, S
     Ok(out)
 }
 
-fn expand_one_doc_dependencies(
+pub(super) fn expand_one_doc_dependencies(
     namespace: &str,
     key: &str,
     value: &Value,
@@ -568,8 +581,27 @@ fn expand_one_doc_dependencies(
             }
         }
         _ if is_recall_manifest_namespace(namespace) => {
-            let entries = decode_manifest_entries(namespace, key, value)?;
-            for entry in entries {
+            let pfx = matches!(
+                namespace,
+                ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
+            )
+            .then(|| {
+                use crate::runtime::transcript_store::keys::encode_labeled;
+                format!(
+                    "{}__{}__{}",
+                    encode_labeled("ms", space),
+                    encode_labeled("subject", subject),
+                    if namespace == ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE {
+                        "run"
+                    } else {
+                        "learning"
+                    }
+                )
+            });
+            for entry in decode_manifest_entries(namespace, key, value)? {
+                if pfx.as_deref().is_some_and(|p| !entry.key.starts_with(p)) {
+                    continue;
+                }
                 let kind = match entry.kind {
                     RecallIndexAddressKind::Json => "json",
                     RecallIndexAddressKind::Blob => "blob",
@@ -673,13 +705,19 @@ pub(crate) fn collect_scoped_json_addresses_in_snapshot(
 ) -> Result<BTreeMap<(String, String), Value>> {
     let mut all = BTreeMap::new();
     for ns in archive_json_namespaces() {
-        if !include_private
-            && lookup_json_namespace(ns)
-                .is_some_and(|s| s.archive_policy.requires_private_archive())
-        {
+        let Some(spec) = lookup_json_namespace(ns) else {
+            continue;
+        };
+        if !include_private && spec.archive_policy.is_private_only_namespace() {
             continue;
         }
         for (k, v) in snap.list_json_prefix(ns, "")? {
+            if !include_private
+                && spec.archive_policy.is_per_document_privacy()
+                && super::disclosure::snapshot_doc_requires_private_export(ns, &v)
+            {
+                continue;
+            }
             if json_document_belongs_to_scope(ns, &k, &v, scope) {
                 all.insert((ns.to_string(), k), v);
             }
@@ -707,11 +745,17 @@ pub(crate) fn collect_scoped_json_addresses_in_snapshot(
                 continue;
             };
             if !spec.archive_policy.is_archive_eligible()
-                || (!include_private && spec.archive_policy.requires_private_archive())
+                || (!include_private && spec.archive_policy.is_private_only_namespace())
             {
                 continue;
             }
             if let Some(v) = snap.get_json(&addr.0, &addr.1)? {
+                if !include_private
+                    && spec.archive_policy.is_per_document_privacy()
+                    && super::disclosure::snapshot_doc_requires_private_export(&addr.0, &v)
+                {
+                    continue;
+                }
                 all.insert(addr.clone(), v);
                 added = true;
             }

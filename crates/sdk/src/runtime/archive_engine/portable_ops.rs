@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::budget::RuntimeBudgetReport;
-use bm_core::memory::{
-    ProceduralFeedbackJobV2, MEMORY_FACET_POSTING_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
-};
+use bm_core::memory::ProceduralFeedbackJobV2;
 use bm_core::{Error, Result};
 use serde_json::Value;
 
@@ -16,20 +14,15 @@ use crate::runtime::perception_store::{
     PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, PERCEPTION_MEDIA_NAMESPACE,
     PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE, PERCEPTION_TURN_TAINT_NAMESPACE,
 };
-use crate::runtime::procedural_store::source_dependents::append_source_dependents_in_snapshot;
 use crate::runtime::recall_store::index::CONVERSATION_RECALL_MANIFEST_NAMESPACE;
-use crate::runtime::recall_store::manifests::CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE;
-use crate::runtime::recall_store::{
-    LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE, PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
-};
+use crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE;
 use crate::runtime::scoped_adapters::{current_unix_secs, ScopedStoragePlatform};
+use crate::runtime::subject_authority_store::SubjectAuthorityStore;
 use crate::runtime::transcript_store::cursor::fresh_keyring;
 use crate::runtime::transcript_store::keys::keyring_key;
-use crate::storage::archive::mutation_receipt_included_in_archive;
 use crate::storage::config::{budget_error, StoreCapacityBudget};
 use crate::storage::schema::{
-    archive_blob_namespaces, lookup_blob_namespace, lookup_json_namespace, ArchiveDocumentPolicy,
-    ScopedReplacePreservePolicy, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+    archive_blob_namespaces, lookup_blob_namespace, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
     CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 use crate::storage::transcript_index::is_derived_transcript_query_namespace;
@@ -38,18 +31,19 @@ use crate::storage::types::{
 };
 
 use super::closure_rebuild::validate_scoped_governed_closure;
-use super::disclosure::{
-    archive_event_is_disclosed, event_is_protected_owner, event_matches_archive_scope,
-    json_document_is_protected_owner, ArchiveEventDisclosure,
-};
+use super::disclosure::{event_is_protected_owner, event_matches_archive_scope};
 use super::graph_and_manifest_rebuild::rebuild_disclosed_recall_manifest_closure;
 use super::projection::{
     project_shared_program_archive, project_subject_archive, reconcile_transcript_non_regression,
     validate_visual_archive_import_against_live,
 };
 use super::scope_ownership::{
-    collect_scoped_json_addresses_in_snapshot, json_document_belongs_to_scope,
-    validate_scoped_snapshot_ownership,
+    collect_scoped_json_addresses_in_snapshot, validate_scoped_snapshot_ownership,
+};
+use super::snapshot_verify::SnapshotRefView;
+use super::target_reconcile::{
+    check_incoming_event_disclosure, classify_live_target_preservation,
+    plan_archive_source_dependents_in_snapshot,
 };
 use super::types::{
     empty_v37_snapshot, governed_scope_archive_root_from_snapshot, require_visual_archive_scope,
@@ -94,16 +88,6 @@ pub(super) fn collect_owned_blob_keys(
         }
     }
     Ok(out)
-}
-
-pub(crate) fn is_mixed_root_namespace(ns: &str) -> bool {
-    matches!(
-        ns,
-        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-            | CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE
-            | MEMORY_FACET_POSTING_NAMESPACE
-            | MEMORY_GRAPH_MANIFEST_NAMESPACE
-    )
 }
 
 pub(crate) fn export_memory_space(
@@ -313,6 +297,7 @@ pub(crate) fn import_memory_space(
     }
     validate_scoped_snapshot_ownership(&archive.snapshot, &scope, capacity)?;
     validate_scoped_governed_closure(&archive.snapshot, &scope, capacity)?;
+    platform.check_mounted_authority()?;
 
     let include_private = expected_policy.includes_private();
     let mut incoming = archive.snapshot.clone();
@@ -359,8 +344,8 @@ pub(crate) fn import_memory_space(
                 }
             }
 
-            // Reconcile settled transcript turns & preserve local learning evidence.
-            if scope.mounted_subject_id().is_some() {
+            // Reconcile settled transcript turns & preserve local learning evidence (private imports only).
+            if include_private && scope.mounted_subject_id().is_some() {
                 let live_turns: BTreeMap<String, Value> = live_docs
                     .iter()
                     .filter(|((ns, _), _)| ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
@@ -370,8 +355,11 @@ pub(crate) fn import_memory_space(
                     .list_json_prefix(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, "")?
                     .into_iter()
                     .map(|(_, v)| {
-                        bm_core::compact_runtime::json::from_value(v)
-                            .map_err(|e| Error::config(IMPORT_STAGE, e.to_string()))
+                        let job: ProceduralFeedbackJobV2 =
+                            bm_core::compact_runtime::json::from_value(v)
+                                .map_err(|e| Error::config(IMPORT_STAGE, e.to_string()))?;
+                        job.validate()?;
+                        Ok(job)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let mut inc_turns = incoming
@@ -393,7 +381,8 @@ pub(crate) fn import_memory_space(
                 if rebound {
                     rebuild_disclosed_recall_manifest_closure(&mut incoming)?;
                 }
-
+            }
+            if scope.mounted_subject_id().is_some() {
                 let empty_map = BTreeMap::new();
                 let episodes = incoming
                     .json
@@ -411,107 +400,64 @@ pub(crate) fn import_memory_space(
                 )?;
             }
 
-            // On ExcludePrivate, compute live public projection once so mixed native roots remain untouched.
-            let mut preserve_live_mixed_roots = BTreeSet::<(String, String)>::new();
-            if !include_private && scope.mounted_subject_id().is_some() {
-                let mut live_snap = empty_v37_snapshot();
-                for ((ns, k), v) in &live_docs {
-                    if !json_document_is_protected_owner(ns, v)?
-                        && ns != TRANSCRIPT_QUERY_KEYRING_NAMESPACE
-                        && ns != PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
-                    {
-                        live_snap
-                            .json
-                            .entry(ns.clone())
-                            .or_default()
-                            .insert(k.clone(), v.clone());
-                    }
-                }
-                let _ = project_subject_archive(
-                    &mut live_snap,
-                    &scope,
-                    false,
-                    false,
-                    capacity,
-                    budget
-                        .governed_state_budget
-                        .max_retained_long_term_revisions_per_owner,
-                )?;
-                for ((ns, k), live_val) in &live_docs {
-                    if !is_mixed_root_namespace(ns) {
-                        continue;
-                    }
-                    let projected_val = live_snap.json.get(ns).and_then(|m| m.get(k));
-                    if projected_val != Some(live_val) {
-                        let inc_val = incoming.json.get(ns).and_then(|m| m.get(k));
-                        if inc_val != projected_val {
-                            return Err(Error::conflict(
-                                IMPORT_STAGE,
-                                format!("public archive conflicts with live mixed root {ns}/{k}"),
-                            ));
-                        }
-                        preserve_live_mixed_roots.insert((ns.clone(), k.clone()));
-                    }
-                }
-            }
+            // General live-target classification (preserves hidden owners & mixed roots on ExcludePrivate).
+            let (live_plan, skip_incoming_keys) = classify_live_target_preservation(
+                IMPORT_STAGE,
+                &live_docs,
+                |ns, k| Ok(incoming.json.get(ns).and_then(|m| m.get(k)).cloned()),
+                |ns| Ok(incoming.json.contains_key(ns)),
+                &scope,
+                include_private,
+                capacity,
+                budget
+                    .governed_state_budget
+                    .max_retained_long_term_revisions_per_owner,
+            )?;
 
-            // Build atomic WriteBatch pinned to expected_gen.
+            // Build atomic WriteBatch pinned to expected_gen and live subject authority.
             let mut batch = WriteBatch::new(format!("archive_import_{}", scope.memory_space_id()))
                 .with_privilege(WritePrivilege::Standard)
                 .with_expected_generation(expected_gen);
+            if let Some(root) = platform.subject_authority() {
+                batch
+                    .preconditions
+                    .push(SubjectAuthorityStore::subject_authority_precondition(root)?);
+            }
 
             let mut deleted_json = 0usize;
-            let mut preserved_keys = BTreeSet::<(String, String)>::new();
-            for ((ns, k), v) in &live_docs {
-                if preserve_live_mixed_roots.contains(&(ns.clone(), k.clone())) {
-                    preserved_keys.insert((ns.clone(), k.clone()));
-                    continue;
-                }
-                let Some(spec) = lookup_json_namespace(ns) else {
-                    continue;
-                };
-                if !spec.archive_policy.is_archive_eligible()
-                    || spec.preserve_policy == ScopedReplacePreservePolicy::AlwaysPreserveLocal
-                    || (spec.preserve_policy == ScopedReplacePreservePolicy::PreserveWhenOmitted
-                        && !incoming.json.contains_key(ns))
-                    || (!include_private && spec.archive_policy.requires_private_archive())
-                {
-                    preserved_keys.insert((ns.clone(), k.clone()));
-                    continue;
-                }
-                if spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind
-                    && !mutation_receipt_included_in_archive(v, include_private)?
-                {
-                    preserved_keys.insert((ns.clone(), k.clone()));
-                    continue;
-                }
-                if json_document_belongs_to_scope(ns, k, v, &scope)
-                    && incoming.json.get(ns).and_then(|m| m.get(k)).is_none()
-                {
+            let mut delete_json_addrs = Vec::new();
+            for (ns, k) in &live_plan.delete_json {
+                if incoming.json.get(ns).and_then(|m| m.get(k)).is_none() {
                     batch.mutations.push(Mutation::DeleteJsonIfPresent {
                         namespace: ns.clone(),
                         key: k.clone(),
                     });
+                    delete_json_addrs.push((ns.clone(), k.clone()));
                     deleted_json += 1;
                 }
             }
 
             let mut inserted_json = 0usize;
+            let mut incoming_puts = Vec::new();
             let needs_keyring = incoming.json.keys().any(|ns| {
                 ns == CONVERSATION_RECALL_MANIFEST_NAMESPACE
                     || is_derived_transcript_query_namespace(ns)
             });
             for (ns, docs) in &incoming.json {
                 for (k, v) in docs {
-                    if preserve_live_mixed_roots.contains(&(ns.clone(), k.clone())) {
+                    if skip_incoming_keys.contains(&(ns.clone(), k.clone())) {
                         continue;
                     }
-                    if preserved_keys.contains(&(ns.clone(), k.clone())) {
+                    if live_plan
+                        .preserve_live_keys
+                        .contains(&(ns.clone(), k.clone()))
+                    {
                         return Err(Error::config(
                             IMPORT_STAGE,
                             format!("cannot overwrite preserved local document {ns}/{k}"),
                         ));
                     }
+                    incoming_puts.push((ns.clone(), k.clone(), v.clone()));
                     let unchanged = live_docs
                         .get(&(ns.clone(), k.clone()))
                         .is_some_and(|old| old == v);
@@ -541,8 +487,10 @@ pub(crate) fn import_memory_space(
                 let owned_blobs = collect_owned_blob_keys(&live_docs, &scope, include_private)?;
                 for ns in archive_blob_namespaces() {
                     if !include_private
-                        && lookup_blob_namespace(ns)
-                            .is_some_and(|s| s.archive_policy.requires_private_archive())
+                        && lookup_blob_namespace(ns).is_some_and(|s| {
+                            s.archive_policy.is_private_only_namespace()
+                                || s.archive_policy.is_per_document_privacy()
+                        })
                     {
                         continue;
                     }
@@ -570,14 +518,13 @@ pub(crate) fn import_memory_space(
             }
 
             // Disclosed events: replace only matching disclosed events; keep hidden/sibling events.
-            let disclosure = ArchiveEventDisclosure::default();
             let live_events: Vec<MemoryStoreEvent> = snap
                 .read_events()?
                 .into_iter()
                 .filter(|ev| {
                     event_matches_archive_scope(ev, &scope)
                         && !event_is_protected_owner(ev)
-                        && archive_event_is_disclosed(ev, expected_policy, false)
+                        && live_plan.live_disclosure.permits(ev, expected_policy)
                 })
                 .collect();
             let live_ev_ids: BTreeSet<String> =
@@ -593,24 +540,30 @@ pub(crate) fn import_memory_space(
             }
             let mut inserted_events = 0usize;
             for ev in &incoming.events {
-                if !disclosure.permits(ev, expected_policy) {
-                    return Err(Error::config_code(IMPORT_STAGE, "event_outside_disclosure"));
-                }
+                check_incoming_event_disclosure(
+                    IMPORT_STAGE,
+                    ev,
+                    expected_policy,
+                    &live_plan.live_disclosure,
+                )?;
                 if !live_ev_ids.contains(&ev.event_id) {
                     batch.mutations.push(Mutation::AppendEvent(ev.clone()));
                     inserted_events += 1;
                 }
             }
 
-            let event_scope = platform.config().event_scope().clone();
-            append_source_dependents_in_snapshot(
+            let incoming_view = SnapshotRefView::new(&incoming);
+            let (dep_pre, dep_muts) = plan_archive_source_dependents_in_snapshot(
                 snap,
-                &event_scope,
-                &mut batch,
-                None,
+                &incoming_view,
+                &scope,
+                &delete_json_addrs,
+                &incoming_puts,
                 current_unix_secs(),
                 capacity,
             )?;
+            batch.preconditions.extend(dep_pre);
+            batch.mutations.extend(dep_muts);
             Ok((
                 batch,
                 deleted_json,

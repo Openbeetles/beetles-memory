@@ -49,6 +49,39 @@ impl ArchiveEventDisclosure {
                     .get(&event.plane)
                     .is_some_and(|keys| keys.contains(&event.record_key)))
     }
+
+    pub(crate) fn public_event_address_is_disclosed(&self, plane: &str, key: &str) -> bool {
+        if snapshot_key_requires_private_export(key) {
+            return false;
+        }
+        if self
+            .removed_addresses
+            .get(plane)
+            .is_some_and(|keys| keys.contains(key))
+        {
+            return false;
+        }
+        if plane.is_empty() || plane == "runtime_lifecycle" {
+            return true;
+        }
+        let policy = if let Some(spec) = lookup_json_namespace(plane) {
+            domain_event_policy(spec.domain, spec.archive_policy, spec.event_private_only)
+        } else if let Some(spec) = lookup_blob_namespace(plane) {
+            domain_event_policy(spec.domain, spec.archive_policy, false)
+        } else {
+            return false;
+        };
+        match policy {
+            ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+            | ArchiveEventDisclosurePolicy::PrivateArchiveOnly => false,
+            ArchiveEventDisclosurePolicy::ByMutationOperationKind
+            | ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved => {
+                !self.removed_governed_owners
+            }
+            ArchiveEventDisclosurePolicy::PublicUnlessRemovedByAddress
+            | ArchiveEventDisclosurePolicy::PublicAlways => true,
+        }
+    }
 }
 
 fn domain_event_policy(
@@ -367,4 +400,93 @@ pub(crate) fn ensure_archive_policy_boundary(
         ));
     }
     Ok(())
+}
+
+/// Strictly validates ownership and canonical physical keys for recall bindings,
+/// long-term control-plane records, and task/chat-index documents.
+pub(super) fn control_or_task_doc_belongs_to_scope(
+    namespace: &str,
+    key: &str,
+    value: &Value,
+    space: &str,
+    subject: &str,
+    lt_owner: &str,
+) -> bool {
+    use crate::runtime::recall_store::index::{
+        decode_typed_recall_index, ActiveTaskRunByChatIndex, TaskLearningByChatIndex,
+        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
+    };
+    use crate::runtime::recall_store::manifests::{
+        recall_owner_scope_binding_key, RecallOwnerScopeBinding,
+        RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
+    };
+    use crate::runtime::scoped_adapters::long_term_read_stores::ScopedControlReadDoc;
+    use crate::runtime::transcript_store::keys::{scoped_task_learning_key, scoped_task_run_key};
+    use bm_core::memory::{
+        LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision, LongTermMemoryTombstone,
+        MemoryLongTermGovernancePolicy, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    };
+    use bm_core::task_execution::{TaskLearningRecord, TaskRunRecord};
+
+    match namespace {
+        RECALL_OWNER_SCOPE_BINDING_NAMESPACE => bm_core::compact_runtime::json::from_value_ref::<
+            RecallOwnerScopeBinding,
+        >(value)
+        .is_ok_and(|b| {
+            b.validate().is_ok()
+                && b.memory_space_id == space
+                && (b.mounted_subject_id == subject || b.mounted_subject_id == lt_owner)
+                && recall_owner_scope_binding_key(&b.owner_kind, &b.owner_namespace, &b.owner_key)
+                    .is_ok_and(|expected| expected == key)
+        }),
+        LONG_TERM_CONTROL_REVISION_NAMESPACE => LongTermMemoryControlRevision::decode_for_scope(
+            namespace,
+            key,
+            value.clone(),
+            space,
+            lt_owner,
+        )
+        .is_ok(),
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => LongTermMemoryTombstone::decode_for_scope(
+            namespace,
+            key,
+            value.clone(),
+            space,
+            lt_owner,
+        )
+        .is_ok(),
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE => LongTermMemoryControlAuditEvent::decode_for_scope(
+            namespace,
+            key,
+            value.clone(),
+            space,
+            lt_owner,
+        )
+        .is_ok(),
+        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => MemoryLongTermGovernancePolicy::decode_for_scope(
+            namespace,
+            key,
+            value.clone(),
+            space,
+            lt_owner,
+        )
+        .is_ok(),
+        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
+            decode_typed_recall_index::<ActiveTaskRunByChatIndex>(key, value.clone())
+                .is_ok_and(|m| m.memory_space_id == space)
+        }
+        TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => {
+            decode_typed_recall_index::<TaskLearningByChatIndex>(key, value.clone())
+                .is_ok_and(|m| m.memory_space_id == space)
+        }
+        "task_run" => bm_core::compact_runtime::json::from_value_ref::<TaskRunRecord>(value)
+            .is_ok_and(|r| scoped_task_run_key(space, subject, &r.run.run_id) == key),
+        "task_learning" => {
+            bm_core::compact_runtime::json::from_value_ref::<TaskLearningRecord>(value)
+                .is_ok_and(|r| scoped_task_learning_key(space, subject, &r.learning_id) == key)
+        }
+        _ => false,
+    }
 }

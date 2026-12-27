@@ -513,11 +513,12 @@ mod registry {
             !matches!(self, Self::LocalProtected | Self::LocalProtectedScopedRead)
         }
 
-        pub(crate) const fn requires_private_archive(self) -> bool {
-            matches!(
-                self,
-                Self::PrivateArchiveOnly | Self::PerDocumentPrivacyClass
-            )
+        pub(crate) const fn is_private_only_namespace(self) -> bool {
+            matches!(self, Self::PrivateArchiveOnly)
+        }
+
+        pub(crate) const fn is_per_document_privacy(self) -> bool {
+            matches!(self, Self::PerDocumentPrivacyClass)
         }
     }
 

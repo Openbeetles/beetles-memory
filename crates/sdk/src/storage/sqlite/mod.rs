@@ -325,6 +325,27 @@ impl SqliteBackend {
         })
     }
 
+    pub(crate) fn run_if_generation_matches<T>(
+        &self,
+        expected_generation: u64,
+        f: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        self.with_writer_ref("storage_archive", |conn| {
+            let current: i64 = conn
+                .query_row("SELECT generation FROM bm_meta WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(tx_err)?;
+            if current.max(0) as u64 != expected_generation {
+                return Err(Error::conflict_code(
+                    "storage_archive",
+                    "source_changed_during_archive_export",
+                ));
+            }
+            f()
+        })
+    }
+
     fn with_reader_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let _gate = read_rwlock(
             &self.lifecycle_gate,

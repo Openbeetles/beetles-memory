@@ -292,6 +292,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: true,
                 expected_generation: gen.saturating_sub(1),
+                expected_subject_authority: None,
                 delete_json: &del_json,
                 delete_blobs: &del_blobs,
                 delete_event_ids: &del_events,
@@ -309,6 +310,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: true,
                 expected_generation: gen,
+                expected_subject_authority: None,
                 delete_json: &del_json,
                 delete_blobs: &del_blobs,
                 delete_event_ids: &del_events,
@@ -323,6 +325,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: true,
                 expected_generation: gen,
+                expected_subject_authority: None,
                 delete_json: &del_json,
                 delete_blobs: &del_blobs,
                 delete_event_ids: &del_events,
@@ -394,6 +397,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: true,
                 expected_generation: gen2,
+                expected_subject_authority: None,
                 delete_json: &del_soul,
                 delete_blobs: &[],
                 delete_event_ids: &[],
@@ -427,6 +431,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: true,
                 expected_generation: gen2,
+                expected_subject_authority: None,
                 delete_json: &[],
                 delete_blobs: &[],
                 delete_event_ids: &[],
@@ -436,7 +441,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
         .unwrap_err();
     assert!(overwrite_err
         .to_string()
-        .contains("cannot overwrite preserved local mutation receipt"));
+        .contains("cannot overwrite preserved local document"));
     assert_eq!(
         storage_arc
             .get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, "a\u{4E3F}:r-soul")
@@ -781,6 +786,7 @@ fn sqlite_unavailable_headroom_mounts_read_only_capacity_and_blocks_all_writes()
             &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
                 include_private: false,
                 expected_generation: 0,
+                expected_subject_authority: None,
                 delete_json: &[],
                 delete_blobs: &[],
                 delete_event_ids: &[],

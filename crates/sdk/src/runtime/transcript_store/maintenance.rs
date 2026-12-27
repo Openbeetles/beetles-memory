@@ -68,8 +68,19 @@ fn list_all_keys(snap: &dyn StorageSnapshot, namespace: &str) -> Result<Vec<Stri
     Ok(keys)
 }
 
-impl DomainMaintenanceHook for TranscriptDomainMaintenanceHook {
-    fn verify_domain(&self, snap: &dyn StorageSnapshot) -> Result<Vec<SqliteVerificationFinding>> {
+impl TranscriptDomainMaintenanceHook {
+    pub(crate) fn verify_archive_transcript_domain(
+        &self,
+        snap: &dyn StorageSnapshot,
+    ) -> Result<Vec<SqliteVerificationFinding>> {
+        self.verify_domain_inner(snap, false)
+    }
+
+    fn verify_domain_inner(
+        &self,
+        snap: &dyn StorageSnapshot,
+        require_query_keyring: bool,
+    ) -> Result<Vec<SqliteVerificationFinding>> {
         let mut findings = Vec::new();
 
         // 1. Verify authoritative ConversationRecallManifest <-> Pages <-> Settled Turns.
@@ -310,48 +321,58 @@ impl DomainMaintenanceHook for TranscriptDomainMaintenanceHook {
             }
         }
 
-        let mut expected_keyring_keys = BTreeSet::new();
-        for space in &active_spaces {
-            let kk = keyring_key(space);
-            expected_keyring_keys.insert(kk.clone());
-            let valid = snap
-                .get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &kk)
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(v).ok()
-                })
-                .is_some_and(|r| r.validate_for_memory_space(space).is_ok());
-            if !valid {
-                findings.push(finding(
-                    "missing_or_corrupt_query_keyring",
-                    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
-                    true,
-                ));
+        if require_query_keyring {
+            let mut expected_keyring_keys = BTreeSet::new();
+            for space in &active_spaces {
+                let kk = keyring_key(space);
+                expected_keyring_keys.insert(kk.clone());
+                let valid = snap
+                    .get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &kk)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| {
+                        bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(v)
+                            .ok()
+                    })
+                    .is_some_and(|r| r.validate_for_memory_space(space).is_ok());
+                if !valid {
+                    findings.push(finding(
+                        "missing_or_corrupt_query_keyring",
+                        TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
+                        true,
+                    ));
+                }
             }
-        }
-        for kk in list_all_keys(snap, TRANSCRIPT_QUERY_KEYRING_NAMESPACE)? {
-            if expected_keyring_keys.contains(&kk) {
-                continue;
+            for kk in list_all_keys(snap, TRANSCRIPT_QUERY_KEYRING_NAMESPACE)? {
+                if expected_keyring_keys.contains(&kk) {
+                    continue;
+                }
+                let valid = snap
+                    .get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &kk)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| {
+                        bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(v)
+                            .ok()
+                    })
+                    .is_some_and(|r| {
+                        r.validate_for_memory_space(&r.memory_space_id).is_ok()
+                            && keyring_key(&r.memory_space_id) == kk
+                    });
+                if !valid {
+                    findings.push(finding(
+                        "corrupt_stray_query_keyring",
+                        TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
+                        true,
+                    ));
+                }
             }
-            let valid = snap
-                .get_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &kk)
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(v).ok()
-                })
-                .is_some_and(|r| {
-                    r.validate_for_memory_space(&r.memory_space_id).is_ok()
-                        && keyring_key(&r.memory_space_id) == kk
-                });
-            if !valid {
-                findings.push(finding(
-                    "corrupt_stray_query_keyring",
-                    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
-                    true,
-                ));
-            }
+        } else if !list_all_keys(snap, TRANSCRIPT_QUERY_KEYRING_NAMESPACE)?.is_empty() {
+            findings.push(finding(
+                "forbidden_query_keyring_in_archive",
+                TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
+                false,
+            ));
         }
 
         // Verify derived message index rows against authoritative settled turns + items + blobs.
@@ -411,6 +432,12 @@ impl DomainMaintenanceHook for TranscriptDomainMaintenanceHook {
         }
 
         Ok(findings)
+    }
+}
+
+impl DomainMaintenanceHook for TranscriptDomainMaintenanceHook {
+    fn verify_domain(&self, snap: &dyn StorageSnapshot) -> Result<Vec<SqliteVerificationFinding>> {
+        self.verify_domain_inner(snap, true)
     }
 
     fn plan_domain_repairs(&self, snap: &dyn StorageSnapshot) -> Result<Option<WriteBatch>> {

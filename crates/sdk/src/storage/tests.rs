@@ -528,7 +528,8 @@ fn storage_archive_policies_and_delete_event_if_present_work_across_backends() {
     assert!(validate_archive_json_namespace("world_sense", false).is_ok());
     assert!(validate_archive_json_namespace("self_authored_core", true).is_err());
     assert!(validate_archive_json_namespace("procedural_feedback_jobs", true).is_err());
-    assert!(validate_archive_json_namespace("governed_evidence_documents", false).is_err());
+    assert!(validate_archive_json_namespace("conversation_transcript_turn", false).is_err());
+    assert!(validate_archive_json_namespace("governed_evidence_documents", false).is_ok());
     assert!(validate_archive_json_namespace("governed_evidence_documents", true).is_ok());
     assert!(validate_archive_json_namespace("unknown_ns", true).is_err());
     assert!(validate_archive_blob_namespace(PERCEPTION_MEDIA_NAMESPACE, false).is_err());

@@ -73,6 +73,88 @@ pub(crate) fn project_subject_archive(
     capacity: StoreCapacityBudget,
     max_retained_ltm_revisions: usize,
 ) -> Result<(usize, ArchiveEventDisclosure)> {
+    project_subject_archive_with_blob_fallback(
+        snapshot,
+        None,
+        scope,
+        include_private,
+        include_visual_media,
+        capacity,
+        max_retained_ltm_revisions,
+    )
+}
+
+fn retain_owned_transcript_blobs(snapshot: &mut StoreSnapshot) -> Result<()> {
+    if let Some(blobs) = snapshot
+        .blobs
+        .get_mut(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE)
+    {
+        let kept_keys: std::collections::BTreeSet<String> = match snapshot
+            .json
+            .get(crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
+        {
+            Some(items) => {
+                crate::runtime::transcript_store::catalog_state::scoped_transcript_blob_owners(
+                    items,
+                )?
+                .into_keys()
+                .collect()
+            }
+            None => std::collections::BTreeSet::new(),
+        };
+        blobs.retain(|k, _| kept_keys.contains(k));
+        if blobs.is_empty() {
+            snapshot
+                .blobs
+                .remove(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE);
+        }
+    }
+    Ok(())
+}
+
+fn allowed_blob_keys_for_snapshot(
+    snapshot: &StoreSnapshot,
+    scope: &MemoryArchiveScope,
+    include_visual_media: bool,
+) -> Result<std::collections::BTreeSet<(String, String)>> {
+    let mut allowed = std::collections::BTreeSet::new();
+    if include_visual_media {
+        let flat: Vec<(&str, &str, &Value)> = snapshot
+            .json
+            .iter()
+            .flat_map(|(ns, m)| m.iter().map(move |(k, v)| (ns.as_str(), k.as_str(), v)))
+            .collect();
+        let media_owners = crate::runtime::perception_store::scoped_visual_media_owners(
+            scope.memory_space_id(),
+            scope.mounted_subject_id(),
+            &flat,
+        )?;
+        for key in media_owners.into_keys() {
+            allowed.insert((PERCEPTION_MEDIA_NAMESPACE.to_string(), key));
+        }
+    }
+    if let Some(items) = snapshot
+        .json
+        .get(crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
+    {
+        let transcript_owners =
+            crate::runtime::transcript_store::catalog_state::scoped_transcript_blob_owners(items)?;
+        for key in transcript_owners.into_keys() {
+            allowed.insert((CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(), key));
+        }
+    }
+    Ok(allowed)
+}
+
+pub(crate) fn project_subject_archive_with_blob_fallback(
+    snapshot: &mut StoreSnapshot,
+    blob_fallback: Option<&dyn crate::storage::backend::StorageSnapshot>,
+    scope: &MemoryArchiveScope,
+    include_private: bool,
+    include_visual_media: bool,
+    capacity: StoreCapacityBudget,
+    max_retained_ltm_revisions: usize,
+) -> Result<(usize, ArchiveEventDisclosure)> {
     let (space, subject) = match scope {
         MemoryArchiveScope::Subject {
             memory_space_id,
@@ -84,18 +166,17 @@ pub(crate) fn project_subject_archive(
     };
     let mut redactions = 0usize;
     // Drop protected local owners, live visual auth, and query keyring.
+    // Structural local-only drops are NOT privacy redactions (matches legacy projection).
     let mut kept_json = BTreeMap::new();
     for (ns, map) in std::mem::take(&mut snapshot.json) {
         if ns == PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
             || ns == TRANSCRIPT_QUERY_KEYRING_NAMESPACE
         {
-            redactions += map.len();
             continue;
         }
         let mut kept_ns = BTreeMap::new();
         for (k, mut v) in map {
             if json_document_is_protected_owner(&ns, &v)? {
-                redactions += 1;
                 continue;
             }
             if !include_visual_media {
@@ -111,7 +192,23 @@ pub(crate) fn project_subject_archive(
     }
     snapshot.json = kept_json;
     validate_scoped_snapshot_ownership(snapshot, scope, capacity)?;
-    validate_scoped_governed_closure(snapshot, scope, capacity)?;
+    scrub_open_v32_turns_from_snapshot(snapshot)?;
+    retain_owned_transcript_blobs(snapshot)?;
+    if !include_visual_media {
+        snapshot.blobs.remove(PERCEPTION_MEDIA_NAMESPACE);
+    }
+    rebuild_perception_archive_roots(snapshot)?;
+    if let Some(fallback) = blob_fallback {
+        let allowed = allowed_blob_keys_for_snapshot(snapshot, scope, include_visual_media)?;
+        let view = super::snapshot_verify::SnapshotRefView::with_blob_fallback(
+            snapshot, fallback, &allowed,
+        );
+        super::snapshot_verify::validate_scoped_governed_closure_in_snapshot(
+            &view, scope, capacity,
+        )?;
+    } else {
+        validate_scoped_governed_closure(snapshot, scope, capacity)?;
+    }
 
     // Strip raw procedural evidence from turn headers.
     let mut procedural_redactions = 0usize;
@@ -137,31 +234,7 @@ pub(crate) fn project_subject_archive(
     snapshot
         .events
         .retain(|ev| event_matches_archive_scope(ev, scope));
-    scrub_open_v32_turns_from_snapshot(snapshot)?;
-    if let Some(blobs) = snapshot
-        .blobs
-        .get_mut(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE)
-    {
-        let kept_keys: std::collections::BTreeSet<String> = match snapshot
-            .json
-            .get(crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
-        {
-            Some(items) => {
-                crate::runtime::transcript_store::catalog_state::scoped_transcript_blob_owners(
-                    items,
-                )?
-                .into_keys()
-                .collect()
-            }
-            None => std::collections::BTreeSet::new(),
-        };
-        blobs.retain(|k, _| kept_keys.contains(k));
-        if blobs.is_empty() {
-            snapshot
-                .blobs
-                .remove(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE);
-        }
-    }
+    retain_owned_transcript_blobs(snapshot)?;
 
     snapshot.blobs.retain(|ns, _| {
         (include_visual_media && ns == PERCEPTION_MEDIA_NAMESPACE)
@@ -176,6 +249,10 @@ pub(crate) fn project_subject_archive(
             capacity.kv_max_entries,
             max_retained_ltm_revisions,
         )?;
+        redactions += removed_addresses
+            .values()
+            .map(std::collections::BTreeSet::len)
+            .sum::<usize>();
         let mut pub_json = BTreeMap::new();
         for (ns, map) in std::mem::take(&mut snapshot.json) {
             let kept: BTreeMap<String, Value> = map
@@ -227,7 +304,17 @@ pub(crate) fn project_subject_archive(
     };
 
     rebuild_perception_archive_roots(snapshot)?;
-    validate_scoped_governed_closure(snapshot, scope, capacity)?;
+    if let Some(fallback) = blob_fallback {
+        let allowed = allowed_blob_keys_for_snapshot(snapshot, scope, include_visual_media)?;
+        let view = super::snapshot_verify::SnapshotRefView::with_blob_fallback(
+            snapshot, fallback, &allowed,
+        );
+        super::snapshot_verify::validate_scoped_governed_closure_in_snapshot(
+            &view, scope, capacity,
+        )?;
+    } else {
+        validate_scoped_governed_closure(snapshot, scope, capacity)?;
+    }
     Ok((redactions.saturating_add(procedural_redactions), disclosure))
 }
 
