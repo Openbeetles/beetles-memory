@@ -660,9 +660,25 @@ impl SoulStore {
             .storage
             .commit(plan.batch)
             .map_err(SubjectSoulStoreFailure::from_store)?;
+        self.finalize_soul_commit_outcome(
+            &plan.identity,
+            &plan.durable_result,
+            &plan.receipt,
+            commit,
+            learning_enqueued,
+        )
+    }
 
+    pub(crate) fn finalize_soul_commit_outcome(
+        &self,
+        identity: &MemoryMutationOperationIdentity,
+        durable_result: &SubjectSoulDurableOperationResultV1,
+        receipt: &MemoryMutationReceipt,
+        commit: crate::storage::types::WriteCommitReport,
+        learning_enqueued: bool,
+    ) -> std::result::Result<SubjectSoulStoreMutationOutcome, SubjectSoulStoreFailure> {
         if let Some(replayed_receipt) = commit.replayed_receipt {
-            let key = plan.identity.storage_key();
+            let key = identity.storage_key();
             let raw = self
                 .storage
                 .get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &key)
@@ -670,36 +686,12 @@ impl SoulStore {
                 .ok_or_else(|| {
                     SubjectSoulStoreFailure::repair("replayed Soul operation result is missing")
                 })?;
-            let stored: SubjectSoulDurableOperationResultV1 = decode_value(&raw)
-                .map_err(|e| SubjectSoulStoreFailure::repair(format!("corrupt result: {e}")))?;
-            stored
-                .validate_contract()
-                .map_err(SubjectSoulStoreFailure::from_store)?;
-            if stored.identity != plan.identity
-                || stored.soul_id != plan.durable_result.soul_id
-                || stored.committed_report.transaction_id.as_deref()
-                    != Some(replayed_receipt.transaction_id.as_str())
-                || stored.committed_report.durable_receipt_ref.as_deref()
-                    != Some(replayed_receipt.audit_record_id.as_str())
-            {
-                return Err(SubjectSoulStoreFailure::repair(
-                    "replayed Soul operation result disagrees with receipt or plan owner",
-                ));
-            }
-            if matches!(
-                plan.identity.operation_kind(),
-                MemoryMutationOperationKind::VisualMemoryWithdrawal
-                    | MemoryMutationOperationKind::RetiredSubjectResidueErase
-            ) {
-                validate_composite_result(&replayed_receipt, Some(&stored))
-                    .map_err(|e| SubjectSoulStoreFailure::repair(e.to_string()))?;
-            }
-            let mut report = stored.committed_report;
-            report.outcome = SubjectSoulMutationOutcomeV1::Replayed;
-            report.replayed = true;
-            report
-                .validate_contract()
-                .map_err(|e| SubjectSoulStoreFailure::repair(e.reason))?;
+            let report = super::write_validate::verify_replayed_soul_result(
+                &raw,
+                identity,
+                durable_result,
+                &replayed_receipt,
+            )?;
             return Ok(SubjectSoulStoreMutationOutcome {
                 report,
                 receipt: replayed_receipt,
@@ -708,8 +700,8 @@ impl SoulStore {
         }
 
         Ok(SubjectSoulStoreMutationOutcome {
-            report: plan.durable_result.committed_report,
-            receipt: plan.receipt,
+            report: durable_result.committed_report.clone(),
+            receipt: receipt.clone(),
             learning_work_enqueued: learning_enqueued,
         })
     }

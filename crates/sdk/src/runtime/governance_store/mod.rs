@@ -456,6 +456,41 @@ impl GovernanceStore {
         self.storage.commit(batch)?;
         Ok(created)
     }
+
+    pub(crate) fn governance_scope_keys_page(
+        &self,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{memory_space_id}\0{mounted_subject_id}\0");
+        self.storage.with_snapshot(|snap| {
+            snap.list_json_keys_prefix_window(
+                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                &prefix,
+                after_key,
+                limit,
+            )
+        })
+    }
+
+    pub(crate) fn ensure_binding_snapshot(
+        &self,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        snapshot: &bm_core::memory::PostTurnGovernanceBindingSnapshotV1,
+        now_secs: u64,
+    ) -> Result<bm_core::memory::PostTurnGovernanceBindingSnapshotV1> {
+        binding_and_index::ensure_binding_snapshot(
+            &self.storage,
+            runtime_budget,
+            snapshot,
+            now_secs,
+        )
+    }
 }
 
 pub(super) fn read_json_value<T: serde::de::DeserializeOwned>(

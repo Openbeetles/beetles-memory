@@ -268,6 +268,38 @@ impl SoulStore {
         Ok(Some(plan))
     }
 
+    /// Composite helper wrapping [`Self::plan_source_withdrawal_mutation`] and binding a
+    /// [`bm_core::memory::MemoryMutationBusinessResult`] for transcript/visual withdrawal.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plan_transcript_subject_soul_withdrawal(
+        &self,
+        owner: &SubjectSoulOwnerV1,
+        identity: MemoryMutationOperationIdentity,
+        transaction_id: String,
+        intent: &SubjectSoulSourceWithdrawalIntentV1,
+        additional_preconditions: Vec<Precondition>,
+        additional_mutations: Vec<Mutation>,
+        redacted_turns: u64,
+        recorded_at: u64,
+        runtime_budget: &RuntimeBudgetReport,
+    ) -> std::result::Result<Option<SubjectSoulStoreMutationPlan>, SubjectSoulStoreFailure> {
+        let Some(mut plan) = self.plan_source_withdrawal_mutation(
+            owner,
+            identity,
+            transaction_id,
+            intent,
+            additional_preconditions,
+            additional_mutations,
+            recorded_at,
+            runtime_budget,
+        )?
+        else {
+            return Ok(None);
+        };
+        plan.bind_visual_withdrawal_business_result(redacted_turns)?;
+        Ok(Some(plan))
+    }
+
     /// Evidence document withdrawal hook: appends Soul source withdrawal mutations into a
     /// governed evidence delete/update `WriteBatch`, elevating privilege to `SoulGovernance`
     /// only when a live Soul source is revoked, rejecting any pre-existing protected mutation,

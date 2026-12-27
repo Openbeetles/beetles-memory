@@ -19,11 +19,15 @@ pub(crate) mod sqlite;
 pub(crate) mod transcript_index;
 pub(crate) mod types;
 
+#[cfg(all(test, not(feature = "target-esp")))]
+mod offline_tests;
 #[cfg(all(test, feature = "sqlite-store", not(feature = "target-esp")))]
 mod sqlite_tests;
 #[cfg(all(test, not(feature = "target-esp")))]
 mod tests;
 
+#[cfg(not(feature = "target-esp"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(feature = "target-esp"))]
 use std::sync::Arc;
 #[cfg(not(feature = "target-esp"))]
@@ -62,6 +66,49 @@ use crate::storage::sqlite::SqliteBackend;
 #[cfg(not(feature = "target-esp"))]
 use crate::storage::types::{StoreSnapshot, WriteBatch, WriteCommitReport};
 
+#[cfg(not(feature = "target-esp"))]
+static NEXT_MOUNTED_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
+pub(crate) struct NonproductionStorePreparation {
+    config: StoreBackendConfig,
+    authority: RuntimeBudgetAuthority,
+    runtime_budget: RuntimeBudgetReport,
+}
+
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
+impl NonproductionStorePreparation {
+    pub(crate) fn runtime_budget(&self) -> &RuntimeBudgetReport {
+        &self.runtime_budget
+    }
+
+    pub(crate) fn open_with_benchmark_store_capacity(
+        self,
+        capacity: bm_core::budget::StoreRuntimeBudget,
+    ) -> Result<MemoryStorage> {
+        let floor = self.runtime_budget.store_budget;
+        if capacity.kv_max_entries < floor.kv_max_entries
+            || capacity.blob_max_bytes < floor.blob_max_bytes
+            || capacity.event_log_max_items < floor.event_log_max_items
+            || capacity.snapshot_max_bytes < floor.snapshot_max_bytes
+            || capacity.import_max_bytes < floor.import_max_bytes
+            || capacity.export_max_bytes < floor.export_max_bytes
+        {
+            return Err(Error::config_code(
+                "runtime_budget_benchmark_capacity",
+                "capacity_is_below_runtime_store_budget",
+            ));
+        }
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cap = StoreCapacityBudget::from_runtime_budget(capacity);
+        let mount_mode = resolve_open_mount_mode(&self.config, &self.authority, now_secs);
+        MemoryStorage::build_from_authority(self.config, self.authority, cap, mount_mode)
+    }
+}
+
 /// Primary crate-internal storage coordinator over pluggable persistence backends.
 #[cfg(not(feature = "target-esp"))]
 #[derive(Clone)]
@@ -69,6 +116,7 @@ pub(crate) struct MemoryStorage {
     config: StoreBackendConfig,
     budget_authority: Arc<RuntimeBudgetAuthority>,
     backend: Arc<dyn StorageBackend>,
+    mounted_engine_id: u64,
     #[cfg(feature = "sqlite-store")]
     sqlite_backend: Option<Arc<SqliteBackend>>,
 }
@@ -77,6 +125,23 @@ pub(crate) struct MemoryStorage {
 impl MemoryStorage {
     pub(crate) fn open(config: StoreBackendConfig) -> Result<Self> {
         Self::open_with_firmware_resource_probe(config, None)
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub(crate) fn prepare_for_nonproduction_harness(
+        config: StoreBackendConfig,
+    ) -> Result<NonproductionStorePreparation> {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let authority = open_runtime_budget_authority(&config, None, now_secs)?;
+        let runtime_budget = authority.current_report(now_secs);
+        Ok(NonproductionStorePreparation {
+            config,
+            authority,
+            runtime_budget,
+        })
     }
 
     pub(crate) fn open_with_firmware_resource_probe(
@@ -90,7 +155,15 @@ impl MemoryStorage {
         let authority = open_runtime_budget_authority(&config, firmware_probe, now_secs)?;
         let capacity = resolve_store_capacity(&authority);
         let mount_mode = resolve_open_mount_mode(&config, &authority, now_secs);
+        Self::build_from_authority(config, authority, capacity, mount_mode)
+    }
 
+    fn build_from_authority(
+        config: StoreBackendConfig,
+        authority: RuntimeBudgetAuthority,
+        capacity: StoreCapacityBudget,
+        mount_mode: StoreMountMode,
+    ) -> Result<Self> {
         #[cfg(feature = "sqlite-store")]
         let mut sqlite_backend = None;
 
@@ -122,6 +195,7 @@ impl MemoryStorage {
             config,
             budget_authority: Arc::new(authority),
             backend,
+            mounted_engine_id: NEXT_MOUNTED_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             #[cfg(feature = "sqlite-store")]
             sqlite_backend,
         })
@@ -138,9 +212,19 @@ impl MemoryStorage {
             config,
             budget_authority,
             backend,
+            mounted_engine_id: NEXT_MOUNTED_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             #[cfg(feature = "sqlite-store")]
             sqlite_backend: None,
         }
+    }
+
+    pub(crate) fn mounted_engine_id(&self) -> u64 {
+        self.mounted_engine_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backend(&self) -> Arc<dyn StorageBackend> {
+        Arc::clone(&self.backend)
     }
 
     pub(crate) fn shares_engine_with(&self, other: &Self) -> bool {
@@ -269,8 +353,64 @@ impl MemoryStorage {
         self.backend.repair_sqlite(domain_hook)
     }
 
+    pub(crate) fn repair_sqlite_offline(
+        config: &StoreBackendConfig,
+        domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteRepairOutcome> {
+        #[cfg(feature = "sqlite-store")]
+        {
+            if config.backend() != StoreBackendKind::Sqlite {
+                return Err(Error::config_code(
+                    "storage_maintenance",
+                    "sqlite_store_required",
+                ));
+            }
+            Self::open(config.clone())?.repair_sqlite(domain_hook)
+        }
+        #[cfg(not(feature = "sqlite-store"))]
+        {
+            let _ = (config, domain_hook);
+            Err(Error::config_code(
+                "storage_maintenance",
+                "sqlite_store_feature_disabled",
+            ))
+        }
+    }
+
     pub(crate) fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
         self.backend.compact_sqlite()
+    }
+
+    pub(crate) fn compact_sqlite_offline(
+        config: &StoreBackendConfig,
+        domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteCompactionReport> {
+        #[cfg(feature = "sqlite-store")]
+        {
+            if config.backend() != StoreBackendKind::Sqlite {
+                return Err(Error::config_code(
+                    "storage_maintenance",
+                    "sqlite_store_required",
+                ));
+            }
+            let storage = Self::open(config.clone())?;
+            let report = storage.verify_sqlite(domain_hook)?;
+            if !report.is_valid() {
+                return Err(Error::config_code(
+                    "storage_sqlite_maintenance",
+                    "sqlite_compaction_requires_verified_store",
+                ));
+            }
+            storage.compact_sqlite()
+        }
+        #[cfg(not(feature = "sqlite-store"))]
+        {
+            let _ = (config, domain_hook);
+            Err(Error::config_code(
+                "storage_maintenance",
+                "sqlite_store_feature_disabled",
+            ))
+        }
     }
 
     #[cfg(all(test, feature = "sqlite-store"))]

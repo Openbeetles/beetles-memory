@@ -4,9 +4,10 @@ use bm_core::memory::{
     CoreRevisionLedger, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
     MemoryMutationReceipt, RelationshipSourceConstitutionV1, RelationshipSourceControlReportV1,
     RelationshipSourceExpectedStateV1, RelationshipSourceScopeManifestV1, SelfAuthoredCore,
-    SubjectSoulExpectedStateV1, SubjectSoulLifecycleHeadV1, SubjectSoulMutationReportV1,
-    SubjectSoulOwnedDocumentV1, SubjectSoulRelationshipProjectionV1, SubjectSoulRevisionMaterialV1,
-    SubjectSoulScopeManifestV1, SubjectSoulVerifiedSnapshotV1, MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    SubjectSoulExpectedStateV1, SubjectSoulLifecycleHeadV1, SubjectSoulMutationOutcomeV1,
+    SubjectSoulMutationReportV1, SubjectSoulOwnedDocumentV1, SubjectSoulRelationshipProjectionV1,
+    SubjectSoulRevisionMaterialV1, SubjectSoulScopeManifestV1, SubjectSoulVerifiedSnapshotV1,
+    MEMORY_MUTATION_RECEIPT_NAMESPACE,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -703,4 +704,43 @@ pub(crate) fn canonical_effect_plan_digest(mutations: &[Mutation]) -> String {
         }
     }
     format!("sha256:{:x}", h.finalize())
+}
+
+pub(super) fn verify_replayed_soul_result(
+    raw: &Value,
+    identity: &MemoryMutationOperationIdentity,
+    durable_result: &SubjectSoulDurableOperationResultV1,
+    replayed_receipt: &MemoryMutationReceipt,
+) -> std::result::Result<SubjectSoulMutationReportV1, SubjectSoulStoreFailure> {
+    let stored: SubjectSoulDurableOperationResultV1 = decode_value(raw)
+        .map_err(|e| SubjectSoulStoreFailure::repair(format!("corrupt result: {e}")))?;
+    stored
+        .validate_contract()
+        .map_err(SubjectSoulStoreFailure::from_store)?;
+    if &stored.identity != identity
+        || stored.soul_id != durable_result.soul_id
+        || stored.committed_report.transaction_id.as_deref()
+            != Some(replayed_receipt.transaction_id.as_str())
+        || stored.committed_report.durable_receipt_ref.as_deref()
+            != Some(replayed_receipt.audit_record_id.as_str())
+    {
+        return Err(SubjectSoulStoreFailure::repair(
+            "replayed Soul operation result disagrees with receipt or plan owner",
+        ));
+    }
+    if matches!(
+        identity.operation_kind(),
+        MemoryMutationOperationKind::VisualMemoryWithdrawal
+            | MemoryMutationOperationKind::RetiredSubjectResidueErase
+    ) {
+        validate_composite_result(replayed_receipt, Some(&stored))
+            .map_err(|e| SubjectSoulStoreFailure::repair(e.to_string()))?;
+    }
+    let mut report = stored.committed_report;
+    report.outcome = SubjectSoulMutationOutcomeV1::Replayed;
+    report.replayed = true;
+    report
+        .validate_contract()
+        .map_err(|e| SubjectSoulStoreFailure::repair(e.reason))?;
+    Ok(report)
 }

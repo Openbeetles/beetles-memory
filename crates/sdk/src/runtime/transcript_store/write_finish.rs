@@ -262,6 +262,10 @@ impl TranscriptStore {
                 &mut preconditions,
                 &mut mutations,
             )?;
+            let vis_pre = super::write_intake::validate_header_external_visual_inventory_in_snapshot(
+                snap, &header, &mutations,
+            )?;
+            merge_preconditions(&mut preconditions, vis_pre)?;
             let settlement = plan_v33_settled_closure_in_snapshot(
                 snap,
                 subject_id,
@@ -636,6 +640,10 @@ impl TranscriptStore {
                 &mut preconditions,
                 &mut mutations,
             )?;
+            let vis_pre = super::write_intake::validate_header_external_visual_inventory_in_snapshot(
+                snap, &header, &mutations,
+            )?;
+            merge_preconditions(&mut preconditions, vis_pre)?;
             let settlement = if let Some((ref mut stale_header, ref stale_items, ref stale_key)) =
                 stale_settled
             {

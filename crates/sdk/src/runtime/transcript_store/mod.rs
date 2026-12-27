@@ -34,6 +34,8 @@ pub(crate) mod query_search;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod settlement;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod withdrawal_and_counts;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod write_conversation;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod write_finish;

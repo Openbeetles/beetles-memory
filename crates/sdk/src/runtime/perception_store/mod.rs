@@ -102,6 +102,125 @@ impl PerceptionStore {
     pub(crate) fn storage(&self) -> &MemoryStorage {
         &self.storage
     }
+
+    pub(crate) fn policy_manifest_precondition(
+        &self,
+        memory_space_id: &str,
+        max_entries: usize,
+    ) -> Result<crate::storage::types::Precondition> {
+        self.storage.with_snapshot(|snap| {
+            authorization::policy_manifest_precondition_in_snapshot(
+                snap,
+                memory_space_id,
+                max_entries,
+            )
+        })
+    }
+
+    pub(crate) fn plan_source_episode_count_delta(
+        &self,
+        mutations: &[crate::storage::types::Mutation],
+    ) -> Result<(
+        Vec<crate::storage::types::Mutation>,
+        Vec<crate::storage::types::Precondition>,
+    )> {
+        self.storage.with_snapshot(|snap| {
+            authorization::plan_source_episode_count_delta_in_snapshot(snap, mutations)
+        })
+    }
+
+    pub(crate) fn read_owned_perception_media_blob(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.storage.get_blob(PERCEPTION_MEDIA_NAMESPACE, key)
+    }
+
+    pub(crate) fn compaction_visual_authority(
+        &self,
+        source: &bm_core::memory::PerceptionEpisodeSourceRef,
+        now_secs: u64,
+        checks: &mut Vec<crate::storage::types::Precondition>,
+    ) -> Result<bool> {
+        let max_entries = self.storage.capacity().kv_max_entries;
+        self.storage.with_snapshot(|snap| {
+            compaction_visual_authority_in_snapshot(snap, source, max_entries, now_secs, checks)
+        })
+    }
+}
+
+pub(crate) fn compaction_visual_authority_in_snapshot(
+    snap: &dyn crate::storage::backend::StorageSnapshot,
+    source: &bm_core::memory::PerceptionEpisodeSourceRef,
+    max_entries: usize,
+    now_secs: u64,
+    checks: &mut Vec<crate::storage::types::Precondition>,
+) -> Result<bool> {
+    let owner = perception_episode_storage_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        &source.source,
+        &source.episode_id,
+    )?;
+    let fence = perception_source_fence_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        source.relationship_id.as_deref(),
+        &source.source,
+    )?;
+    let policy = authorization::policy_manifest_precondition_in_snapshot(
+        snap,
+        &source.memory_space_id,
+        max_entries,
+    )?;
+    if authorization::broad_visual_retention_blocked_in_snapshot(
+        snap,
+        &source.memory_space_id,
+        &source.subject_id,
+        now_secs,
+        max_entries,
+    )? {
+        return Ok(false);
+    }
+    let mut proof = Vec::new();
+    for (ns, key) in [
+        (PERCEPTION_EPISODE_NAMESPACE, owner.as_str()),
+        (PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, owner.as_str()),
+        (
+            PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+            owner.as_str(),
+        ),
+        (PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, owner.as_str()),
+        (PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, fence.as_str()),
+    ] {
+        proof.push(match snap.get_json(ns, key)? {
+            Some(expected) => crate::storage::types::Precondition::JsonExact {
+                namespace: ns.to_string(),
+                key: key.to_string(),
+                expected,
+            },
+            None => crate::storage::types::Precondition::JsonAbsent {
+                namespace: ns.to_string(),
+                key: key.to_string(),
+            },
+        });
+    }
+    if !matches!(
+        &proof[0],
+        crate::storage::types::Precondition::JsonExact { .. }
+    ) || matches!(
+        &proof[1],
+        crate::storage::types::Precondition::JsonExact { .. }
+    ) || matches!(
+        &proof[4],
+        crate::storage::types::Precondition::JsonExact { .. }
+    ) {
+        return Ok(false);
+    }
+    let episode = authorization::assert_episode_replay_allowed_in_snapshot(snap, source)?;
+    if !episode.retention_ceiling.permits_durable_semantic() || episode.observation.is_none() {
+        return Ok(false);
+    }
+    proof.push(policy);
+    merge_preconditions(checks, proof)?;
+    Ok(true)
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> Error {

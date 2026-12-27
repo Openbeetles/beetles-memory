@@ -50,5 +50,5 @@ pub(crate) use stream_import::{
 pub(crate) use types::{
     build_v37_archive_root, decode_verified_archive, encode_verified_archive,
     CleanArchiveExportReport, CleanArchiveImportReport, CleanArchiveStreamReport,
-    CleanScopedArchive,
+    CleanScopedArchive, MemorySpaceArchiveStreamReport,
 };

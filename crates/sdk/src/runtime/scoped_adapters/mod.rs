@@ -7,6 +7,7 @@
 pub(crate) mod capsule_store;
 pub(crate) mod commit_validators;
 pub(crate) mod evidence_validators;
+pub(crate) mod extended_validators;
 pub(crate) mod facet_planner;
 pub(crate) mod governed_commit;
 pub(crate) mod graph_closure;
@@ -17,6 +18,8 @@ pub(crate) mod long_term_read_stores;
 pub(crate) mod maintenance_hook;
 pub(crate) mod overlay_backend;
 pub(crate) mod overlay_snapshot;
+pub(crate) mod owner_planners;
+pub(crate) mod platform_facade;
 pub(crate) mod retired_bridges;
 pub(crate) mod task_stores;
 pub(crate) mod transcript_aux_read;
@@ -26,6 +29,8 @@ pub(crate) mod transcript_store_adapter;
 mod coordinator_tests;
 #[cfg(test)]
 mod platform_tests;
+#[cfg(test)]
+mod s3a3a_tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -28,7 +28,7 @@ use crate::storage::MemoryStorage;
 
 use super::read_json_value;
 
-pub(super) fn completed_job_if_same_receipt(
+pub(crate) fn completed_job_if_same_receipt(
     job: PostTurnGovernanceJob,
     expected: &PostTurnGovernanceReceiptV4,
 ) -> Result<PostTurnGovernanceJob> {

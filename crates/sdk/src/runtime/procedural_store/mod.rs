@@ -109,6 +109,157 @@ mod standard {
         pub(crate) fn storage(&self) -> &MemoryStorage {
             &self.storage
         }
+
+        pub(crate) fn read_job(
+            &self,
+            job_id: &str,
+        ) -> Result<Option<bm_core::memory::ProceduralFeedbackJobV2>> {
+            self.storage
+                .with_snapshot(|snap| super::feedback_common::read_job_in_snapshot(snap, job_id))
+        }
+
+        pub(crate) fn read_scope_index(
+            &self,
+            scope_index_key: &str,
+        ) -> Result<Option<bm_core::memory::ProceduralFeedbackScopeIndexV2>> {
+            self.storage.with_snapshot(|snap| {
+                super::feedback_common::read_scope_index_in_snapshot(snap, scope_index_key)
+            })
+        }
+
+        pub(crate) fn read_verified_producer(
+            &self,
+            reference: &bm_core::memory::ProceduralProducerRevisionRefV1,
+        ) -> Result<crate::runtime::recall_store::procedural_semantic::VerifiedProceduralProducer>
+        {
+            self.storage.with_snapshot(|snap| {
+                super::producer::read_verified_producer_in_snapshot(snap, reference)
+            })
+        }
+
+        pub(crate) fn read_current_verified_producer(
+            &self,
+            scope: &bm_core::memory::ProceduralProducerScopeV1,
+            binding_id: &str,
+        ) -> Result<
+            Option<crate::runtime::recall_store::procedural_semantic::VerifiedProceduralProducer>,
+        > {
+            self.storage.with_snapshot(|snap| {
+                super::producer::read_current_verified_producer_in_snapshot(snap, scope, binding_id)
+            })
+        }
+
+        pub(crate) fn read_authorized_procedural_evidence(
+            &self,
+            evidence: &bm_core::memory::PostTurnLearningEvidenceV3,
+            scope: &bm_core::memory::ProceduralProducerScopeV1,
+        ) -> Result<crate::runtime::recall_store::procedural_semantic::VerifiedProceduralProducer>
+        {
+            self.storage.with_snapshot(|snap| {
+                super::producer::read_authorized_procedural_evidence_in_snapshot(
+                    snap, evidence, scope,
+                )
+            })
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn method_application_preconditions(
+            &self,
+            job: &bm_core::memory::ProceduralFeedbackJobV2,
+            mutations: &[Mutation],
+            applied_owner_bindings: &[bm_core::memory::ProceduralAppliedOwnerBindingV1],
+            existing_preconditions: &[Precondition],
+            capacity: crate::storage::config::StoreCapacityBudget,
+            completed_at: u64,
+        ) -> Result<Vec<Precondition>> {
+            self.storage.with_snapshot(|snap| {
+                super::method_state::method_application_preconditions_in_snapshot(
+                    snap,
+                    job,
+                    mutations,
+                    applied_owner_bindings,
+                    existing_preconditions,
+                    capacity,
+                    completed_at,
+                )
+            })
+        }
+
+        pub(crate) fn read_verified_source_dependents(
+            &self,
+            space: &str,
+            owner: &bm_core::memory::GovernedMemoryOwnerRef,
+            capacity: crate::storage::config::StoreCapacityBudget,
+        ) -> Result<(
+            Option<bm_core::memory::ProceduralSourceDependentsRootV1>,
+            Vec<Precondition>,
+        )> {
+            self.storage.with_snapshot(|snap| {
+                super::source_dependents_verify::read_verified_source_dependents_in_snapshot(
+                    snap, space, owner, capacity,
+                )
+            })
+        }
+
+        pub(crate) fn mounted_relationship(
+            &self,
+            job: &bm_core::memory::ProceduralFeedbackJobV2,
+        ) -> Result<Option<String>> {
+            let source = job.feedback_source()?;
+            let key = bm_core::memory::ConversationKey::new(
+                &source.identity.memory_space_id,
+                &source.identity.channel_id,
+                &source.identity.conversation_id,
+            )?;
+            let turn_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                &key,
+                &source.identity.mounted_subject_id,
+                &source.identity.turn_id,
+            );
+            let stage = "post_turn_learning_source_fence";
+            self.storage.with_snapshot(|snap| {
+                let raw = snap
+                    .get_json(
+                        crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        &turn_key,
+                    )?
+                    .ok_or_else(|| {
+                        Error::conflict(
+                            stage,
+                            "canonical source no longer authorizes the exact learning intent",
+                        )
+                    })?;
+                let header: bm_core::memory::TranscriptTurnHeader = decode(&raw, stage)?;
+                if !header.turn_phase.is_settled()
+                    || header.key != key
+                    || header.mounted_subject_id != source.identity.mounted_subject_id
+                    || header.turn_id != source.identity.turn_id
+                    || header.turn_seq != source.transcript_sequence
+                    || !header.permits_post_turn_learning()
+                    || bm_core::memory::post_turn_governance_turn_header_digest(&header)?
+                        != source.transcript_digest
+                    || header.learning_evidence.as_deref().is_none_or(|evidence| {
+                        evidence.learning_evidence_digest != source.learning_evidence_digest
+                            || evidence.memory_space_id != key.memory_space_id
+                            || evidence.mounted_subject_id != source.identity.mounted_subject_id
+                            || evidence.conversation_id != key.conversation_id
+                            || evidence.turn_id != source.identity.turn_id
+                    })
+                {
+                    return Err(Error::conflict(
+                        stage,
+                        "canonical source no longer authorizes the exact learning intent",
+                    ));
+                }
+                if header.session_chat_id() != source.identity.chat_id {
+                    return Err(Error::conflict(
+                        stage,
+                        "canonical source chat differs from the procedural learning intent",
+                    ));
+                }
+                Ok(header.mounted_relationship_id)
+            })
+        }
     }
 
     pub(super) fn encode<T: Serialize>(value: &T, stage: &'static str) -> Result<Value> {

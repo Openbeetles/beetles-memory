@@ -25,6 +25,147 @@ use super::settlement::{
 use super::write_finish::PerceptionIntakeHook;
 use super::{current_unix_secs, decode_json_value, to_json_value, TranscriptStore};
 
+pub(super) fn validate_header_external_visual_inventory_in_snapshot(
+    snap: &dyn crate::storage::backend::StorageSnapshot,
+    header: &TranscriptTurnHeader,
+    pending_mutations: &[Mutation],
+) -> Result<Vec<Precondition>> {
+    if header.external_content_manifest.is_none() && header.perception_source_uses.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keys_to_fetch = std::collections::BTreeSet::<(String, String)>::new();
+    let insert_episode_keys = |keys: &mut std::collections::BTreeSet<(String, String)>,
+                               source: &bm_core::memory::PerceptionEpisodeSourceRef,
+                               include_replay_meta: bool|
+     -> Result<()> {
+        let ep_key =
+            crate::runtime::perception_store::episode_contract::perception_episode_storage_key(
+                &source.memory_space_id,
+                &source.subject_id,
+                &source.source,
+                &source.episode_id,
+            )?;
+        keys.insert((
+            crate::runtime::perception_store::PERCEPTION_EPISODE_NAMESPACE.to_string(),
+            ep_key.clone(),
+        ));
+        keys.insert((
+            crate::runtime::perception_store::PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.to_string(),
+            ep_key.clone(),
+        ));
+        if include_replay_meta {
+            keys.insert((
+                crate::runtime::perception_store::PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE
+                    .to_string(),
+                ep_key,
+            ));
+            let fence_key =
+                crate::runtime::perception_store::episode_contract::perception_source_fence_key(
+                    &source.memory_space_id,
+                    &source.subject_id,
+                    source.relationship_id.as_deref(),
+                    &source.source,
+                )?;
+            keys.insert((
+                crate::runtime::perception_store::PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
+                    .to_string(),
+                fence_key,
+            ));
+        }
+        Ok(())
+    };
+    for usage in &header.perception_source_uses {
+        match &usage.delivery {
+            bm_core::memory::PerceptionReplyEvidenceV1::ReplayedOwner { owner } => {
+                insert_episode_keys(&mut keys_to_fetch, &usage.source, true)?;
+                for addr in crate::runtime::perception_store::replay_verify::replay_owner_addresses(
+                    owner,
+                    &usage.source,
+                )? {
+                    keys_to_fetch.insert(addr);
+                }
+            }
+            _ => insert_episode_keys(&mut keys_to_fetch, &usage.source, false)?,
+        }
+    }
+    if let Some(manifest) = &header.external_content_manifest {
+        for usage in &manifest.uses {
+            match usage {
+                bm_core::memory::TranscriptExternalContentUseV1::Visual { source, .. } => {
+                    insert_episode_keys(&mut keys_to_fetch, source, false)?;
+                }
+                bm_core::memory::TranscriptExternalContentUseV1::ReplayedVisual {
+                    source,
+                    owner,
+                    ..
+                } => {
+                    insert_episode_keys(&mut keys_to_fetch, source, true)?;
+                    for addr in
+                        crate::runtime::perception_store::replay_verify::replay_owner_addresses(
+                            owner, source,
+                        )?
+                    {
+                        keys_to_fetch.insert(addr);
+                    }
+                }
+                bm_core::memory::TranscriptExternalContentUseV1::Other { .. } => {}
+            }
+        }
+    }
+    let mut mutated_json_keys = std::collections::BTreeSet::<(String, String)>::new();
+    for mutation in pending_mutations {
+        match mutation {
+            Mutation::PutJson { namespace, key, .. }
+            | Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key } => {
+                mutated_json_keys.insert((namespace.clone(), key.clone()));
+            }
+            _ => {}
+        }
+    }
+    let mut json_view = std::collections::BTreeMap::new();
+    let mut checks = Vec::new();
+    for (ns, key) in keys_to_fetch {
+        let fetched = snap.get_json(&ns, &key)?;
+        if !mutated_json_keys.contains(&(ns.clone(), key.clone())) {
+            checks.push(match fetched.clone() {
+                Some(expected) => Precondition::JsonExact {
+                    namespace: ns.clone(),
+                    key: key.clone(),
+                    expected,
+                },
+                None => Precondition::JsonAbsent {
+                    namespace: ns.clone(),
+                    key: key.clone(),
+                },
+            });
+        }
+        if let Some(val) = fetched {
+            json_view.insert((ns, key), val);
+        }
+    }
+    for mutation in pending_mutations {
+        match mutation {
+            Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } => {
+                json_view.insert((namespace.clone(), key.clone()), value.clone());
+            }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key } => {
+                json_view.remove(&(namespace.clone(), key.clone()));
+            }
+            _ => {}
+        }
+    }
+    crate::runtime::perception_store::replay_verify::validate_transcript_external_visual_inventory(
+        &json_view, header,
+    )?;
+    Ok(checks)
+}
+
 impl TranscriptStore {
     /// Canonical settled turn intake (with turn-ID idempotency, optional perception hook,
     /// and optional procedural intake preconditions).
@@ -261,6 +402,9 @@ impl TranscriptStore {
                 mutations.extend(p_mut);
                 merge_preconditions(&mut preconditions, p_pre)?;
             }
+            let vis_pre =
+                validate_header_external_visual_inventory_in_snapshot(snap, &header, &mutations)?;
+            merge_preconditions(&mut preconditions, vis_pre)?;
             append_planned_index_updates(
                 &mut preconditions,
                 &mut mutations,

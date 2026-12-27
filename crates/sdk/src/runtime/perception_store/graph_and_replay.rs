@@ -533,6 +533,68 @@ pub(crate) fn validate_perception_graph(
                     ));
                 }
             }
+        } else if namespace == SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE {
+            let material: SubjectSoulRevisionMaterialV1 =
+                bm_core::compact_runtime::json::from_value_ref(value)
+                    .map_err(|error| invalid(error.to_string()))?;
+            let perception_sources: Vec<_> = material
+                .source_lineage
+                .iter()
+                .filter_map(|s| match s {
+                    SubjectSoulSourceRefV1::Perception(src) => Some(src),
+                    _ => None,
+                })
+                .collect();
+            if perception_sources.is_empty() {
+                continue;
+            }
+            let scope_key = crate::runtime::soul_store::keys::subject_soul_scope_key(
+                &material.memory_space_id,
+                &material.subject_id,
+                &material.soul_id,
+            )?;
+            let is_deleted = json
+                .get(&(
+                    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.into(),
+                    scope_key.clone(),
+                ))
+                .map(|raw| {
+                    let head: SubjectSoulLifecycleHeadV1 =
+                        bm_core::compact_runtime::json::from_value_ref(raw)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    Ok::<bool, bm_core::Error>(head.state == SubjectSoulLifecycleStateV1::Deleted)
+                })
+                .transpose()?
+                .unwrap_or(false);
+            if is_deleted {
+                continue;
+            }
+            let is_denied = json
+                .get(&(SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.into(), scope_key))
+                .map(|raw| {
+                    let manifest: SubjectSoulScopeManifestV1 =
+                        bm_core::compact_runtime::json::from_value_ref(raw)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    Ok::<bool, bm_core::Error>(manifest.source_review.denies_revision(&material))
+                })
+                .transpose()?
+                .unwrap_or(false);
+            if is_denied {
+                continue;
+            }
+            for source in perception_sources {
+                let ek = perception_episode_storage_key(
+                    &source.memory_space_id,
+                    &source.subject_id,
+                    &source.source,
+                    &source.episode_id,
+                )?;
+                if episode_refs.get(&ek) != Some(source) {
+                    return Err(invalid(
+                        "snapshot Soul revision material has dangling visual source",
+                    ));
+                }
+            }
         } else if namespace == PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE {
             let count: PerceptionSourceEpisodeCountV1 =
                 bm_core::compact_runtime::json::from_value_ref(value)

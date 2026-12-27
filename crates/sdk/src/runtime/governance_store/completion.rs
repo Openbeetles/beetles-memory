@@ -39,7 +39,7 @@ pub(crate) struct SubjectSoulGovernanceCompletionOutcome {
     pub(crate) soul: SubjectSoulStoreMutationOutcome,
 }
 
-enum CompletionPlan {
+pub(crate) enum CompletionPlan {
     AlreadyCompleted {
         job: Box<PostTurnGovernanceJob>,
         transaction_id: String,
@@ -47,10 +47,10 @@ enum CompletionPlan {
     Pending(Box<PendingCompletion>),
 }
 
-struct PendingCompletion {
-    expected_receipt: PostTurnGovernanceReceiptV4,
-    after_job: PostTurnGovernanceJob,
-    batch: WriteBatch,
+pub(crate) struct PendingCompletion {
+    pub(crate) expected_receipt: PostTurnGovernanceReceiptV4,
+    pub(crate) after_job: PostTurnGovernanceJob,
+    pub(crate) batch: WriteBatch,
 }
 
 fn is_protected_soul_or_relationship(namespace: &str) -> bool {
@@ -81,7 +81,7 @@ fn touches_protected_soul_or_relationship(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_completion_in_snapshot(
+pub(crate) fn plan_completion_in_snapshot(
     snap: &dyn StorageSnapshot,
     job_id: &str,
     lease_owner: &str,

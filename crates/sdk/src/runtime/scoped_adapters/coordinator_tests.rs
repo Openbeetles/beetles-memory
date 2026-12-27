@@ -944,6 +944,7 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
         business_result: None,
         quota: None,
         max_receipts: Some(32),
+        changed_count_override: None,
     });
 
     let first_receipt = match p.commit_governed_mutation_plan(plan.clone()).unwrap() {
@@ -1079,6 +1080,30 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
         key: audit_key,
         value: serde_json::to_value(&audit).unwrap(),
     });
+    let err_missing_auth = p
+        .commit_governed_mutation_plan(valid_ctrl.clone())
+        .unwrap_err();
+    assert!(err_missing_auth
+        .to_string()
+        .contains("explicit_long_term_control_authority_required"));
+    let err_wrong_actor =
+        super::extended_validators::LongTermControlRevisionAuthorizer::from_mutations(
+            space,
+            "subject:human:other",
+            &valid_ctrl.mutations,
+        )
+        .unwrap_err();
+    assert!(err_wrong_actor
+        .to_string()
+        .contains("revision_owner_mismatch"));
+    valid_ctrl.long_term_control_authority = Some(
+        super::extended_validators::LongTermControlRevisionAuthorizer::from_mutations(
+            space,
+            subject,
+            &valid_ctrl.mutations,
+        )
+        .unwrap(),
+    );
     p.commit_governed_mutation_plan(valid_ctrl).unwrap();
     let ctrl_manifest_key = control_plane_scope_manifest_key(space, space).unwrap();
     let ctrl_manifest: ControlPlaneScopeManifest = serde_json::from_value(
@@ -1772,6 +1797,7 @@ fn red_team_round1_evidence_overwrite_guard_blob_effect_digest_and_soul_maintena
         business_result: None,
         quota: None,
         max_receipts: Some(16),
+        changed_count_override: None,
     });
     let r_a = match p.commit_governed_mutation_plan(plan_a).unwrap() {
         GovernedCommitOutcome::Committed { receipt, .. } => receipt.unwrap(),
@@ -1801,6 +1827,7 @@ fn red_team_round1_evidence_overwrite_guard_blob_effect_digest_and_soul_maintena
         business_result: None,
         quota: None,
         max_receipts: Some(16),
+        changed_count_override: None,
     });
     let r_b = match p.commit_governed_mutation_plan(plan_b).unwrap() {
         GovernedCommitOutcome::Committed { receipt, .. } => receipt.unwrap(),

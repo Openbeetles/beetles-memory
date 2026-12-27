@@ -50,6 +50,9 @@ use super::commit_validators::{
 use super::evidence_validators::{
     validate_evidence_effect_address_closure_in_batch, validate_evidence_lifecycle_closure_in_batch,
 };
+use super::extended_validators::{
+    validate_extended_governed_post_image_in_snapshot, LongTermControlRevisionAuthorizer,
+};
 use super::{current_unix_secs, next_event_id, stable_hash_bytes_hex, ScopedStoragePlatform};
 
 const COMMIT_STAGE: &str = "governed_commit_coordinator";
@@ -66,6 +69,7 @@ pub(crate) struct GovernedOperationSpec {
     pub(crate) business_result: Option<MemoryMutationBusinessResult>,
     pub(crate) quota: Option<MutationOperationReceiptQuota>,
     pub(crate) max_receipts: Option<usize>,
+    pub(crate) changed_count_override: Option<u64>,
 }
 
 /// Complete governed mutation plan submitted to [`ScopedStoragePlatform::commit_governed_mutation_plan`].
@@ -81,6 +85,7 @@ pub(crate) struct GovernedMutationPlan {
     pub(crate) runtime_budget: Option<RuntimeBudgetReport>,
     pub(crate) timestamp_unix_secs: Option<u64>,
     pub(crate) reconciliation_owned_skill_keys: BTreeSet<String>,
+    pub(crate) long_term_control_authority: Option<LongTermControlRevisionAuthorizer>,
 }
 
 impl GovernedMutationPlan {
@@ -100,6 +105,7 @@ impl GovernedMutationPlan {
             runtime_budget: None,
             timestamp_unix_secs: None,
             reconciliation_owned_skill_keys: BTreeSet::new(),
+            long_term_control_authority: None,
         }
     }
 }
@@ -110,6 +116,7 @@ pub(crate) enum GovernedCommitOutcome {
     Committed {
         receipt: Option<MemoryMutationReceipt>,
         report: WriteCommitReport,
+        batch_report: crate::storage::error::StoreMutationBatchReport,
     },
     Replayed {
         receipt: MemoryMutationReceipt,
@@ -469,7 +476,15 @@ impl ScopedStoragePlatform {
 
         check_duplicate_caller_addresses(&plan.mutations)?;
 
-        let (batch, planned_receipt) = self.storage.with_snapshot(|snap| {
+        let (
+            batch,
+            planned_receipt,
+            event_ids,
+            learning_work_enqueued,
+            mutation_count,
+            changed_json,
+            changed_blobs,
+        ) = self.storage.with_snapshot(|snap| {
             let mut batch =
                 WriteBatch::new(plan.transaction_id.clone()).with_privilege(plan.privilege);
             batch.preconditions = plan.preconditions.clone();
@@ -544,13 +559,18 @@ impl ScopedStoragePlatform {
                     Some(d) => d.clone(),
                     None => compute_effect_plan_digest(&batch)?,
                 };
+                let changed_count = match op.changed_count_override {
+                    Some(v) => usize::try_from(v)
+                        .map_err(|_| Error::config_code(COMMIT_STAGE, "changed_count_overflow"))?,
+                    None => count_state_mutations(&batch.mutations),
+                };
                 let mut receipt = MemoryMutationReceipt::new(
                     op.identity.clone(),
                     op.intent_digest.clone(),
                     effect_plan_digest,
                     op.transaction_id.clone(),
                     op.effect,
-                    count_state_mutations(&batch.mutations),
+                    changed_count,
                     op.committed_at_unix_secs,
                 )?;
                 receipt.business_result = op.business_result.clone();
@@ -589,6 +609,13 @@ impl ScopedStoragePlatform {
                 batch.idempotency.as_ref(),
             )?;
             validate_continuity_capsule_collection_in_batch(snap, &batch)?;
+            validate_extended_governed_post_image_in_snapshot(
+                snap,
+                &plan.scope,
+                &mut batch,
+                &runtime_budget,
+                plan.long_term_control_authority.as_ref(),
+            )?;
 
             // 4. Canonical write events (skipping derived CTQ namespaces; adding receipt event).
             append_governed_write_events_for_mutations(
@@ -619,8 +646,49 @@ impl ScopedStoragePlatform {
                 );
                 batch.mutations.push(Mutation::AppendEvent(receipt_ev));
             }
-
-            Ok((batch, planned_receipt))
+            let event_ids: Vec<String> = batch
+                .mutations
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::AppendEvent(ev) => Some(ev.event_id.clone()),
+                    _ => None,
+                })
+                .collect();
+            let learning_work_enqueued = batch.mutations.iter().any(|m| {
+                matches!(
+                    m,
+                    Mutation::PutJson { namespace, .. }
+                        if namespace == "post_turn_governance_jobs"
+                            || namespace == "procedural_feedback_jobs"
+                )
+            });
+            let mutation_count = batch.mutations.len();
+            let mut changed_json = 0usize;
+            let mut changed_blobs = 0usize;
+            for m in &batch.mutations {
+                match m {
+                    Mutation::PutJson { .. }
+                    | Mutation::DeleteJson { .. }
+                    | Mutation::DeleteJsonIfPresent { .. } => {
+                        changed_json = changed_json.saturating_add(1);
+                    }
+                    Mutation::PutBlob { .. }
+                    | Mutation::DeleteBlob { .. }
+                    | Mutation::DeleteBlobIfPresent { .. } => {
+                        changed_blobs = changed_blobs.saturating_add(1);
+                    }
+                    Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
+                }
+            }
+            Ok((
+                batch,
+                planned_receipt,
+                event_ids,
+                learning_work_enqueued,
+                mutation_count,
+                changed_json,
+                changed_blobs,
+            ))
         })?;
 
         match self.storage.commit(batch) {
@@ -628,9 +696,22 @@ impl ScopedStoragePlatform {
                 if let Some(replayed) = report.replayed_receipt {
                     Ok(GovernedCommitOutcome::Replayed { receipt: replayed })
                 } else {
+                    let batch_report = crate::storage::error::StoreMutationBatchReport {
+                        transaction_id: plan.transaction_id,
+                        admitted: true,
+                        committed: true,
+                        mutations: mutation_count,
+                        events: event_ids.len(),
+                        changed_json,
+                        changed_blobs,
+                        learning_work_enqueued,
+                        budget_report: report.budget.clone(),
+                        event_ids,
+                    };
                     Ok(GovernedCommitOutcome::Committed {
                         receipt: planned_receipt,
                         report,
+                        batch_report,
                     })
                 }
             }

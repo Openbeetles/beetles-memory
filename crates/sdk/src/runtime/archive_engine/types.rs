@@ -73,13 +73,16 @@ pub(crate) struct CleanArchiveImportReport {
     pub inserted_events: usize,
 }
 
+/// Summary metrics returned by streaming `BMSCOPE\x02` export, import, and restore operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CleanArchiveStreamReport {
+pub struct MemorySpaceArchiveStreamReport {
     pub payload_bytes: u64,
     pub frames: u64,
     pub events: u64,
     pub sha256: String,
 }
+
+pub(crate) type CleanArchiveStreamReport = MemorySpaceArchiveStreamReport;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

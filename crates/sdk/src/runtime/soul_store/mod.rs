@@ -166,6 +166,66 @@ impl SoulStore {
     pub(crate) fn storage(&self) -> &MemoryStorage {
         &self.storage
     }
+
+    /// Verifies in a single snapshot that no head, manifest, or tombstone exists for `soul_id`,
+    /// returning a deterministic pristine-absent basis digest.
+    pub(crate) fn verify_pristine_absent_soul(
+        &self,
+        memory_space_id: &str,
+        subject_id: &str,
+        soul_id: &str,
+    ) -> bm_core::Result<String> {
+        let root_key = keys::subject_soul_scope_key(memory_space_id, subject_id, soul_id)?;
+        self.storage.with_snapshot(|snap| {
+            for ns in [
+                keys::SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+                keys::SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+                keys::SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
+            ] {
+                if snap.get_json(ns, &root_key)?.is_some() {
+                    return Err(Error::conflict(
+                        "soul_pristine_absent",
+                        format!("existing subject soul state found in {ns} for {soul_id}"),
+                    ));
+                }
+            }
+            Ok(deterministic_closure_certificate_digest(
+                &self.storage,
+                memory_space_id,
+                subject_id,
+                soul_id,
+            ))
+        })
+    }
+
+    /// Verifies in a single snapshot that no relationship source manifest exists for `relationship_id`.
+    pub(crate) fn verify_pristine_absent_relationship(
+        &self,
+        memory_space_id: &str,
+        relationship_id: &str,
+    ) -> bm_core::Result<String> {
+        let scope_key = keys::relationship_source_scope_key(memory_space_id, relationship_id)?;
+        self.storage.with_snapshot(|snap| {
+            if snap
+                .get_json(
+                    keys::RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
+                    &scope_key,
+                )?
+                .is_some()
+            {
+                return Err(Error::conflict(
+                    "relationship_pristine_absent",
+                    format!("existing relationship source manifest found for {relationship_id}"),
+                ));
+            }
+            Ok(deterministic_closure_certificate_digest(
+                &self.storage,
+                memory_space_id,
+                "relationship",
+                relationship_id,
+            ))
+        })
+    }
 }
 
 pub(crate) fn current_unix_secs() -> u64 {
