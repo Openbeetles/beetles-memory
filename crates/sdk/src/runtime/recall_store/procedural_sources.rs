@@ -72,7 +72,7 @@ impl<F: FnMut(&str, &str) -> Result<serde_json::Value>> CachedReader<'_, F> {
     }
 }
 
-pub(super) fn verify_governed_method_material_sources(
+pub(crate) fn verify_governed_method_material_sources(
     space: &str,
     subject: &str,
     chat_id: &str,
@@ -95,7 +95,7 @@ pub(super) fn verify_governed_method_material_sources(
     verify_governed_revisions(space, subject, chat_id, &revisions, read)
 }
 
-pub(super) fn verify_governed_producer_sources(
+pub(crate) fn verify_governed_producer_sources(
     space: &str,
     subject: &str,
     chat_id: &str,

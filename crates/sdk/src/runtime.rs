@@ -1,4 +1,10 @@
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod governance_store;
 pub(crate) mod governed_indexes;
+#[cfg(not(feature = "target-esp"))]
+#[allow(dead_code)]
+pub(crate) mod perception_store;
 #[cfg(not(feature = "target-esp"))]
 #[allow(dead_code)]
 pub(crate) mod recall_store;
