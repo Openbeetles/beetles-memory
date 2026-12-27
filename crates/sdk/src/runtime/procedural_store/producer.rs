@@ -6,8 +6,9 @@
 use bm_core::budget::RuntimeBudgetReport;
 use bm_core::memory::{
     procedural_producer_control_intent_digest, MemoryMutationEffect,
-    MemoryMutationOperationIdentity, MemoryMutationReceipt, ProceduralFeedbackScopeIndexV2,
-    ProceduralProducerBindingV1, ProceduralProducerHeadV1, ProceduralProducerRevisionRefV1,
+    MemoryMutationOperationIdentity, MemoryMutationReceipt, PostTurnLearningEvidenceV3,
+    ProceduralFeedbackAuthorityV2, ProceduralFeedbackScopeIndexV2, ProceduralProducerBindingV1,
+    ProceduralProducerHeadV1, ProceduralProducerRevisionRefV1, ProceduralProducerScopeV1,
     ProceduralProducerSpecV1, ProceduralProducerStateV1, ProceduralReconciliationTriggerV1,
     ProceduralSubjectInitializationV1, ProceduralSubjectScopeV1, ProceduralSubjectValidityRootV1,
     MAX_PROCEDURAL_SUBJECT_SCOPES, MEMORY_MUTATION_RECEIPT_NAMESPACE,
@@ -48,6 +49,64 @@ pub(crate) fn read_verified_producer_in_snapshot(
             )
         })
     })
+}
+
+#[allow(dead_code)]
+pub(crate) fn read_current_verified_producer_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    scope: &ProceduralProducerScopeV1,
+    binding_id: &str,
+) -> Result<Option<VerifiedProceduralProducer>> {
+    let stage = "procedural_producer_read";
+    let binding_key = scope.binding_key_for(binding_id)?;
+    let Some(value) = snap.get_json(PROCEDURAL_PRODUCER_HEAD_NAMESPACE, &binding_key)? else {
+        return Ok(None);
+    };
+    let head: ProceduralProducerHeadV1 = decode(&value, stage)?;
+    if !head.validate_contract() || head.binding_key != binding_key || head.scope != *scope {
+        return Err(Error::config(
+            stage,
+            "producer authority head does not match requested scope",
+        ));
+    }
+    let verified = read_verified_producer_in_snapshot(snap, &head.current)?;
+    if verified.head.binding_key != binding_key
+        || verified.head.scope != *scope
+        || verified.current.spec.binding_id != binding_id
+    {
+        return Err(Error::config(
+            stage,
+            "verified producer authority drifted from requested binding",
+        ));
+    }
+    Ok(Some(verified))
+}
+
+pub(crate) fn read_authorized_procedural_evidence_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    evidence: &PostTurnLearningEvidenceV3,
+    scope: &ProceduralProducerScopeV1,
+) -> Result<VerifiedProceduralProducer> {
+    let ProceduralFeedbackAuthorityV2::Producer {
+        producer_revision, ..
+    } = &evidence.authority
+    else {
+        return Err(Error::invalid_input(
+            "procedural_producer_authority",
+            "procedural application requires producer authority",
+        ));
+    };
+    let verified = read_verified_producer_in_snapshot(snap, producer_revision)?;
+    verified
+        .historical
+        .authorize_evidence_with_current(&verified.current, scope, evidence)
+        .map_err(|_| {
+            Error::conflict(
+                "procedural_producer_authority",
+                "current producer authority does not permit this evidence",
+            )
+        })?;
+    Ok(verified)
 }
 
 fn read_replayed_binding_in_snapshot(

@@ -11,6 +11,8 @@ pub(crate) use signer::{
 };
 
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod completion;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod control_cascades;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod discovery;
@@ -23,7 +25,17 @@ pub(crate) mod feedback_common;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod job_lifecycle;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod method_promotion;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod method_reconciliation;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod method_state;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod producer;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod reconciliation;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod reconciliation_support;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod runtime_skill_control;
 #[cfg(not(feature = "target-esp"))]
@@ -35,6 +47,8 @@ pub(crate) mod source_dependents_verify;
 
 #[cfg(all(test, not(feature = "target-esp")))]
 mod feedback_core_tests;
+#[cfg(all(test, not(feature = "target-esp")))]
+mod method_and_reconciliation_tests;
 #[cfg(all(test, not(feature = "target-esp")))]
 mod selection_and_experience_tests;
 

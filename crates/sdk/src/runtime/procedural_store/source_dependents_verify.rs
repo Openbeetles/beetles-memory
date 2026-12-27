@@ -401,8 +401,15 @@ pub(crate) fn validate_source_dependents_image_in_snapshot(
         }
     }
     if verify_all_roots {
-        for (root_key, root_val) in overlay_list_namespace(snap, &overlay, ROOT)? {
-            verify_source_row_with_reader(ROOT, &root_key, &root_val, true, &mut |ns, k| {
+        let roots = overlay_list_namespace(snap, &overlay, ROOT)?;
+        for (space, owner) in &affected_roots {
+            let root_key = Root::key(space, owner)?;
+            if !roots.contains_key(&root_key) {
+                return Err(repair());
+            }
+        }
+        for (root_key, root_val) in &roots {
+            verify_source_row_with_reader(ROOT, root_key, root_val, true, &mut |ns, k| {
                 overlay_get(snap, &overlay, ns, k)
             })?;
         }

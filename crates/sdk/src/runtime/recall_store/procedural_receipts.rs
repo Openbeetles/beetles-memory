@@ -22,6 +22,7 @@ pub(crate) fn validate_reconciliation_checkpoint_commitment(
         ));
     };
     receipt.validate_contract()?;
+    receipt.business_result_digest()?;
     if receipt.identity != authority.operation
         || receipt.intent_digest != authority.intent_digest(checkpoint)?
         || receipt.effect != MemoryMutationEffect::Changed
@@ -42,6 +43,7 @@ pub(crate) fn validate_reconciliation_completion_single_receipt(
     let stage = "procedural_reconciliation_completion";
     job.validate()?;
     mutation.validate_contract()?;
+    mutation.business_result_digest()?;
     let (
         ProceduralLearningWorkV1::Reconcile { source },
         Some(ProceduralLearningReceiptV1::Reconcile { receipt }),
@@ -95,6 +97,7 @@ pub(crate) fn validate_feedback_application_completion_single_receipt(
     job.validate()?;
     ledger.validate()?;
     mutation.validate_contract()?;
+    mutation.business_result_digest()?;
     let source = job.feedback_source()?;
     let receipt = job
         .receipt
@@ -116,6 +119,7 @@ pub(crate) fn validate_feedback_application_completion_single_receipt(
         || mutation.identity.storage_key() != receipt.mutation_receipt_key
         || mutation.intent_digest != receipt.plan_digest
         || mutation.transaction_id != receipt.transaction_id
+        || mutation.effect != MemoryMutationEffect::Changed
         || mutation.committed_at_unix_secs != receipt.completed_at
         || ledger.completed_at != receipt.completed_at
         || usize::try_from(receipt.changed_count).ok() != Some(ledger.applied_owner_bindings.len())

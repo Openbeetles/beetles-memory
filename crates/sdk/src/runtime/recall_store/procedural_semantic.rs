@@ -58,6 +58,7 @@ fn validate_producer_operation_proof(
     receipt: &MemoryMutationReceipt,
 ) -> Result<()> {
     receipt.validate_contract()?;
+    receipt.business_result_digest()?;
     if receipt.identity != binding.operation_identity
         || receipt.intent_digest != binding.control_intent_digest()?
         || receipt.effect != MemoryMutationEffect::Changed

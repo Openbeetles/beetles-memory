@@ -436,7 +436,7 @@ pub(crate) fn plan_subject_reconciliation_in_snapshot(
 }
 
 pub(crate) struct TranscriptLearningSource<'a> {
-    key: ConversationKey,
+    pub(crate) key: ConversationKey,
     subject_id: &'a str,
     turn_id: &'a str,
     sequence: u64,
