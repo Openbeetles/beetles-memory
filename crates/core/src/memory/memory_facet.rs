@@ -464,6 +464,7 @@ impl MemoryFacet {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryFacetIndexDoc {
     pub owner_ref: GovernedMemoryOwnerRef,
     pub schema_version: u32,
@@ -554,6 +555,7 @@ pub struct MemoryFacetPostingRevision {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryFacetPostingDoc {
     pub schema_version: u32,
     pub memory_space_id: String,
@@ -564,6 +566,7 @@ pub struct MemoryFacetPostingDoc {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryFacetIndexManifest {
     pub schema_version: u32,
     pub memory_space_id: String,

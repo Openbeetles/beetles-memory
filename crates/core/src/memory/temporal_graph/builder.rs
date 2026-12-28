@@ -57,6 +57,7 @@ pub struct MemoryGraphWritePlan {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphRecallIndexDoc {
     pub schema_version: u32,
     pub owner: String,

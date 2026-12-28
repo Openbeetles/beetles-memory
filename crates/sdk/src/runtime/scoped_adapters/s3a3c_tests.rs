@@ -1060,7 +1060,6 @@ fn t5_governed_put_event_kind_preserves_policy_and_control_kinds() {
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
         LONG_TERM_CONTROL_AUDIT_NAMESPACE,
         bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
-        "memory_mutation_audit",
         RUNTIME_SKILL_RECORD_NAMESPACE,
         RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
         crate::runtime::perception_store::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE,

@@ -9,8 +9,7 @@ use std::sync::Arc;
 
 use bm_core::feature_gate::ProfileId;
 use bm_core::memory::{
-    MemoryMutationAuditRecord, MemoryMutationOperationKind, MemoryMutationReceipt,
-    ProceduralSourceDependentsRootV1,
+    MemoryMutationOperationKind, MemoryMutationReceipt, ProceduralSourceDependentsRootV1,
 };
 use bm_core::skills::RuntimeSkillOwnerRecord;
 use bm_sdk::nonproduction_replay_harness::{
@@ -383,11 +382,6 @@ fn subject_soul_mor_docs(
                     serde_json::from_value::<MemoryMutationReceipt>(doc.value.clone())
                         .ok()
                         .map(|receipt| receipt.identity.operation_kind())
-                }
-                "memory_mutation_audits" => {
-                    serde_json::from_value::<MemoryMutationAuditRecord>(doc.value.clone())
-                        .ok()
-                        .map(|audit| audit.identity.operation_kind())
                 }
                 _ => None,
             };

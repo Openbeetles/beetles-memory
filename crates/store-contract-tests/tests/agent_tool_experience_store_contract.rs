@@ -6,10 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bm_core::feature_gate::ProfileId;
-use bm_core::memory::{
-    MemoryMutationAuditRecord, MemoryPrivacyClass, MEMORY_MUTATION_AUDIT_NAMESPACE,
-    MEMORY_MUTATION_RECEIPT_NAMESPACE,
-};
+use bm_core::memory::{MemoryPrivacyClass, MEMORY_MUTATION_RECEIPT_NAMESPACE};
 use bm_core::skills::{
     AgentToolExperienceBodyV1, AgentToolExperienceHeadBindingV1, AgentToolExperienceOwnerHeadV3,
     AgentToolExperienceOwningScopeV1, AgentToolExperienceRetainedRevisionDigestV3,
@@ -193,17 +190,8 @@ fn assert_authoritative_operation_closure(
             std::slice::from_ref(&key),
         )
         .expect("read receipt");
-    let audit_docs = platform
-        .read_json_docs_by_keys(MEMORY_MUTATION_AUDIT_NAMESPACE, std::slice::from_ref(&key))
-        .expect("read audit");
     assert_eq!(receipt_docs.len(), 1);
-    assert_eq!(audit_docs.len(), 1);
-    let audit: MemoryMutationAuditRecord =
-        serde_json::from_value(audit_docs[0].value.clone()).expect("decode authoritative audit");
-    assert_eq!(audit.identity, receipt.identity);
-    assert_eq!(audit.intent_digest, receipt.intent_digest);
-    assert_eq!(audit.transaction_id, receipt.transaction_id);
-    assert_eq!(audit.changed_count, 3);
+    assert_eq!(receipt.changed_count, 3);
 }
 
 #[cfg(feature = "sqlite-store")]

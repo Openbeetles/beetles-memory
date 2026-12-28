@@ -1,6 +1,6 @@
 use bm_core::memory::{
-    MemoryMutationAuditRecord, MemoryMutationEffect, MemoryMutationOperationIdentity,
-    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryMutationReplayDecision,
+    MemoryMutationEffect, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
+    MemoryMutationReceipt, MemoryMutationReplayDecision,
 };
 use bm_core::ErrorClass;
 
@@ -122,24 +122,7 @@ fn receipt_rejects_untyped_or_uncommitted_proof_fields() {
 }
 
 #[test]
-fn authoritative_audit_record_is_actor_and_receipt_bound() {
-    let audit = MemoryMutationAuditRecord::new(
-        identity(),
-        DIGEST_A,
-        EFFECT_DIGEST,
-        TX_DIGEST,
-        MemoryMutationEffect::Changed,
-        2,
-        "subject-human-main",
-        1_800_000_000,
-    )
-    .expect("authoritative audit");
-    assert_eq!(audit.actor_subject_id, "subject-human-main");
-    assert_eq!(audit.audit_record_id, identity().storage_key());
-}
-
-#[test]
-fn persisted_receipt_and_audit_never_contain_the_raw_caller_operation_id() {
+fn persisted_receipt_never_contains_the_raw_caller_operation_id() {
     let receipt = MemoryMutationReceipt::new(
         identity(),
         DIGEST_A,
@@ -150,23 +133,8 @@ fn persisted_receipt_and_audit_never_contain_the_raw_caller_operation_id() {
         1_800_000_000,
     )
     .expect("receipt");
-    let audit = MemoryMutationAuditRecord::new(
-        identity(),
-        DIGEST_A,
-        EFFECT_DIGEST,
-        TX_DIGEST,
-        MemoryMutationEffect::Changed,
-        1,
-        "subject-human-main",
-        1_800_000_000,
-    )
-    .expect("audit");
 
-    let persisted = format!(
-        "{}\n{}",
-        serde_json::to_string(&receipt).expect("receipt json"),
-        serde_json::to_string(&audit).expect("audit json")
-    );
+    let persisted = serde_json::to_string(&receipt).expect("receipt json");
     assert!(!persisted.contains("host-operation-0001"));
 }
 

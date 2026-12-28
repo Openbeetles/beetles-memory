@@ -952,6 +952,7 @@ impl LongTermMemoryTombstone {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryLongTermGovernancePolicy {
     pub schema_version: u32,
     pub policy_revision: u64,
@@ -1034,6 +1035,7 @@ pub struct MemoryGovernancePolicyMutationReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LongTermMemoryControlAuditEvent {
     pub schema_version: u32,
     pub event_id: String,

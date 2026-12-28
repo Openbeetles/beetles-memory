@@ -428,10 +428,10 @@ pub use mental_privacy::{
     MENTAL_PRIVACY_TARGET_SELF_CONTINUITY, MENTAL_PRIVACY_TARGET_SELF_MODEL,
 };
 pub use mutation_operation::{
-    MemoryMutationAuditRecord, MemoryMutationBusinessResult, MemoryMutationEffect,
-    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    MemoryMutationReplayDecision, ResidueCounts, ResidueSelection, MEMORY_MUTATION_AUDIT_NAMESPACE,
-    MEMORY_MUTATION_RECEIPT_NAMESPACE, MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
+    MemoryMutationBusinessResult, MemoryMutationEffect, MemoryMutationOperationIdentity,
+    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryMutationReplayDecision,
+    ResidueCounts, ResidueSelection, MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
 };
 pub(crate) use outer_voice::run_outer_voice_refresh_with_state;
 pub use outer_voice::{

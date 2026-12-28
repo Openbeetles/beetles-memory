@@ -183,6 +183,7 @@ impl GovernedEvidenceDocumentDraft {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct GovernedEvidenceDocument {
     pub schema_version: u32,
     pub physical_key: String,

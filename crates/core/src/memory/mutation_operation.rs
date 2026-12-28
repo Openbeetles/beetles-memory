@@ -7,7 +7,6 @@ use super::LongTermControlOperation;
 
 pub const MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const MEMORY_MUTATION_RECEIPT_NAMESPACE: &str = "memory_mutation_receipts";
-pub const MEMORY_MUTATION_AUDIT_NAMESPACE: &str = "memory_mutation_audits";
 const OPERATION_STORAGE_KEY_DOMAIN: &str = "memory_mutation_operation_storage_key_v2";
 const OPERATION_ID_DIGEST_DOMAIN: &str = "memory_mutation_operation_id_v1";
 const MAX_OPERATION_COMPONENT_BYTES: usize = 256;
@@ -405,89 +404,6 @@ pub struct MemoryMutationReceipt {
     pub committed_at_unix_secs: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryMutationAuditRecord {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_result_digest: Option<String>,
-    pub schema_version: u32,
-    pub audit_record_id: String,
-    pub identity: MemoryMutationOperationIdentity,
-    pub intent_digest: String,
-    pub effect_plan_digest: String,
-    pub transaction_id: String,
-    pub effect: MemoryMutationEffect,
-    pub changed_count: u64,
-    pub actor_subject_id: String,
-    pub committed_at_unix_secs: u64,
-}
-
-impl MemoryMutationAuditRecord {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        identity: MemoryMutationOperationIdentity,
-        intent_digest: impl Into<String>,
-        effect_plan_digest: impl Into<String>,
-        transaction_id: impl Into<String>,
-        effect: MemoryMutationEffect,
-        changed_count: usize,
-        actor_subject_id: impl Into<String>,
-        committed_at_unix_secs: u64,
-    ) -> Result<Self> {
-        let changed_count = u64::try_from(changed_count).map_err(|_| {
-            Error::invalid_input(
-                "memory_mutation_audit_record",
-                "changed_count exceeds the durable receipt width",
-            )
-        })?;
-        let record = Self {
-            business_result_digest: None,
-            schema_version: MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
-            audit_record_id: identity.storage_key(),
-            identity,
-            intent_digest: intent_digest.into(),
-            effect_plan_digest: effect_plan_digest.into(),
-            transaction_id: transaction_id.into(),
-            effect,
-            changed_count,
-            actor_subject_id: actor_subject_id.into(),
-            committed_at_unix_secs,
-        };
-        record.validate_contract()?;
-        Ok(record)
-    }
-
-    pub fn validate_contract(&self) -> Result<()> {
-        let receipt = MemoryMutationReceipt {
-            business_result: None,
-            schema_version: self.schema_version,
-            identity: self.identity.clone(),
-            intent_digest: self.intent_digest.clone(),
-            effect_plan_digest: self.effect_plan_digest.clone(),
-            transaction_id: self.transaction_id.clone(),
-            effect: self.effect,
-            changed_count: self.changed_count,
-            audit_record_id: self.audit_record_id.clone(),
-            committed_at_unix_secs: self.committed_at_unix_secs,
-        };
-        receipt.validate_contract()?;
-        validate_component(&self.actor_subject_id, "actor_subject_id")?;
-        if self.audit_record_id != self.identity.storage_key() {
-            return Err(Error::invalid_input(
-                "memory_mutation_audit_record",
-                "audit_record_id must match the canonical operation storage key",
-            ));
-        }
-        if self.actor_subject_id != self.identity.actor_subject_id {
-            return Err(Error::invalid_input(
-                "memory_mutation_audit_record",
-                "audit actor must match the operation identity actor",
-            ));
-        }
-        Ok(())
-    }
-}
-
 impl MemoryMutationReceipt {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -572,8 +488,8 @@ impl MemoryMutationReceipt {
         }
     }
 
-    /// Stored under the receipt key. Bind the public result to the independent
-    /// audit row, including the exact operation, effect plan and transaction.
+    /// Stored under the receipt key. Binds the public result to the exact
+    /// operation, effect plan, and transaction.
     pub fn business_result_digest(&self) -> Result<Option<String>> {
         match (self.identity.operation_kind(), &self.business_result) {
             (
@@ -636,29 +552,6 @@ impl MemoryMutationReceipt {
             "memory_mutation_business_result_v1",
             &[&bytes],
         )))
-    }
-
-    /// Verifies that a durable mutation receipt and its authoritative audit
-    /// record are both contract-valid and bound to the exact same operation.
-    pub fn validate_pair_with_audit(&self, audit: &MemoryMutationAuditRecord) -> Result<()> {
-        self.validate_contract()?;
-        audit.validate_contract()?;
-        if audit.business_result_digest != self.business_result_digest()?
-            || audit.audit_record_id != self.audit_record_id
-            || audit.identity != self.identity
-            || audit.intent_digest != self.intent_digest
-            || audit.effect_plan_digest != self.effect_plan_digest
-            || audit.transaction_id != self.transaction_id
-            || audit.effect != self.effect
-            || audit.changed_count != self.changed_count
-            || audit.committed_at_unix_secs != self.committed_at_unix_secs
-        {
-            return Err(Error::invalid_input(
-                "memory_mutation_operation_closure",
-                "mutation receipt and authoritative audit are not an exact operation binding",
-            ));
-        }
-        Ok(())
     }
 }
 

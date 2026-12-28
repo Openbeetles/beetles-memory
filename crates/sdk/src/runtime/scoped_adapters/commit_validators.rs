@@ -659,7 +659,6 @@ pub(super) fn governed_put_event_kind(namespace: &str) -> MemoryStoreEventKind {
             | LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE
             | LONG_TERM_CONTROL_AUDIT_NAMESPACE
             | MEMORY_MUTATION_RECEIPT_NAMESPACE
-            | "memory_mutation_audit"
             | RUNTIME_SKILL_RECORD_NAMESPACE
             | RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE
             | PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE

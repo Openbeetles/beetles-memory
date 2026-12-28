@@ -63,6 +63,7 @@ pub enum MemoryGraphNodeKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphNode {
     pub node_id: String,
     pub kind: MemoryGraphNodeKind,
@@ -108,6 +109,7 @@ pub enum MemoryGraphEdgeKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphEdge {
     pub edge_id: String,
     pub kind: MemoryGraphEdgeKind,
@@ -146,6 +148,7 @@ pub struct TemporalValidity {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct EvidenceBacklink {
     pub source_kind: String,
     pub source_id: String,
@@ -173,6 +176,7 @@ pub struct MemoryGraphDependencyRef {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphScopeManifest {
     pub schema_version: u32,
     pub memory_space_id: String,
@@ -193,6 +197,7 @@ pub struct MemoryGraphScopeManifest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphNodeMembership {
     pub schema_version: u32,
     pub memory_space_id: String,
@@ -212,6 +217,7 @@ pub struct MemoryGraphNodeMembership {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphEdgeMembership {
     pub schema_version: u32,
     pub memory_space_id: String,
@@ -230,6 +236,7 @@ pub struct MemoryGraphEdgeMembership {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphBacklinkMembership {
     pub schema_version: u32,
     pub memory_space_id: String,
@@ -248,6 +255,7 @@ pub struct MemoryGraphBacklinkMembership {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryGraphRevisionDoc {
     pub schema_version: u32,
     pub memory_space_id: String,
