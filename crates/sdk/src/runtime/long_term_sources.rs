@@ -677,7 +677,3 @@ impl LongTermMemoryReadStore for LongTermInspectionSnapshot {
         ))
     }
 }
-
-/// Not serializable and not constructible by hosts or automatic learning plans.
-pub(crate) type LongTermControlAuthorization =
-    crate::runtime::scoped_adapters::extended_validators::LongTermControlRevisionAuthorizer;

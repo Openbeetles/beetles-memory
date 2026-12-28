@@ -40,7 +40,7 @@ impl MemoryRuntime {
         procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
     ) -> Result<(
         PostTurnLearningEvidenceV3,
-        Option<crate::learning::ProceduralIntakeAuthorization>,
+        Option<crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
     )> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
 
@@ -300,15 +300,17 @@ impl MemoryRuntime {
         let intake_authority = if let Some(producer) = producer_context {
             let mut source_preconditions = producer.source_preconditions;
             merge_all_preconditions(&mut source_preconditions, input_source_preconditions)?;
-            Some(crate::learning::ProceduralIntakeAuthorization {
-                store_authority_digest: platform.learning_store_authority_digest(),
-                store_incarnation: platform
-                    .procedural_store()
-                    .procedural_store_incarnation(&self.config.memory_space_id)?,
-                current_head: producer.head,
-                evidence: evidence.clone(),
-                source_preconditions,
-            })
+            Some(
+                crate::runtime::procedural_store::selection::ProceduralIntakeProof {
+                    store_authority_digest: platform.learning_store_authority_digest(),
+                    store_incarnation: platform
+                        .procedural_store()
+                        .procedural_store_incarnation(&self.config.memory_space_id)?,
+                    current_head: producer.head,
+                    evidence: evidence.clone(),
+                    source_preconditions,
+                },
+            )
         } else {
             None
         };

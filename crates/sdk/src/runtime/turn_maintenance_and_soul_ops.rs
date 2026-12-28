@@ -668,20 +668,22 @@ impl MemoryRuntime {
                     &mut source_preconditions,
                     self.resolve_production_learning_input_sources(&request)?,
                 )?;
-                Ok(crate::learning::ProceduralIntakeAuthorization {
-                    store_authority_digest: self
-                        .config
-                        .store_platform
-                        .learning_store_authority_digest(),
-                    store_incarnation: self
-                        .config
-                        .store_platform
-                        .procedural_store()
-                        .procedural_store_incarnation(&self.config.memory_space_id)?,
-                    current_head: context.head.clone(),
-                    evidence: learning_evidence.clone(),
-                    source_preconditions,
-                })
+                Ok(
+                    crate::runtime::procedural_store::selection::ProceduralIntakeProof {
+                        store_authority_digest: self
+                            .config
+                            .store_platform
+                            .learning_store_authority_digest(),
+                        store_incarnation: self
+                            .config
+                            .store_platform
+                            .procedural_store()
+                            .procedural_store_incarnation(&self.config.memory_space_id)?,
+                        current_head: context.head.clone(),
+                        evidence: learning_evidence.clone(),
+                        source_preconditions,
+                    },
+                )
             })
             .transpose()?;
         let plan = bm_core::memory::plan_canonical_turn_delta_with_transcript(

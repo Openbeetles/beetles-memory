@@ -861,7 +861,9 @@ impl MemoryRuntime {
         graph_repair_authorized: bool,
         transaction_scope: Option<StoreEventScope>,
         mutation_operation: Option<MemoryMutationExecutionContext>,
-        long_term_control_authority: Option<LongTermControlAuthorization>,
+        long_term_control_authority: Option<
+            crate::runtime::scoped_adapters::extended_validators::LongTermControlRevisionAuthorizer,
+        >,
     ) -> Result<(RuntimeLifecycleReport, MemoryWriteTransactionReport)> {
         let MemoryWriteTransactionCommit {
             lifecycle,

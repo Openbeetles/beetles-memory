@@ -46,8 +46,6 @@ mod unified_transcript;
 mod unified_transcript_learning;
 mod working_continuity_and_batch;
 
-pub(crate) use long_term_sources::LongTermControlAuthorization;
-
 use long_term_sources::LongTermSourceContext;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

@@ -3,8 +3,8 @@ fn production_recall_has_no_whole_store_snapshot_or_second_platform_path() {
     let runtime = include_str!("../../sdk/src/runtime.rs");
     let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
     let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
-    let platform = include_str!("../../sdk/src/store_internal/platform.rs");
-    let store_internal = include_str!("../../sdk/src/store_internal/mod.rs");
+    let platform = include_str!("../../sdk/src/runtime/scoped_adapters/platform_facade.rs");
+    let storage_root = include_str!("../../sdk/src/storage/mod.rs");
     let ops = include_str!("../../sdk/src/ops.rs");
     let sdk = include_str!("../../sdk/src/lib.rs");
     let forbidden_loader = ["load_governed_recall", "_snapshot"].concat();
@@ -16,13 +16,15 @@ fn production_recall_has_no_whole_store_snapshot_or_second_platform_path() {
         runtime_transcript,
         runtime_recall,
         platform,
-        store_internal,
+        storage_root,
     ] {
         assert!(!source.contains(&forbidden_loader));
         assert!(!source.contains(&forbidden_type));
         assert!(!source.contains(&forbidden_engine));
     }
-    assert!(runtime_recall.contains("with_recall_immutable_read_session"));
+    assert!(runtime_recall.contains("recall_store().with_read_session("));
+    assert!(include_str!("../../sdk/src/runtime/recall_store/mod.rs")
+        .contains("self.storage.with_snapshot("));
     assert!(runtime_transcript.contains("materialize_production_recall_read_view"));
     assert!(!ops.contains("pub store_read_receipt"));
     assert!(!sdk.contains("StorePlatform, StoreReadReceipt"));
@@ -31,8 +33,8 @@ fn production_recall_has_no_whole_store_snapshot_or_second_platform_path() {
 #[test]
 fn production_transcript_has_no_legacy_decoder_migration_or_recall_retry() {
     let runtime = include_str!("../../sdk/src/runtime.rs");
-    let platform = include_str!("../../sdk/src/store_internal/platform.rs");
-    let recall_index = include_str!("../../sdk/src/store_internal/recall_index.rs");
+    let platform = include_str!("../../sdk/src/runtime/scoped_adapters/platform_facade.rs");
+    let recall_index = include_str!("../../sdk/src/runtime/recall_store/index.rs");
 
     for forbidden in [
         "LegacyConversationRecallManifest",
@@ -54,7 +56,7 @@ fn production_transcript_has_no_legacy_decoder_migration_or_recall_retry() {
 fn production_p8_read_has_one_session_zero_scan_zero_live_fallback() {
     let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
     let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
-    let recall_read = include_str!("../../sdk/src/store_internal/recall_read.rs");
+    let recall_read = include_str!("../../sdk/src/runtime/recall_store/runtime_skills.rs");
     let owner_start = runtime_transcript
         .find("fn materialize_recall_owner(")
         .expect("production owner materializer");
@@ -89,8 +91,7 @@ fn historical_recall_is_scope_root_known_key_only_and_has_no_current_index_fallb
     let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
     let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
     let runtime_exec = include_str!("../../sdk/src/runtime/recall_execution_ops.rs");
-    let recall_historical =
-        include_str!("../../sdk/src/store_internal/recall_read/historical_evidence.rs");
+    let recall_historical = include_str!("../../sdk/src/runtime/recall_store/long_term.rs");
     let historical_start = recall_historical
         .find("pub(crate) fn materialize_long_term_historical_scope(")
         .expect("historical scope materializer");

@@ -19,6 +19,31 @@
 //! ```
 //!
 //! ```compile_fail
+//! use bm_sdk::storage;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::MemoryStorage;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::StorageBackend;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::WriteBatch;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! use bm_sdk::WritePrivilege;
+//! fn main() {}
+//! ```
+//!
+//! ```compile_fail
 //! use bm_sdk::MemorySpaceMigrateApplyRequest;
 //!
 //! fn main() {

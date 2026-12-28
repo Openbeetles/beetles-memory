@@ -347,7 +347,7 @@ fn pl3_public_intake_material_requires_own_claim_and_exact_source_fragment() {
     let missing_evidence = memory
         .build_post_turn_learning_evidence(&missing_job, Some(&context))
         .unwrap();
-    let proof = crate::learning::ProceduralIntakeAuthorization {
+    let proof = crate::runtime::procedural_store::selection::ProceduralIntakeProof {
         store_authority_digest: platform.learning_store_authority_digest(),
         current_head: context.head,
         evidence: missing_evidence.clone(),
@@ -792,7 +792,7 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
         let evidence = memory
             .build_post_turn_learning_evidence(&request, Some(&context))
             .unwrap();
-        let proof = crate::learning::ProceduralIntakeAuthorization {
+        let proof = crate::runtime::procedural_store::selection::ProceduralIntakeProof {
             store_authority_digest: platform.learning_store_authority_digest(),
             current_head: context.head,
             evidence: evidence.clone(),
@@ -1159,7 +1159,7 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
     let evidence = memory
         .build_post_turn_learning_evidence(&pending, Some(&context))
         .unwrap();
-    let proof = crate::learning::ProceduralIntakeAuthorization {
+    let proof = crate::runtime::procedural_store::selection::ProceduralIntakeProof {
         store_authority_digest: platform.learning_store_authority_digest(),
         store_incarnation: capability.store_incarnation.clone(),
         current_head: context.head,

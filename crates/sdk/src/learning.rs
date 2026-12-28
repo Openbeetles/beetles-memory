@@ -131,12 +131,6 @@ impl MemoryProceduralSubmissionCapability {
     }
 }
 
-/// Non-wire proof for exactly one admitted canonical turn. Kept out of the
-/// persistent record and out of every public Store mutation constructor.
-#[cfg(not(feature = "target-esp"))]
-pub(crate) type ProceduralIntakeAuthorization =
-    crate::runtime::procedural_store::selection::ProceduralIntakeProof;
-
 pub trait MemoryLearningWakeSink: Send + Sync {
     fn wake(&self);
 }

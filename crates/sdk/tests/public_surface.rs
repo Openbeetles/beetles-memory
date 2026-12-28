@@ -399,7 +399,28 @@ fn sdk_runtime_uses_opaque_memory_store_handle_as_public_store_entry() {
     assert!(!store_surface.contains("pub fn read_file_store_events("));
     assert!(!sdk_surface.contains("profile_memory_system_kind, MemoryStoreEvent,"));
     assert!(!runtime_surface.contains("pub fn runtime_metrics_report_from_events("));
-    assert!(!sdk_surface.contains("pub use crate::store_internal::*"));
+    let legacy_dir = ["store", "_internal"].concat();
+    assert!(!sdk_surface.contains(&format!("pub use crate::{legacy_dir}::*")));
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(&legacy_dir)
+            .exists(),
+        "retired legacy storage directory must stay physically absent"
+    );
+    for forbidden_export in [
+        "pub mod storage",
+        "pub use crate::storage::*",
+        "pub use storage::MemoryStorage",
+        "pub use storage::backend::StorageBackend",
+        "pub use storage::types::WriteBatch",
+        "pub use storage::types::WritePrivilege",
+    ] {
+        assert!(
+            !sdk_surface.contains(forbidden_export),
+            "storage internals must stay opaque: {forbidden_export}"
+        );
+    }
 
     let store = support::open_memory_store(
         StoreBackendConfig::in_memory(support::host_test_profile()).unwrap(),
@@ -446,8 +467,8 @@ fn runtime_skill_operation_authority_stays_out_of_the_sdk_public_surface() {
 fn clean_break_removes_the_old_store_migration_surface() {
     let public_store = include_str!("../src/store.rs");
     let public_exports = include_str!("../src/lib.rs");
-    let platform = include_str!("../src/store_internal/platform.rs");
-    let sqlite = include_str!("../src/store_internal/sqlite.rs");
+    let platform = include_str!("../src/runtime/scoped_adapters/platform_facade.rs");
+    let sqlite = include_str!("../src/storage/sqlite/mod.rs");
     for source in [public_store, public_exports, platform, sqlite] {
         for forbidden in [
             "StoreMigrationReport",
@@ -467,7 +488,7 @@ fn clean_break_removes_the_old_store_migration_surface() {
 fn production_long_term_owner_mutation_is_not_exposed_by_host_store_surfaces() {
     let sdk_runtime = include_str!("../src/runtime.rs");
     let core_platform = include_str!("../../core/src/platform/mod.rs");
-    let store_platform = include_str!("../src/store_internal/platform.rs");
+    let store_platform = include_str!("../src/runtime/scoped_adapters/platform_facade.rs");
     let shared_governance = include_str!("../../core/src/memory/shared_memory_governance.rs");
 
     assert!(!sdk_runtime.contains("pub fn platform("));
@@ -483,7 +504,7 @@ fn production_long_term_owner_mutation_is_not_exposed_by_host_store_surfaces() {
 #[test]
 fn production_long_term_control_mutation_is_not_exposed_by_host_store_surfaces() {
     let core_platform = include_str!("../../core/src/platform/mod.rs");
-    let store_platform = include_str!("../src/store_internal/platform.rs");
+    let store_platform = include_str!("../src/runtime/scoped_adapters/platform_facade.rs");
 
     assert!(!core_platform.contains("fn long_term_memory_control_store("));
     assert!(!store_platform.contains("impl LongTermMemoryControlStore for MemoryStoreHandle"));
@@ -680,12 +701,11 @@ fn sdk_enforces_private_interfaces_gates_test_mods_and_prunes_ghost_surface() {
             && !sdk_runtime.contains("store_platform: Option<StorePlatform>"),
         "MemoryRuntimeConfig.store_platform must be non-optional StorePlatform"
     );
-    let subject_soul = include_str!("../src/store_internal/subject_soul.rs");
+    let subject_soul = include_str!("../src/runtime/soul_store/mod.rs");
     assert!(
-        subject_soul.contains(
-            "#[cfg(all(test, feature = \"nonproduction-replay-harness\"))]\nmod source_lineage_tests;"
-        ),
-        "source_lineage_tests must be gated behind #[cfg(all(test, feature = \"nonproduction-replay-harness\"))]"
+        subject_soul.contains("#[cfg(test)]\nmod tests;")
+            && subject_soul.contains("#[cfg(test)]\nmod tests_extra;"),
+        "soul_store test modules must be gated behind #[cfg(test)]"
     );
 
     let pruned_core_functions = [

@@ -926,36 +926,38 @@ mod concurrent_memory_plan_tests {
             .plan_long_term_control_mutation(request("stale loser"))
             .expect("stale plan");
 
-        let commit_control =
-            |runtime: &MemoryRuntime, operation: &'static str, plan: MemoryStoreMutationPlan| {
-                let authority = LongTermControlAuthorization::from_mutations(
-                    runtime.memory_space_id(),
-                    &runtime.config.scoped_runtime.actor_subject_id,
-                    &plan.mutations,
-                )?;
-                let lifecycle = runtime.start_lifecycle(
-                    RuntimeLifecycleOperation::Maintain,
-                    RuntimeLifecycleTrigger::SdkCall,
-                    RuntimeLifecycleModeInput::default(),
-                );
-                runtime.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-                    MemoryWriteTransactionCommit {
-                        lifecycle,
-                        operation,
-                        lifecycle_kind: RuntimeLifecycleEventKind::OperatorAction,
-                        lifecycle_effect: RuntimeLifecycleEffect::RecordOperatorAction,
-                        changed: true,
-                        summary: "synthetic concurrent correction".into(),
-                        extra_payload: &[],
-                        plan,
-                        changed_count: 1,
-                    },
-                    false,
-                    None,
-                    None,
-                    Some(authority),
-                )
-            };
+        let commit_control = |runtime: &MemoryRuntime,
+                              operation: &'static str,
+                              plan: MemoryStoreMutationPlan| {
+            let authority =
+                    crate::runtime::scoped_adapters::extended_validators::LongTermControlRevisionAuthorizer::from_mutations(
+                        runtime.memory_space_id(),
+                        &runtime.config.scoped_runtime.actor_subject_id,
+                        &plan.mutations,
+                    )?;
+            let lifecycle = runtime.start_lifecycle(
+                RuntimeLifecycleOperation::Maintain,
+                RuntimeLifecycleTrigger::SdkCall,
+                RuntimeLifecycleModeInput::default(),
+            );
+            runtime.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
+                MemoryWriteTransactionCommit {
+                    lifecycle,
+                    operation,
+                    lifecycle_kind: RuntimeLifecycleEventKind::OperatorAction,
+                    lifecycle_effect: RuntimeLifecycleEffect::RecordOperatorAction,
+                    changed: true,
+                    summary: "synthetic concurrent correction".into(),
+                    extra_payload: &[],
+                    plan,
+                    changed_count: 1,
+                },
+                false,
+                None,
+                None,
+                Some(authority),
+            )
+        };
         commit_control(&first, "test.concurrent.first", first_plan).expect("first commit");
         let event_count = platform.read_events().expect("events").len();
         let error = commit_control(&second, "test.concurrent.stale", stale_plan)

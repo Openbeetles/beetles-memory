@@ -140,7 +140,7 @@ impl MemoryRuntime {
             .map_err(|_| relationship_source_repair_error(operation))?;
         let mut soul_projection_mutations = Vec::new();
         let mut soul_projection_preconditions = Vec::new();
-        let soul_projection_plan = {
+        {
             let soul_id = self
                 .subject_soul_id_for_target(
                     &intent.mounted_subject_id,
@@ -162,7 +162,7 @@ impl MemoryRuntime {
                 .map_err(|error| map_relationship_source_store_failure(operation, error))?;
             match &soul_read.outcome {
                 SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
-                | SubjectSoulReadOutcomeV1::TerminatedGeneration { .. } => None,
+                | SubjectSoulReadOutcomeV1::TerminatedGeneration { .. } => {}
                 SubjectSoulReadOutcomeV1::Verified { .. } => {
                     let snapshot = self
                         .subject_soul_snapshot_from_read(
@@ -330,11 +330,9 @@ impl MemoryRuntime {
                             ]);
                         }
                     }
-                    Some(projection_plan)
                 }
             }
-        };
-        let _ = soul_projection_plan;
+        }
         let transaction_id = {
             let mut h = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
                 "memory_mutation_operation_tx_v1",
@@ -1473,45 +1471,47 @@ impl MemoryRuntime {
                 core_report.affected_records.len().to_string(),
             ),
         ];
-        let (lifecycle_report, transaction) =
-            if mutation_plan.mutations.is_empty() && mutation_operation.is_none() {
-                (
-                    self.finish_lifecycle_success_with_payload(
-                        lifecycle,
-                        RuntimeLifecycleEventKind::OperatorAction,
-                        RuntimeLifecycleEffect::RecordOperatorAction,
-                        changed,
-                        lifecycle_summary,
-                        &lifecycle_payload,
-                    )?,
-                    None,
-                )
-            } else {
-                let control_authority = LongTermControlAuthorization::from_mutations(
-                    &self.config.memory_space_id,
-                    &self.config.scoped_runtime.actor_subject_id,
-                    &mutation_plan.mutations,
-                )?;
-                let (lifecycle_report, transaction) = self
-                    .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-                        MemoryWriteTransactionCommit {
-                            lifecycle,
-                            operation: "long_term_control.mutation",
-                            lifecycle_kind: RuntimeLifecycleEventKind::OperatorAction,
-                            lifecycle_effect: RuntimeLifecycleEffect::RecordOperatorAction,
-                            changed,
-                            summary: lifecycle_summary,
-                            extra_payload: &lifecycle_payload,
-                            plan: mutation_plan,
-                            changed_count: core_report.affected_records.len(),
-                        },
-                        false,
-                        None,
-                        mutation_operation,
-                        Some(control_authority),
+        let (lifecycle_report, transaction) = if mutation_plan.mutations.is_empty()
+            && mutation_operation.is_none()
+        {
+            (
+                self.finish_lifecycle_success_with_payload(
+                    lifecycle,
+                    RuntimeLifecycleEventKind::OperatorAction,
+                    RuntimeLifecycleEffect::RecordOperatorAction,
+                    changed,
+                    lifecycle_summary,
+                    &lifecycle_payload,
+                )?,
+                None,
+            )
+        } else {
+            let control_authority =
+                    crate::runtime::scoped_adapters::extended_validators::LongTermControlRevisionAuthorizer::from_mutations(
+                        &self.config.memory_space_id,
+                        &self.config.scoped_runtime.actor_subject_id,
+                        &mutation_plan.mutations,
                     )?;
-                (lifecycle_report, Some(transaction))
-            };
+            let (lifecycle_report, transaction) = self
+                .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
+                    MemoryWriteTransactionCommit {
+                        lifecycle,
+                        operation: "long_term_control.mutation",
+                        lifecycle_kind: RuntimeLifecycleEventKind::OperatorAction,
+                        lifecycle_effect: RuntimeLifecycleEffect::RecordOperatorAction,
+                        changed,
+                        summary: lifecycle_summary,
+                        extra_payload: &lifecycle_payload,
+                        plan: mutation_plan,
+                        changed_count: core_report.affected_records.len(),
+                    },
+                    false,
+                    None,
+                    mutation_operation,
+                    Some(control_authority),
+                )?;
+            (lifecycle_report, Some(transaction))
+        };
         Ok(LongTermMutationExecution {
             report: memory_long_term_mutation_report_from_core(core_report, lifecycle_report),
             mutation_receipt: transaction
