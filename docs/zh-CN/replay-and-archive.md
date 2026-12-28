@@ -52,7 +52,7 @@ assert_eq!(saved.sha256, restored.sha256);
 
 事件、治理文档和显式媒体分帧读写，每帧须满足当前 profile 的操作预算。源库在导出期间提交变更会使本次发布返回冲突，重新发起导出即可。需要视觉材料时，使用 `export_memory_space_stream_with_visual_media` 并指定私有主体范围与 `IncludePrivate`。目标目录需支持同卷硬链接及私有暂存。恢复成功后可用 `MemoryStoreHandle::open` 打开新库。
 
-要把同一文件应用到已挂载的 SQLite 范围，调用 `runtime.import_memory_space_stream(scope, policy, archive, on_progress)`。恢复在同卷私有目录中验证归档，再分批准备本次恢复的数据，最后一次事务切换读者可见的范围。读取期间目标有新提交、归档省略目标已有原文，或回调取消时，原范围保留。
+要把同一文件应用到已挂载的 SQLite 范围，调用 `runtime.import_memory_space_stream(scope, policy, archive, on_progress)`。在 Store v37 WAL 安全流式导入下，SDK 在同卷私有暂存目录中验证归档并准备目标范围，随后在单笔 SQLite 写事务内原子替换该范围，同时完整保留兄弟主体与受保护的本地记录。读取期间目标出现并发提交、归档省略目标已有原文或回调取消时，原范围保持不变。
 
 按会话导出时，将上一页返回的游标原样传回同一操作，沿用相同的会话、权限、视图和页大小。首次请求后的追加留到下一次导出；撤源会使旧游标失效，此时应重新开始。
 

@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide describes the current `bm-sdk` source contract (workspace version `0.16.0`): first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. Historical `v0.16.0` notes live in the [0.16.0 source release notes](release-notes-0.16.0.md); the current working-tree source upgrades persistence to **Store v36** (`STORE_SCHEMA_VERSION = 36`), rejecting Store v35 and earlier, including Store v21 from the tag, without automatic migration.
+This guide describes the current `bm-sdk` source contract (workspace version `0.16.0`): first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. Historical `v0.16.0` notes live in the [0.16.0 source release notes](release-notes-0.16.0.md); the current working-tree source upgrades persistence to **Store v37** (`STORE_SCHEMA_VERSION = 37`), rejecting Store v36 and earlier, including Store v21 from the tag, without automatic migration.
 
 The historical 0.11.2 long-term control contract described in [API changes](api.md#runtime-operations) uses material v6 and control revision v4. The 0.12.0 source retains those contracts while changing transcript turn input and Store schema. The historical v0.10.0 tag remains unchanged.
 
@@ -57,6 +57,8 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
     ProfileId::ServerLinuxMemoryGateway,
 )?)?;
 ```
+
+`StoreBackendConfig::sqlite(path, profile)` defaults to native SQLite WAL (`SqliteJournalMode::Wal`, one serialized writer plus a concurrent read-only pool) with `fsync = true`. You can tune journaling, read concurrency, and durability via `with_sqlite_journal_mode`, `with_sqlite_reader_pool_size`, and `with_fsync`, or opt into `SqliteJournalMode::DeleteStrict` (`journal_mode=DELETE` plus `secure_delete=ON`) when strict single-file erasure is required.
 
 Durable ESP firmware deployments (for example ESP-IDF LittleFS mounted at `/storage`) should use `StoreBackendConfig::embedded_persistent(root, profile)` together with a firmware resource probe; use `in_memory(profile)` only for volatile sessions or tests:
 

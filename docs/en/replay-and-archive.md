@@ -50,7 +50,7 @@ assert_eq!(saved.sha256, restored.sha256);
 
 A new destination supports event histories spanning multiple transactions. Events, governed documents and explicitly requested media are transferred in frames within the active profile's operation budget. For explicit visual media, use `export_memory_space_stream_with_visual_media` with a private subject scope and `IncludePrivate`.
 
-Use `runtime.import_memory_space_stream(scope, policy, archive, on_progress)` to apply an archive to a mounted SQLite store. The SDK verifies the archive in private storage on the same volume, prepares the selected scope in batches, then switches readers to the restored scope in one transaction. A concurrent target commit or omitted retained transcript causes a conflict and preserves the target.
+Use `runtime.import_memory_space_stream(scope, policy, archive, on_progress)` to apply an archive to a mounted SQLite store. Under Store v37 WAL-safe streaming import, the SDK verifies the archive in private staging on the same volume, prepares the selected scope, and atomically replaces only that scope inside a single SQLite write transaction while preserving sibling subjects and protected local records. A concurrent target commit, omitted retained transcript, or callback cancellation causes a conflict and preserves the target unchanged.
 
 When paging a conversation export, pass the returned cursor to the same operation with the same conversation, disclosure context and page size. Later appends appear in a fresh export. Restart the export if a source withdrawal invalidates its cursor.
 

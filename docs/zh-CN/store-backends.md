@@ -29,13 +29,23 @@ let open_report = store.open_report();
 
 ## 挂载状态
 
-`open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史，`open_event_id` 只在 Store 实际记录打开事件时返回。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果。
+`open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史，`open_event_id` 只在 Store 实际记录打开事件时返回。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果，`open_report().sqlite`（`SqliteOpenObservation`）提供 `created`、`physical_store_id`、`commit_generation`、`journal_mode`、`main_file_bytes` 与 `wal_file_bytes`。
 
-SQLite v36 将全库检查与离线紧缩放在显式维护入口。可直接对数据库配置调用 `MemoryStoreHandle::verify_sqlite(&config)`，查看 `physical_complete`、`logical_complete` 和 `findings`。需要重建可从权威记录推导的索引时，调用 `MemoryStoreHandle::repair_sqlite(&config)` 并检查返回的 `repaired` 和核验报告。需要清理主文件空闲页并紧缩时，关闭全部句柄后调用 `MemoryStoreHandle::compact_sqlite(&config)`。权威记录缺失或核验未完成时，修复与紧缩都会保留原件。
+SQLite v37 在 `MemoryStoreHandle` 上提供显式核验、派生索引修复与离线紧缩入口：
 
-## 当前源码 Schema 准入：Store v36
+- `MemoryStoreHandle::verify_sqlite(&config)` 在只读事务中执行物理与逻辑完整性核验，返回 `SqliteVerificationReport`（包含 `physical_complete`、`logical_complete`、`checked_json`、`checked_blobs`、`checked_events`、`findings` 与 `is_valid()`）。
+- `MemoryStoreHandle::repair_sqlite(&config)` 在单笔事务内重建可从权威记录推导的转录索引并复验，返回 `SqliteRepairOutcome`（`repaired` 与 `verification`）。若存在未解决的权威数据异常，原库保持不变。
+- `MemoryStoreHandle::compact_sqlite(&config)` 在释放全部 SDK 句柄并排除外部 SQLite 连接后执行离线紧缩。该入口会先核验数据库，执行 `wal_checkpoint(TRUNCATE)` 排空 WAL 帧，经 `VACUUM INTO` 生成新主库并复验 `integrity_check` 与恒定 `physical_store_id`，随后原子替换主文件并删除旧 `-wal`/`-shm` 侧文件，最终返回 `SqliteCompactionReport`（`physical_store_id`、`before_bytes`、`after_bytes`、`before_wal_bytes`、`reclaimed_bytes`、`checkpointed`）。核验未通过时原文件完整保留。
 
-当前源码仅接受 **Store v36**（`STORE_SCHEMA_VERSION = 36`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v21 基础上补齐全平面跨化身隔离、物理单真源统一转录、未结单回合原子 `DeleteRaw`、SQLite 显式核验修复与离线紧缩、退役主体与化身擦除、时态记忆图受治理分页、版本清单 v9 增量闭合，以及可注入 `EmbeddedStorageIo` 与追加式 `wal.log`。旧代次 Store（含 Store v35 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
+## SQLite 日志模式与并发
+
+- **`SqliteJournalMode::Wal`（默认）**：原生 SQLite WAL 模式，采用单写连接（`BEGIN IMMEDIATE`）加并发只读连接池（`SQLITE_OPEN_READ_ONLY`、`query_only=ON`，可通过 `StoreBackendConfig::with_sqlite_reader_pool_size(1..=32)` 调整池大小）。默认 `fsync = true` 映射 `PRAGMA synchronous=FULL`，调用 `with_fsync(false)` 映射 `PRAGMA synchronous=NORMAL`。
+- **`SqliteJournalMode::DeleteStrict`（可选）**：通过 `StoreBackendConfig::with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict)` 开启，采用 `PRAGMA journal_mode=DELETE`、`PRAGMA synchronous=FULL` 与 `PRAGMA secure_delete=ON`，适合要求单文件强擦除且无常驻 `-wal`/`-shm` 侧文件的场景。
+- **物理实例身份**：`open_report().physical_store_id()` 与 `physical_store_id_hex()` 暴露不可变的 16 字节 SQLite 实例身份，跨重开与 `compact_sqlite` 保持恒定。
+
+## 当前源码 Schema 准入：Store v37
+
+当前源码仅接受 **Store v37**（`STORE_SCHEMA_VERSION = 37`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v21 基础上提供原生 SQLite WAL 与并发只读连接池（`SqliteJournalMode::{Wal, DeleteStrict}`）、直表存储、单份原子幂等回执（`memory_mutation_receipts`）、WAL 安全流式归档、带 SHA-256 完整性校验的紧凑快照（`BMSNP\x02`）与追加式重做日志（`BMWF`/`BMWAL\x02`）嵌入式 Flash 存储（配合可注入 `EmbeddedStorageIo`），并完整保留全平面跨化身隔离、物理单真源统一转录、未结单回合原子 `DeleteRaw`、SQLite 显式核验修复与离线紧缩、退役主体与化身擦除以及时态记忆图受治理分页。旧代次 Store（含 Store v36 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
 
 ## 历史 0.12.0 Schema 准入：Store v17
 
@@ -69,13 +79,13 @@ Store v14 把持久 producer revision、当前主体有效性、精确受治理�
 
 Profile 限制逻辑键、单条记录、事务及归档操作的大小。SQLite 还会采样数据库所在的文件系统。安全水位取 8 MiB 与卷总量 1% 向上取整到字节两者中的较大值。可通过 `runtime.runtime_budget().filesystem_headroom` 查看已测得的可用空间、安全水位和可增长字节数。
 
-SQLite 提交成功后，`transaction.budget_report.sqlite` 给出主库净增长、回滚日志峰值，以及两者按分配单元取整后的合计占用峰值。若事务会越过水位，SDK 返回 `store_medium_capacity` 并回滚。释放空间后可刷新原 Runtime 的资源采样，再重试。
+SQLite 提交成功后，`transaction.budget_report.sqlite`（`SqliteMutationCapacity`）给出 `main_file_bytes`、`wal_file_bytes` 与 `available_growth_bytes`。若事务会越过水位，SDK 返回 `store_medium_capacity` 并回滚。释放空间后可刷新原 Runtime 的资源采样，再重试。
 
 ## Ownership Rules
 
 允许：
 
-- 选择后端与数据路径。嵌入式 Flash 还可配置 fsync。
+- 在 `StoreBackendConfig` 上选择后端、数据路径、`SqliteJournalMode`（`Wal` 或 `DeleteStrict`）、只读连接池大小（`with_sqlite_reader_pool_size`）、锁超时（`with_lock_timeout`）与 `fsync` 策略（`with_fsync`）。
 - 读取 `StoreOpenReport`、`StoreRepairReport`、lifecycle report 和 operator diagnosis。
 - 使用 `MemoryRuntime::export_memory_space` / `import_memory_space` 和精确 `MemoryArchiveScope` 做原子 archive replacement。
 

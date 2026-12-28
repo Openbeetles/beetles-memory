@@ -29,11 +29,23 @@ The desktop app and its transparent Ollama gateway share one SQLite database at 
 
 ## Mount status
 
-`open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open.
+`open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open, and `open_report().sqlite` (`SqliteOpenObservation`) for `created`, `physical_store_id`, `commit_generation`, `journal_mode`, `main_file_bytes`, and `wal_file_bytes`.
 
-## Current Source Schema Admission: Store v36
+SQLite v37 exposes explicit verification, derived-index repair, and offline compaction entry points on `MemoryStoreHandle`:
 
-The current source accepts **Store v36** only (`STORE_SCHEMA_VERSION = 36`), extending the Store v21 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with full cross-incarnation subject isolation, unified physical single-source transcripts, atomic Open Turn `DeleteRaw`, SQLite `verify_sqlite` / `repair_sqlite` / offline `compact_sqlite` maintenance entry points, retired subject and incarnation erasure, governed memory graph pagination, version manifest v9 incremental closure, append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, and clean-break schema isolation. Older Store generations (including Store v35 and earlier) fail closed on open without writes or automatic migration.
+- `MemoryStoreHandle::verify_sqlite(&config)` runs a read-only physical and logical integrity check and returns `SqliteVerificationReport` (`physical_complete`, `logical_complete`, `checked_json`, `checked_blobs`, `checked_events`, `findings`, `is_valid()`).
+- `MemoryStoreHandle::repair_sqlite(&config)` rebuilds derivable transcript indexes in one admitted transaction and returns `SqliteRepairOutcome` (`repaired`, `verification`). Unresolved authoritative findings leave the original store untouched.
+- `MemoryStoreHandle::compact_sqlite(&config)` performs offline compaction after releasing all SDK handles and excluding external SQLite clients. It verifies the store, drains WAL frames via `wal_checkpoint(TRUNCATE)`, compacts via `VACUUM INTO`, verifies `integrity_check` and the immutable `physical_store_id`, atomically replaces the main file, removes obsolete `-wal`/`-shm` sidecars, and returns `SqliteCompactionReport` (`physical_store_id`, `before_bytes`, `after_bytes`, `before_wal_bytes`, `reclaimed_bytes`, `checkpointed`). Unresolved findings preserve the original files.
+
+## SQLite Journal Modes And Concurrency
+
+- **`SqliteJournalMode::Wal` (default)**: Native SQLite WAL with one serialized writer (`BEGIN IMMEDIATE`) and a concurrent read-only connection pool (`SQLITE_OPEN_READ_ONLY`, `query_only=ON`, tunable via `StoreBackendConfig::with_sqlite_reader_pool_size(1..=32)`). `fsync = true` (default) uses `PRAGMA synchronous=FULL`; `with_fsync(false)` uses `PRAGMA synchronous=NORMAL`.
+- **`SqliteJournalMode::DeleteStrict` (opt-in)**: Selected via `StoreBackendConfig::with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict)`. Uses `PRAGMA journal_mode=DELETE`, `PRAGMA synchronous=FULL`, and `PRAGMA secure_delete=ON` for strict single-file erasure with no persistent `-wal`/`-shm` sidecars.
+- **Physical store identity**: `open_report().physical_store_id()` and `physical_store_id_hex()` expose the immutable 16-byte SQLite instance identity, preserved across reopens and `compact_sqlite`.
+
+## Current Source Schema Admission: Store v37
+
+The current source accepts **Store v37** only (`STORE_SCHEMA_VERSION = 37`), extending the Store v21 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with native SQLite WAL plus a concurrent read-only pool (`SqliteJournalMode::{Wal, DeleteStrict}`), direct SQLite tables, single-record atomic idempotency receipts (`memory_mutation_receipts`), WAL-safe streaming archives, SHA-256-verified compact snapshot (`BMSNP\x02`) and append-only redo-WAL (`BMWF`/`BMWAL\x02`) embedded flash storage with injectable `EmbeddedStorageIo`, full cross-incarnation subject isolation, unified physical single-source transcripts, atomic Open Turn `DeleteRaw`, explicit SQLite `verify_sqlite` / `repair_sqlite` / `compact_sqlite` maintenance entry points, retired subject and incarnation erasure, governed memory graph pagination, and clean-break schema isolation. Older Store generations (including Store v36 and earlier) fail closed on open without writes or automatic migration.
 
 ## Historical 0.12.0 Schema Admission: Store v17
 
@@ -67,13 +79,13 @@ There is no migration API, compatibility reader, dual write, or automatic migrat
 
 The profile limits the size of logical keys, individual records, transactions and archive operations. SQLite also measures the filesystem that holds the database. The reserve is the greater of 8 MiB and 1% of the volume size rounded up to a whole byte. Read the measured free space, reserve and remaining growth allowance from `runtime.runtime_budget().filesystem_headroom`.
 
-For a committed SQLite write, `transaction.budget_report.sqlite` reports main database growth, peak rollback journal size and peak combined growth rounded to filesystem allocation units. If a transaction would cross the reserve, the SDK returns `store_medium_capacity` and rolls it back. After freeing space, refresh the runtime's resource snapshot and retry.
+For a committed SQLite write, `transaction.budget_report.sqlite` (`SqliteMutationCapacity`) reports `main_file_bytes`, `wal_file_bytes`, and `available_growth_bytes`. If a transaction would cross the reserve, the SDK returns `store_medium_capacity` and rolls it back. After freeing space, refresh the runtime's resource snapshot and retry.
 
 ## Ownership Rules
 
 Allowed:
 
-- Choose the backend and data path. Embedded flash also accepts an fsync policy.
+- Choose the backend, data path, `SqliteJournalMode` (`Wal` or `DeleteStrict`), reader pool size (`with_sqlite_reader_pool_size`), lock timeout (`with_lock_timeout`), and `fsync` policy (`with_fsync`) on `StoreBackendConfig`.
 - Read `StoreOpenReport`, `StoreRepairReport`, lifecycle reports, and operator diagnosis.
 - Use `MemoryRuntime::export_memory_space` / `import_memory_space` with an exact `MemoryArchiveScope` for atomic archive replacement.
 

@@ -1,6 +1,6 @@
 # 集成文档
 
-本文描述当前 `bm-sdk` 源码合同（工作区版本 `0.16.0`）：第一人称主体投影、跨会话近期连续体、批量回合提交、紧凑投影入口、视觉感知、受治理视觉记忆、后台治理故障恢复／协作让权与嵌入式硬件 SDK 集成。`v0.16.0` 历史发布见 [0.16.0 源码发布说明](release-notes-0.16.0.md)，当前源码已升级至 **Store v36**（`STORE_SCHEMA_VERSION = 36`），拒绝读取 Store v35 及更早代次数据（含标签对应的 Store v21），不提供自动迁移。
+本文描述当前 `bm-sdk` 源码合同（工作区版本 `0.16.0`）：第一人称主体投影、跨会话近期连续体、批量回合提交、紧凑投影入口、视觉感知、受治理视觉记忆、后台治理故障恢复／协作让权与嵌入式硬件 SDK 集成。`v0.16.0` 历史发布见 [0.16.0 源码发布说明](release-notes-0.16.0.md)，当前源码已升级至 **Store v37**（`STORE_SCHEMA_VERSION = 37`），拒绝读取 Store v36 及更早代次数据（含标签对应的 Store v21），不提供自动迁移。
 
 [API 变更](api.md#runtime-操作)所述历史 0.11.2 长期记忆控制合同使用 material v6 / control revision v4；0.12.0 源码保留这些合同，同时改变 transcript 回合输入和 Store schema。历史 v0.10.0 tag 不变。
 
@@ -57,6 +57,8 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
     ProfileId::ServerLinuxMemoryGateway,
 )?)?;
 ```
+
+`StoreBackendConfig::sqlite(path, profile)` 默认启用原生 SQLite WAL 模式（`SqliteJournalMode::Wal`，单写连接加并发只读连接池）并开启 `fsync = true`。可通过 `with_sqlite_journal_mode`、`with_sqlite_reader_pool_size` 与 `with_fsync` 调整日志模式、并发读池与刷盘策略，需要单文件强擦除时可切换至 `SqliteJournalMode::DeleteStrict`（`journal_mode=DELETE` 加 `secure_delete=ON`）。
 
 ESP 持久化固件（如挂载在 `/storage` 的 ESP-IDF LittleFS）应使用 `StoreBackendConfig::embedded_persistent(root, profile)` 并注册真实固件资源探针；仅在测试或无需断电保留时使用 `in_memory(profile)`：
 
