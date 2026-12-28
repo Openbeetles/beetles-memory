@@ -30,10 +30,6 @@ use crate::runtime::procedural_store::experience_graph::{
     validate_runtime_skill_owner_transitions_in_snapshot,
 };
 use crate::runtime::procedural_store::selection::assert_selection_authority_immutable_in_batch;
-use crate::runtime::procedural_store::{
-    AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-    AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-};
 use crate::runtime::recall_store::{
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
 };
@@ -504,26 +500,6 @@ pub(crate) fn validate_extended_governed_post_image_with_intake_in_snapshot(
 ) -> Result<()> {
     validate_explicit_long_term_control_authorization(snap, batch, authorizer)?;
     assert_selection_authority_immutable_in_batch(batch, false)?;
-    let touches_method_owner = batch.mutations.iter().any(|m| {
-        matches!(
-            m,
-            Mutation::PutJson { namespace, .. }
-                | Mutation::DeleteJson { namespace, .. }
-                | Mutation::DeleteJsonIfPresent { namespace, .. }
-                if matches!(
-                    namespace.as_str(),
-                    AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE
-                        | AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE
-                        | AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-                )
-        )
-    });
-    if touches_method_owner && batch.idempotency.is_none() {
-        return Err(Error::config(
-            "method_transaction_authority",
-            "method owners require their exact governed transaction closure",
-        ));
-    }
     let exp_budget = AgentToolExperienceStoreBudget::from_runtime_budget(runtime_budget);
     validate_agent_tool_experience_post_image_in_snapshot(snap, scope, batch, exp_budget)?;
     validate_runtime_skill_owner_transitions_in_snapshot(snap, &batch.mutations)?;

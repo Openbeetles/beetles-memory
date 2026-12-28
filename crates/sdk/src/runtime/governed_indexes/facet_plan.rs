@@ -129,6 +129,7 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         &manifest_key,
         manifest_raw.as_ref().map(|doc| doc.value.clone()),
     ));
+    let manifest_existed = manifest_raw.is_some();
     let mut manifest = manifest_raw
         .map(|doc| {
             bm_core::compact_runtime::json::from_value::<MemoryFacetIndexManifest>(doc.value)
@@ -281,10 +282,12 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         let key = posting.posting_key.clone();
         manifest_posting_revisions.remove(&key);
         if posting.owner_versions.is_empty() {
-            mutations.push(Mutation::DeleteJson {
-                namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                key,
-            });
+            if posting_raw_by_key.contains_key(&key) {
+                mutations.push(Mutation::DeleteJson {
+                    namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                    key,
+                });
+            }
         } else {
             posting.revision = posting.revision.saturating_add(1).max(1);
             manifest_posting_revisions.insert(
@@ -307,10 +310,12 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
     manifest.owner_doc_count = manifest.owner_versions.len();
     manifest.posting_doc_count = manifest.posting_revisions.len();
     if manifest.owner_versions.is_empty() || manifest.posting_revisions.is_empty() {
-        mutations.push(Mutation::DeleteJson {
-            namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-            key: manifest_key,
-        });
+        if manifest_existed {
+            mutations.push(Mutation::DeleteJson {
+                namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                key: manifest_key,
+            });
+        }
     } else {
         validate_memory_facet_manifest(memory_space_id, subject_id, &manifest)
             .map_err(|error| Error::config("memory_facet_manifest_plan", error.to_string()))?;

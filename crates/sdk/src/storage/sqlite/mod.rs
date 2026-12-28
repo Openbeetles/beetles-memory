@@ -25,9 +25,9 @@ use crate::storage::error::{
     StoreOpenReport, StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
 };
 use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
-use crate::storage::sqlite::archive_swap::{
-    replace_exact_scope_via_attach, ExactScopeSwapReport, ExactScopeSwapSpec,
-};
+#[cfg(test)]
+use crate::storage::sqlite::archive_swap::replace_exact_scope_via_attach;
+use crate::storage::sqlite::archive_swap::{ExactScopeSwapReport, ExactScopeSwapSpec};
 use crate::storage::sqlite::capacity::{observe_sqlite_file_sizes, sidecar_path};
 use crate::storage::sqlite::ddl::{install_fresh_schema, SQLITE_APPLICATION_ID};
 use crate::storage::sqlite::maintenance::{
@@ -315,6 +315,7 @@ impl SqliteBackend {
         f(conn)
     }
 
+    #[cfg(test)]
     pub(crate) fn replace_exact_scope_from_staged_sqlite(
         &self,
         staged_db_path: &Path,
@@ -322,6 +323,24 @@ impl SqliteBackend {
     ) -> Result<ExactScopeSwapReport> {
         self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
             replace_exact_scope_via_attach(conn, &self.path, self.capacity, staged_db_path, spec)
+        })
+    }
+
+    pub(crate) fn replace_exact_scope_from_staged_sqlite_with_guard(
+        &self,
+        staged_db_path: &Path,
+        spec: &ExactScopeSwapSpec<'_>,
+        before_publish: impl FnOnce() -> Result<()>,
+    ) -> Result<ExactScopeSwapReport> {
+        self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
+            crate::storage::sqlite::archive_swap::replace_exact_scope_via_attach_with_guard(
+                conn,
+                &self.path,
+                self.capacity,
+                staged_db_path,
+                spec,
+                before_publish,
+            )
         })
     }
 
@@ -337,9 +356,9 @@ impl SqliteBackend {
                 })
                 .map_err(tx_err)?;
             if current.max(0) as u64 != expected_generation {
-                return Err(Error::conflict_code(
+                return Err(Error::conflict(
                     "storage_archive",
-                    "source_changed_during_archive_export",
+                    "source changed during archive export",
                 ));
             }
             f()

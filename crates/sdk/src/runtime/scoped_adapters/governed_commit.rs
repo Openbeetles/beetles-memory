@@ -89,6 +89,7 @@ pub(crate) struct GovernedMutationPlan {
     pub(crate) reconciliation_owned_skill_keys: BTreeSet<String>,
     pub(crate) long_term_control_authority: Option<LongTermControlRevisionAuthorizer>,
     pub(crate) graph_repair_authorized: bool,
+    pub(super) method_transaction_authorized: bool,
     pub(crate) intake_proof:
         Option<crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
 }
@@ -112,6 +113,7 @@ impl GovernedMutationPlan {
             reconciliation_owned_skill_keys: BTreeSet::new(),
             long_term_control_authority: None,
             graph_repair_authorized: false,
+            method_transaction_authorized: false,
             intake_proof: None,
         }
     }
@@ -252,6 +254,32 @@ impl ScopedStoragePlatform {
                     )
                 }
             })?;
+        if matches!(
+            identity.operation_kind(),
+            MemoryMutationOperationKind::VisualMemoryWithdrawal
+                | MemoryMutationOperationKind::RetiredSubjectResidueErase
+        ) {
+            use crate::runtime::soul_store::keys::{
+                validate_composite_result, SubjectSoulDurableOperationResultV1,
+                SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+            };
+            let soul_result = self
+                .storage
+                .get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &key)?
+                .map(|val| {
+                    bm_core::compact_runtime::json::from_value::<
+                            SubjectSoulDurableOperationResultV1,
+                        >(val)
+                        .map_err(|_| {
+                            Error::config_code(
+                                "memory_write_transaction_repair_required",
+                                "invalid_composite_owner_result",
+                            )
+                        })
+                })
+                .transpose()?;
+            validate_composite_result(&receipt, soul_result.as_ref())?;
+        }
         Ok(Some(receipt))
     }
 
@@ -426,14 +454,6 @@ impl ScopedStoragePlatform {
     /// Executes a governed memory transaction over `MemoryStorage`:
     /// 1. Validates runtime budget freshness & idempotency contract/preflight.
     /// 2. Inside ONE consistent `StorageSnapshot`, appends all cross-domain closures
-    ///    (Recall derived refs, Recall owner scope bindings, Control-Plane manifest,
-    ///    Evidence->Soul withdrawal, Perception Soul edges, Procedural source dependents,
-    ///    Transcript control, Runtime skill control).
-    /// 3. Validates all post-image invariants (compaction guard, control-audit closure,
-    ///    evidence address & lifecycle closures, facet post-image, graph manifest post-image,
-    ///    procedural source dependents post-image, continuity capsule collection).
-    /// 4. Synthesizes canonical `sha256_bytes_hex32` events and single-record `IdempotencySpec`.
-    /// 5. Commits atomically via `MemoryStorage::commit`, recovering concurrent identical replays.
     /// Commits a governed graph-repair mutation plan (`graph_repair_authorized = true`),
     /// permitting `allow_missing_before_owners` in `validate_memory_graph_post_image`.
     pub(crate) fn commit_governed_graph_repair_plan(
@@ -505,6 +525,10 @@ impl ScopedStoragePlatform {
             .max(1);
 
         check_duplicate_caller_addresses(&plan.mutations)?;
+        super::evidence_validators::validate_caller_method_transaction_authority(
+            &plan.mutations,
+            plan.idempotency_operation.is_some() || plan.method_transaction_authorized,
+        )?;
 
         let (
             batch,

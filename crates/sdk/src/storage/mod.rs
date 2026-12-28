@@ -222,7 +222,11 @@ impl MemoryStorage {
         self.mounted_engine_id
     }
 
-    #[cfg(test)]
+    #[cfg(all(
+        test,
+        feature = "sqlite-store",
+        feature = "nonproduction-replay-harness"
+    ))]
     pub(crate) fn backend(&self) -> Arc<dyn StorageBackend> {
         Arc::clone(&self.backend)
     }
@@ -300,7 +304,7 @@ impl MemoryStorage {
             .ok_or_else(|| Error::config_code("storage_archive", code))
     }
 
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(all(test, feature = "sqlite-store"))]
     pub(crate) fn replace_exact_scope_from_staged_sqlite(
         &self,
         staged_db_path: &Path,
@@ -308,6 +312,17 @@ impl MemoryStorage {
     ) -> Result<crate::storage::sqlite::archive_swap::ExactScopeSwapReport> {
         self.require_sqlite("staged_sqlite_attach_requires_sqlite_backend")?
             .replace_exact_scope_from_staged_sqlite(staged_db_path, spec)
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn replace_exact_scope_from_staged_sqlite_with_guard(
+        &self,
+        staged_db_path: &Path,
+        spec: &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec<'_>,
+        before_publish: impl FnOnce() -> Result<()>,
+    ) -> Result<crate::storage::sqlite::archive_swap::ExactScopeSwapReport> {
+        self.require_sqlite("staged_sqlite_attach_requires_sqlite_backend")?
+            .replace_exact_scope_from_staged_sqlite_with_guard(staged_db_path, spec, before_publish)
     }
 
     #[cfg(feature = "sqlite-store")]
@@ -363,6 +378,7 @@ impl MemoryStorage {
         self.backend.repair_sqlite(domain_hook)
     }
 
+    #[cfg(all(test, feature = "sqlite-store"))]
     pub(crate) fn repair_sqlite_offline(
         config: &StoreBackendConfig,
         domain_hook: Option<&dyn DomainMaintenanceHook>,
@@ -391,6 +407,7 @@ impl MemoryStorage {
         self.backend.compact_sqlite()
     }
 
+    #[cfg(all(test, feature = "sqlite-store"))]
     pub(crate) fn compact_sqlite_offline(
         config: &StoreBackendConfig,
         domain_hook: Option<&dyn DomainMaintenanceHook>,

@@ -518,7 +518,7 @@ impl ScopedStoragePlatform {
             subject_authority: self.subject_authority.clone(),
             event_scope: self.event_scope.clone(),
             transaction_mutex: Arc::new(Mutex::new(())),
-            learning_wake_registry: Arc::clone(&self.learning_wake_registry),
+            learning_wake_registry: Arc::default(),
             governance_current_binding: Arc::clone(&self.governance_current_binding),
             mount_cursor_seed: Arc::clone(&self.mount_cursor_seed),
         };

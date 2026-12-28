@@ -451,9 +451,7 @@ pub(crate) fn control_procedural_producer(
             receipt,
             queued_reconciliation,
         } => {
-            let report = storage
-                .commit(batch)
-                .map_err(super::map_sqlite_busy_error)?;
+            let report = storage.commit(batch)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 return storage.with_snapshot(|snap| {
                     read_replayed_binding_in_snapshot(

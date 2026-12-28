@@ -104,6 +104,7 @@ pub(crate) fn search_message_manifest_key(locator: &TranscriptLocator) -> String
     )
 }
 
+#[cfg(feature = "sqlite-store")]
 pub(crate) fn decode_term_digest_16(hex32: &str) -> Result<[u8; 16]> {
     if hex32.len() != 32 {
         return Err(Error::config(
@@ -121,6 +122,7 @@ pub(crate) fn decode_term_digest_16(hex32: &str) -> Result<[u8; 16]> {
     Ok(out)
 }
 
+#[cfg(feature = "sqlite-store")]
 fn decode_hex_nibble(byte: u8) -> Result<u8> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),

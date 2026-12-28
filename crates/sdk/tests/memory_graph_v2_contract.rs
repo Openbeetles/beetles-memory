@@ -66,9 +66,9 @@ fn tamper_delete_legacy_owner(
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot fixture");
-    snapshot
-        .json_docs
-        .retain(|doc| doc.namespace != "long_term" || doc.key != key);
+    if let Some(docs) = snapshot.json.get_mut("long_term") {
+        docs.remove(&key);
+    }
     platform
         .replay_harness()
         .import_store_snapshot(&snapshot)
@@ -122,10 +122,14 @@ fn graph_docs(platform: &MemoryStoreHandle) -> Vec<(String, String, String)> {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot")
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| doc.namespace.starts_with("memory_graph_"))
-        .map(|doc| (doc.namespace, doc.key, doc.value.to_string()))
+        .filter(|(namespace, _)| namespace.starts_with("memory_graph_"))
+        .flat_map(|(namespace, entries)| {
+            entries
+                .into_iter()
+                .map(move |(key, value)| (namespace.clone(), key, value.to_string()))
+        })
         .collect::<Vec<_>>();
     docs.sort();
     docs
@@ -542,17 +546,17 @@ fn graph_v2_write_binds_governed_owners_and_exactly_replaces_scope_closure() {
         "memory_graph_backlink_memberships",
     ] {
         assert!(snapshot
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == namespace));
+            .json
+            .get(namespace)
+            .is_some_and(|docs| !docs.is_empty()));
     }
-    let manifest_doc = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "memory_graph_manifests")
+    let manifest_val = snapshot
+        .json
+        .get("memory_graph_manifests")
+        .and_then(|docs| docs.values().next())
         .expect("manifest doc");
     let manifest: MemoryGraphScopeManifest =
-        serde_json::from_value(manifest_doc.value.clone()).expect("manifest v2");
+        serde_json::from_value(manifest_val.clone()).expect("manifest v2");
     assert_eq!(manifest.schema_version, MEMORY_GRAPH_SCHEMA_VERSION);
     assert_eq!(manifest.manifest_generation, 1);
     assert_eq!(manifest.node_count, 2);
@@ -765,11 +769,12 @@ fn subject_restricted_neighbor_is_exact_zero_before_graph_expansion() {
         .replay_harness()
         .export_store_snapshot()
         .expect("pre-visibility graph snapshot")
-        .json_docs
+        .json
+        .remove("memory_graph_node_memberships")
         .into_iter()
-        .filter(|doc| doc.namespace == "memory_graph_node_memberships")
-        .map(|doc| {
-            serde_json::from_value::<MemoryGraphNodeMembership>(doc.value)
+        .flat_map(|docs| docs.into_values())
+        .map(|value| {
+            serde_json::from_value::<MemoryGraphNodeMembership>(value)
                 .expect("typed graph membership")
         })
         .filter(|membership| membership.owner_ref.owner_id == restricted_id)
@@ -798,11 +803,12 @@ fn subject_restricted_neighbor_is_exact_zero_before_graph_expansion() {
         .replay_harness()
         .export_store_snapshot()
         .expect("post-visibility graph snapshot")
-        .json_docs
+        .json
+        .remove("memory_graph_node_memberships")
         .into_iter()
-        .filter(|doc| doc.namespace == "memory_graph_node_memberships")
-        .map(|doc| {
-            serde_json::from_value::<MemoryGraphNodeMembership>(doc.value)
+        .flat_map(|docs| docs.into_values())
+        .map(|value| {
+            serde_json::from_value::<MemoryGraphNodeMembership>(value)
                 .expect("typed graph membership")
         })
         .collect::<Vec<_>>();
@@ -986,11 +992,12 @@ fn cross_subject_long_term_cascade_preserves_other_subject_private_evidence_owne
         .replay_harness()
         .export_store_snapshot()
         .expect("post-cascade snapshot")
-        .json_docs
+        .json
+        .remove("memory_graph_node_memberships")
         .into_iter()
-        .filter(|doc| doc.namespace == "memory_graph_node_memberships")
-        .map(|doc| {
-            serde_json::from_value::<MemoryGraphNodeMembership>(doc.value)
+        .flat_map(|docs| docs.into_values())
+        .map(|value| {
+            serde_json::from_value::<MemoryGraphNodeMembership>(value)
                 .expect("typed graph membership")
         })
         .collect::<Vec<_>>();
@@ -1180,9 +1187,9 @@ fn typed_head_and_material_revision_drift_fail_closed_in_recall_eval_and_project
                     )
                     .expect("head docs")
                     .into_iter()
-                    .find(|doc| doc.key == key)
-                    .map(|doc| {
-                        serde_json::from_value::<LongTermMemoryHeadManifest>(doc.value)
+                    .find(|(doc_key, _)| *doc_key == key)
+                    .map(|(_, value)| {
+                        serde_json::from_value::<LongTermMemoryHeadManifest>(value)
                             .expect("typed head")
                     })
                     .expect("target head");
@@ -1211,9 +1218,9 @@ fn typed_head_and_material_revision_drift_fail_closed_in_recall_eval_and_project
                     )
                     .expect("material docs")
                     .into_iter()
-                    .find(|doc| doc.key == key)
-                    .map(|doc| {
-                        serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+                    .find(|(doc_key, _)| *doc_key == key)
+                    .map(|(_, value)| {
+                        serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                             .expect("typed material")
                     })
                     .expect("target material");
@@ -1384,18 +1391,18 @@ fn graph_node_identity_is_independent_from_its_typed_governed_owner() {
         .expect("write graph node with independent owner identity");
     assert!(report.accepted, "{:?}", report.gate_failures);
 
-    let membership_doc = platform
+    let membership_val = platform
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot")
-        .json_docs
+        .json
+        .remove("memory_graph_node_memberships")
         .into_iter()
-        .find(|doc| {
-            doc.namespace == "memory_graph_node_memberships" && doc.value["node_id"] == node_id
-        })
+        .flat_map(|docs| docs.into_values())
+        .find(|value| value["node_id"] == node_id)
         .expect("independent node membership");
     let membership: MemoryGraphNodeMembership =
-        serde_json::from_value(membership_doc.value).expect("node membership");
+        serde_json::from_value(membership_val).expect("node membership");
     assert_eq!(membership.node_id, node_id);
     assert_eq!(
         membership.owner_ref,

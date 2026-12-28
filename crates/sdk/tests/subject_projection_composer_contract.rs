@@ -371,8 +371,8 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("read visibility control revisions")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed visibility control revision")
         })
         .find(|revision| {
@@ -442,8 +442,8 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("read HiddenFromSubjects successor transition")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed visibility transition")
         })
         .find(|revision| {

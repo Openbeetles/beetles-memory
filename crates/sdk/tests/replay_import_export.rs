@@ -142,8 +142,8 @@ fn continuity_import_preserves_soul_private_without_public_delivery_or_graph_mem
         .read_json_namespace("long_term_version_materials")
         .expect("target immutable long-term materials")
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .expect("typed long-term material")
         })
         .find(|material| material.owner_ref.owner_id == owner_id && material.owner_revision == 2)
@@ -152,15 +152,15 @@ fn continuity_import_preserves_soul_private_without_public_delivery_or_graph_mem
         imported_owner.privacy_class,
         MemoryPrivacyClass::SoulPrivate
     );
-    let imported_facet = target_platform
+    let (_, imported_facet_value) = target_platform
         .replay_harness()
         .read_json_namespace("memory_facet_indexes")
         .expect("target facet indexes")
         .into_iter()
-        .find(|doc| doc.value["owner_ref"]["owner_id"].as_str() == Some(owner_id.as_str()))
+        .find(|(_, value)| value["owner_ref"]["owner_id"].as_str() == Some(owner_id.as_str()))
         .expect("private owner facet preserved");
     assert_eq!(
-        imported_facet.value["privacy"].as_str(),
+        imported_facet_value["privacy"].as_str(),
         Some("soul_private")
     );
     assert!(target_platform
@@ -168,17 +168,18 @@ fn continuity_import_preserves_soul_private_without_public_delivery_or_graph_mem
         .read_json_namespace("memory_facet_postings")
         .expect("target facet postings")
         .into_iter()
-        .all(|doc| !serde_json::to_string(&doc.value)
+        .all(|(_, value)| !serde_json::to_string(&value)
             .expect("serialize posting")
             .contains(&owner_id)));
     assert!(target_platform
         .replay_harness()
         .export_store_snapshot()
         .expect("target graph closure")
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| doc.namespace.starts_with("memory_graph_"))
-        .all(|doc| !serde_json::to_string(&doc.value)
+        .filter(|(namespace, _)| namespace.starts_with("memory_graph_"))
+        .flat_map(|(_, docs)| docs.into_values())
+        .all(|value| !serde_json::to_string(&value)
             .expect("serialize graph document")
             .contains(&owner_id)));
 

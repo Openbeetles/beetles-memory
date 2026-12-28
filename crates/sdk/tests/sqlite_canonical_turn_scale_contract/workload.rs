@@ -124,7 +124,7 @@ fn production_seeded_small_subject_archive_round_trips_after_governed_writes() {
     drop((first, second));
     let store = handle(&path);
     let opened = store.open_report().sqlite.unwrap();
-    assert!(!opened.created && opened.database_pages_read > 0);
+    assert!(!opened.created && opened.main_file_bytes > 0);
     let conv = format!("conversation-{}", last.0);
     let chat = workload_chat(last.0);
     let reopened = mount(store, &chat, Some(&conv));
@@ -258,7 +258,7 @@ fn sealed_subject_stream(policy: MemorySpacePrivateMaterialPolicy) {
     let mut progress = None;
     let source_sequence = Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap()
-        .query_row("SELECT max(sequence) FROM bm_event_log", [], |row| {
+        .query_row("SELECT max(seq) FROM bm_events", [], |row| {
             row.get::<_, i64>(0)
         })
         .unwrap();
@@ -402,16 +402,20 @@ fn compare_public_workload_events(
     let target = Connection::open_with_flags(restored, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut originals = source
         .prepare(
-            "SELECT event_id, event_json FROM bm_scoped_events
-        WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 AND sequence<=?3
-        AND json_extract(event_json,'$.plane') IN ('archive_recall_addresses',
-          'long_term_extraction_state') ORDER BY sequence",
+            "SELECT event_id, payload_json FROM bm_events
+        WHERE memory_space_id=?1 AND subject_id=?2
+        AND json_extract(payload_json,'$.scope.physical_owning_scope.kind')='subject'
+        AND seq<=?3
+        AND json_extract(payload_json,'$.plane') IN ('archive_recall_addresses',
+          'long_term_extraction_state') ORDER BY seq",
         )
         .unwrap();
     let mut copies = target
         .prepare(
-            "SELECT event_id, event_json FROM bm_scoped_events
-        WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 ORDER BY sequence",
+            "SELECT event_id, payload_json FROM bm_events
+        WHERE memory_space_id=?1 AND subject_id=?2
+        AND json_extract(payload_json,'$.scope.physical_owning_scope.kind')='subject'
+        ORDER BY seq",
         )
         .unwrap();
     let mut original = originals

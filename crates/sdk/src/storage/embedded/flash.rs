@@ -7,12 +7,12 @@ use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::storage::config::StoreCapacityBudget;
+use crate::storage::config::{budget_error, StoreCapacityBudget};
 use crate::storage::embedded::storage_io::EmbeddedStorageIo;
 use crate::storage::embedded::wal::{
     apply_redo_records, decode_compact_snapshot, decode_wal_stream, encode_compact_snapshot,
-    encode_wal_frame, EmbeddedRedoWal, LiveBlobMap, SNAPSHOT_FILE, SNAPSHOT_STAGING_FILE,
-    WAL_IDLE_CHECKPOINT_BYTES, WAL_IDLE_CHECKPOINT_FRAMES, WAL_LOG_FILE,
+    encode_wal_frame, EmbeddedRedoRecord, EmbeddedRedoWal, LiveBlobMap, SNAPSHOT_FILE,
+    SNAPSHOT_STAGING_FILE, WAL_IDLE_CHECKPOINT_BYTES, WAL_IDLE_CHECKPOINT_FRAMES, WAL_LOG_FILE,
 };
 use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 use crate::storage::types::MemoryStoreEvent;
@@ -33,12 +33,26 @@ struct FlashManifest {
 
 pub(crate) struct LoadedFlashState {
     pub snapshot_epoch: u64,
+    pub wal_frames: usize,
+    pub wal_bytes: usize,
     pub json: BTreeMap<(String, String), Box<[u8]>>,
     pub live_blobs: LiveBlobMap,
     pub events: Vec<MemoryStoreEvent>,
-    pub wal_frames: usize,
-    pub wal_bytes: usize,
     pub recovered_truncated_tail: bool,
+}
+
+pub(crate) struct FlashDurabilityState<'a> {
+    pub snapshot_epoch: &'a mut u64,
+    pub wal_frames: &'a mut usize,
+    pub wal_bytes: &'a mut usize,
+    pub json: &'a mut BTreeMap<(String, String), Box<[u8]>>,
+    pub live_blobs: &'a mut LiveBlobMap,
+    pub events: &'a mut Vec<MemoryStoreEvent>,
+}
+
+enum FlashCommitMode {
+    WalAppend,
+    SnapshotCommit,
 }
 
 pub(crate) struct EmbeddedFlashStore {
@@ -65,6 +79,8 @@ impl EmbeddedFlashStore {
     }
 
     fn load_or_initialize(&self) -> Result<LoadedFlashState> {
+        self.io.remove_file_if_present(MANIFEST_STAGING_FILE)?;
+        self.io.remove_file_if_present(SNAPSHOT_STAGING_FILE)?;
         let max_manifest = 4096;
         match self.io.read_file_optional(MANIFEST_FILE, max_manifest)? {
             None => {
@@ -89,11 +105,11 @@ impl EmbeddedFlashStore {
                 )?;
                 Ok(LoadedFlashState {
                     snapshot_epoch: 0,
+                    wal_frames: 0,
+                    wal_bytes: 0,
                     json: BTreeMap::new(),
                     live_blobs: BTreeMap::new(),
                     events: Vec::new(),
-                    wal_frames: 0,
-                    wal_bytes: 0,
                     recovered_truncated_tail: false,
                 })
             }
@@ -108,12 +124,13 @@ impl EmbeddedFlashStore {
                         "unsupported_store_schema_version",
                     ));
                 }
-                let snap_limit = self.capacity.snapshot_max_bytes.max(256 * 1024);
-                let (snapshot_epoch, mut json, mut live_blobs, mut events) =
-                    match self.io.read_file_optional(SNAPSHOT_FILE, snap_limit)? {
-                        Some(bytes) => decode_compact_snapshot(&bytes, FLASH_STAGE)?,
-                        None => (0, BTreeMap::new(), BTreeMap::new(), Vec::new()),
-                    };
+                let (snapshot_epoch, mut json, mut live_blobs, mut events) = match self
+                    .io
+                    .read_file_optional(SNAPSHOT_FILE, self.snap_limit())?
+                {
+                    Some(bytes) => decode_compact_snapshot(&bytes, FLASH_STAGE)?,
+                    None => (0, BTreeMap::new(), BTreeMap::new(), Vec::new()),
+                };
 
                 let mut wal_frames = 0usize;
                 let mut wal_bytes = 0usize;
@@ -121,10 +138,11 @@ impl EmbeddedFlashStore {
 
                 if let Some(wal_raw) = self
                     .io
-                    .read_file_optional(WAL_LOG_FILE, snap_limit.saturating_mul(2))?
+                    .read_file_optional(WAL_LOG_FILE, self.wal_read_limit())?
                 {
                     let replay = decode_wal_stream(&wal_raw)?;
                     recovered_truncated_tail = replay.truncated_tail;
+                    wal_bytes = replay.valid_bytes;
                     for frame in &replay.frames {
                         if frame.base_snapshot_epoch == snapshot_epoch {
                             apply_redo_records(
@@ -136,18 +154,17 @@ impl EmbeddedFlashStore {
                             wal_frames += 1;
                         }
                     }
-                    wal_bytes = replay.valid_bytes;
                     if recovered_truncated_tail {
                         let next_epoch = snapshot_epoch.saturating_add(1);
                         self.write_snapshot_atomic(next_epoch, &json, &live_blobs, &events)?;
                         let _ = self.cleanup_after_snapshot(&live_blobs);
                         return Ok(LoadedFlashState {
                             snapshot_epoch: next_epoch,
+                            wal_frames: 0,
+                            wal_bytes: 0,
                             json,
                             live_blobs,
                             events,
-                            wal_frames: 0,
-                            wal_bytes: 0,
                             recovered_truncated_tail: true,
                         });
                     }
@@ -159,11 +176,11 @@ impl EmbeddedFlashStore {
 
                 Ok(LoadedFlashState {
                     snapshot_epoch,
+                    wal_frames,
+                    wal_bytes,
                     json,
                     live_blobs,
                     events,
-                    wal_frames,
-                    wal_bytes,
                     recovered_truncated_tail,
                 })
             }
@@ -235,20 +252,141 @@ impl EmbeddedFlashStore {
         Ok(Some(payload.to_vec()))
     }
 
-    pub(crate) fn append_wal(
-        &self,
-        base_snapshot_epoch: u64,
-        wal: &EmbeddedRedoWal,
-    ) -> Result<usize> {
-        let frame = encode_wal_frame(base_snapshot_epoch, wal)?;
-        let len = frame.len();
-        self.io
-            .append_file_durable(WAL_LOG_FILE, &frame, self.fsync)?;
-        Ok(len)
+    pub(crate) fn snap_limit(&self) -> usize {
+        self.capacity.snapshot_max_bytes.max(256 * 1024)
+    }
+
+    pub(crate) fn wal_read_limit(&self) -> usize {
+        self.snap_limit().saturating_mul(2)
     }
 
     pub(crate) fn should_checkpoint(wal_frames: usize, wal_bytes: usize) -> bool {
-        wal_frames >= WAL_IDLE_CHECKPOINT_FRAMES || wal_bytes >= WAL_IDLE_CHECKPOINT_BYTES
+        wal_frames >= WAL_IDLE_CHECKPOINT_FRAMES
+            || (wal_frames >= 2 && wal_bytes >= WAL_IDLE_CHECKPOINT_BYTES)
+    }
+
+    fn write_staged_blobs(&self, staged_blobs: &[(String, String, Vec<u8>)]) -> Result<()> {
+        for (ns, k, bytes) in staged_blobs {
+            self.write_blob(ns, k, bytes)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_snapshot_replacement(
+        &self,
+        snapshot_epoch: &mut u64,
+        wal_frames: &mut usize,
+        wal_bytes: &mut usize,
+        json: &BTreeMap<(String, String), Box<[u8]>>,
+        live_blobs: &LiveBlobMap,
+        events: &[MemoryStoreEvent],
+    ) -> Result<()> {
+        let next_epoch = snapshot_epoch.saturating_add(1);
+        self.write_snapshot_atomic(next_epoch, json, live_blobs, events)?;
+        *snapshot_epoch = next_epoch;
+        *wal_frames = 0;
+        *wal_bytes = 0;
+        let _ = self.cleanup_after_snapshot(live_blobs);
+        Ok(())
+    }
+
+    /// Converged 2-state durability transition (`WalAppend` or `SnapshotCommit`):
+    /// 1. Validates projected post-commit snapshot `<= snap_limit()` before any disk write across
+    ///    both modes, ensuring truncated-tail crash recovery and future deletes never wedge.
+    /// 2. Bounds `wal.log <= wal_read_limit()` and clears stale `wal.log` when `wal_frames == 0`.
+    /// 3. In `SnapshotCommit`, writes staged blobs before atomic `snap.b` replacement and runs
+    ///    `cleanup_after_snapshot` against post-commit `live_blobs` so in-flight blobs are kept.
+    pub(crate) fn persist_and_apply_commit(
+        &self,
+        tx_id: &str,
+        staged_blobs: &[(String, String, Vec<u8>)],
+        records: &mut Vec<EmbeddedRedoRecord>,
+        state: &mut FlashDurabilityState<'_>,
+    ) -> Result<()> {
+        for (namespace, key, bytes) in staged_blobs {
+            let (rel_path, _) = Self::blob_address(namespace, key, bytes);
+            records.push(EmbeddedRedoRecord::PutBlob {
+                namespace: namespace.clone(),
+                key: key.clone(),
+                rel_path,
+                byte_len: bytes.len(),
+            });
+        }
+        let (mut nj, mut nb, mut ne) = (
+            state.json.clone(),
+            state.live_blobs.clone(),
+            state.events.clone(),
+        );
+        apply_redo_records(&mut nj, &mut nb, &mut ne, records);
+        let next_epoch = state.snapshot_epoch.saturating_add(1);
+        let snap = self.encode_bounded_snapshot(next_epoch, &nj, &nb, &ne)?;
+
+        let wal = EmbeddedRedoWal {
+            transaction_id: tx_id.to_string(),
+            records: records.clone(),
+        };
+        let frame = encode_wal_frame(*state.snapshot_epoch, &wal)?;
+        let next_wal_frames = state.wal_frames.saturating_add(1);
+        let next_wal_bytes = state.wal_bytes.saturating_add(frame.len());
+        let mode = if frame.len() > self.wal_read_limit()
+            || next_wal_bytes > self.wal_read_limit()
+            || Self::should_checkpoint(next_wal_frames, next_wal_bytes)
+        {
+            FlashCommitMode::SnapshotCommit
+        } else {
+            FlashCommitMode::WalAppend
+        };
+
+        match mode {
+            FlashCommitMode::SnapshotCommit => {
+                self.write_staged_blobs(staged_blobs)?;
+                self.io.write_file_atomic(
+                    SNAPSHOT_STAGING_FILE,
+                    SNAPSHOT_FILE,
+                    &snap,
+                    self.fsync,
+                )?;
+                *state.snapshot_epoch = next_epoch;
+                *state.wal_frames = 0;
+                *state.wal_bytes = 0;
+                *state.json = nj;
+                *state.live_blobs = nb;
+                *state.events = ne;
+                let _ = self.cleanup_after_snapshot(state.live_blobs);
+            }
+            FlashCommitMode::WalAppend => {
+                if *state.wal_frames == 0 {
+                    self.io.remove_file_if_present(WAL_LOG_FILE)?;
+                }
+                self.write_staged_blobs(staged_blobs)?;
+                self.io
+                    .append_file_durable(WAL_LOG_FILE, &frame, self.fsync)?;
+                *state.wal_frames = next_wal_frames;
+                *state.wal_bytes = next_wal_bytes;
+                *state.json = nj;
+                *state.live_blobs = nb;
+                *state.events = ne;
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_bounded_snapshot(
+        &self,
+        next_epoch: u64,
+        json: &BTreeMap<(String, String), Box<[u8]>>,
+        live_blobs: &LiveBlobMap,
+        events: &[MemoryStoreEvent],
+    ) -> Result<Vec<u8>> {
+        let snap = encode_compact_snapshot(next_epoch, json, live_blobs, events)?;
+        if snap.len() > self.snap_limit() {
+            return Err(budget_error(format!(
+                "embedded snapshot bytes {} exceed {}",
+                snap.len(),
+                self.snap_limit()
+            )));
+        }
+        Ok(snap)
     }
 
     /// Atomically persist the new snapshot epoch to `snap.b`. Callers MUST advance in-memory
@@ -260,7 +398,7 @@ impl EmbeddedFlashStore {
         live_blobs: &LiveBlobMap,
         events: &[MemoryStoreEvent],
     ) -> Result<()> {
-        let snap = encode_compact_snapshot(next_epoch, json, live_blobs, events)?;
+        let snap = self.encode_bounded_snapshot(next_epoch, json, live_blobs, events)?;
         self.io
             .write_file_atomic(SNAPSHOT_STAGING_FILE, SNAPSHOT_FILE, &snap, self.fsync)?;
         Ok(())

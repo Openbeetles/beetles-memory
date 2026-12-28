@@ -191,8 +191,10 @@ fn compare_events(
     runtime: &MemoryRuntime,
     expected: &BTreeSet<String>,
 ) -> u64 {
-    const SCOPE_EVENTS: &str = "SELECT event_id,event_json FROM bm_scoped_events
-        WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 ORDER BY sequence";
+    const SCOPE_EVENTS: &str = "SELECT event_id,payload_json FROM bm_events
+        WHERE memory_space_id=?1 AND subject_id=?2
+        AND json_extract(payload_json,'$.scope.physical_owning_scope.kind')='subject'
+        ORDER BY seq";
     let original = read_only(source);
     let target = read_only(restored);
     let scope = [runtime.memory_space_id(), runtime.subject_id()];
@@ -306,10 +308,7 @@ fn production_stream_matches_whole_archive_and_reopens_canonical_sources() {
     compare_events(&fixture.db(), &target, &runtime, &expected);
     let mounted = open(&target, Some(CONVERSATION));
     let loaded = whole(&mounted);
-    assert_eq!(
-        original["snapshot"]["json_docs"],
-        loaded["snapshot"]["json_docs"]
-    );
+    assert_eq!(original["snapshot"]["json"], loaded["snapshot"]["json"]);
     assert_eq!(original["snapshot"]["blobs"], loaded["snapshot"]["blobs"]);
     assert_eq!(original["root"]["scope"], loaded["root"]["scope"]);
     assert_eq!(replay(&mounted), approved_text);
@@ -325,7 +324,7 @@ fn public_stream_preserves_the_whole_public_archive_without_disclosing_transcrip
     commit(&other, 1, FOREIGN);
 
     let policy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
-    let mut original = whole_with_policy(&runtime, policy);
+    let original = whole_with_policy(&runtime, policy);
     let expected = event_ids(&original);
     let mut selected = request(&runtime);
     selected.private_material_policy = policy;
@@ -363,21 +362,13 @@ fn public_stream_preserves_the_whole_public_archive_without_disclosing_transcrip
     let reopened = open(&target, Some(CONVERSATION));
     // New-store timestamps belong to the destination. Establish them
     // independently of the export under test, including a cross-second restore.
-    let (created, opened): (i64, i64) = read_only(&target)
-        .query_row(
-            "SELECT json_extract(manifest_json,'$.created_at_unix_secs'),
-                    json_extract(manifest_json,'$.last_opened_at_unix_secs') FROM bm_schema",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let created: i64 = read_only(&target)
+        .query_row("SELECT created_at FROM bm_meta WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     let created = u64::try_from(created).unwrap();
-    let opened = u64::try_from(opened).unwrap();
     assert!((before_restore..=after_restore).contains(&created));
-    assert!((created..=now()).contains(&opened));
-    let manifest = &mut original["snapshot"]["schema_manifest"];
-    manifest["created_at_unix_secs"] = created.into();
-    manifest["last_opened_at_unix_secs"] = opened.into();
     assert_eq!(original, whole_with_policy(&reopened, policy));
     assert!(replay(&reopened).is_empty());
     assert_eq!(replay(&runtime), [RAW]);
@@ -546,12 +537,12 @@ fn production_stream_restores_more_than_32_mib_of_approved_history() {
     let mut ids = event_ids(&baseline);
     let connection = read_only(&fixture.db());
     let mut sequence: i64 = connection
-        .query_row("SELECT max(sequence) FROM bm_event_log", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT max(seq) FROM bm_events", [], |row| row.get(0))
         .unwrap();
-    let mut lookup=connection.prepare("SELECT sequence,event_id,octet_length(event_json),json_extract(event_json,'$.payload.operation')
-        FROM bm_scoped_events WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 AND sequence>?3 ORDER BY sequence").unwrap();
+    let mut lookup=connection.prepare("SELECT seq,event_id,octet_length(payload_json),json_extract(payload_json,'$.payload.operation')
+        FROM bm_events WHERE memory_space_id=?1 AND subject_id=?2
+        AND json_extract(payload_json,'$.scope.physical_owning_scope.kind')='subject'
+        AND seq>?3 ORDER BY seq").unwrap();
     let mut history_bytes = 0u64;
     let mut next_progress = 8 * MIB;
     let start = Instant::now();

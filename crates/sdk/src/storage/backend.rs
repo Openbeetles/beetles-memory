@@ -26,8 +26,8 @@ use crate::storage::transcript_index::{
     CatalogWindowQuery, MessageIndexWindowHit, MessageIndexWindowQuery,
 };
 use crate::storage::types::{
-    IdempotencySpec, MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch,
-    WriteCommitReport, WritePrivilege,
+    IdempotencySpec, MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition,
+    StoreEventScope, StoreSnapshot, WriteBatch, WriteCommitReport, WritePrivilege,
 };
 
 pub(crate) const STORAGE_TX_STAGE: &str = "storage_transaction";
@@ -404,7 +404,7 @@ pub(crate) fn evaluate_existing_idempotency(
     })?;
     if existing.identity != spec.receipt.identity || existing.intent_digest != spec.intent_digest {
         return Err(Error::conflict_code(
-            STORAGE_TX_STAGE,
+            "memory_mutation_operation_conflict",
             "idempotency_intent_digest_conflict",
         ));
     }
@@ -440,6 +440,91 @@ pub(crate) fn enforce_receipt_quota(
                 "mutation receipt count {} exceeds quota {}",
                 next_count, max_receipts
             )));
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when `batch` appends only read-only observational `replay` lifecycle
+/// audit events in system scope (zero KV/blob/delete mutations, preconditions, or receipts).
+/// Observational replay events persist to the event log without advancing logical store
+/// `generation`, so concurrent read-only `HostUi` replays do not conflict with mounted
+/// archive imports or OCC transactions.
+pub(crate) fn is_observational_replay_batch(batch: &WriteBatch) -> bool {
+    if batch.idempotency.is_some() || !batch.preconditions.is_empty() || batch.mutations.is_empty()
+    {
+        return false;
+    }
+    let replay = bm_core::runtime::RuntimeLifecycleOperation::Replay.as_str();
+    let system_scope = StoreEventScope::system(replay);
+    batch.mutations.iter().all(|m| match m {
+        Mutation::AppendEvent(ev) => {
+            ev.kind == MemoryStoreEventKind::RuntimeLifecycle
+                && ev.scope == system_scope
+                && ev.plane == "runtime_lifecycle"
+                && ev.record_key == replay
+                && ev.payload.get("operation").map(String::as_str) == Some(replay)
+                && ev.payload.get("runtime_operation").map(String::as_str) == Some(replay)
+        }
+        _ => false,
+    })
+}
+
+/// Single-source OCC precondition verifier shared by in-memory and embedded backends.
+pub(crate) fn verify_preconditions(
+    preconditions: &[crate::storage::types::Precondition],
+    mut has_json: impl FnMut(&str, &str) -> bool,
+    mut get_json: impl FnMut(&str, &str) -> Result<Option<Value>>,
+    mut count_json_prefix: impl FnMut(&str, &str) -> usize,
+    mut has_blob: impl FnMut(&str, &str) -> bool,
+    mut blob_sha256: impl FnMut(&str, &str) -> Result<Option<[u8; 32]>>,
+) -> Result<()> {
+    use crate::storage::types::Precondition;
+    for pre in preconditions {
+        match pre {
+            Precondition::JsonAbsent { namespace, key } if has_json(namespace, key) => {
+                return Err(Error::conflict_code(
+                    STORAGE_TX_STAGE,
+                    "precondition_json_not_absent",
+                ));
+            }
+            Precondition::JsonExact {
+                namespace,
+                key,
+                expected,
+            } if get_json(namespace, key)?.as_ref() != Some(expected) => {
+                return Err(Error::conflict_code(
+                    STORAGE_TX_STAGE,
+                    "precondition_json_mismatch",
+                ));
+            }
+            Precondition::JsonPrefixCount {
+                namespace,
+                prefix,
+                expected_count,
+            } if count_json_prefix(namespace, prefix) != *expected_count => {
+                return Err(Error::conflict_code(
+                    STORAGE_TX_STAGE,
+                    "precondition_prefix_count_mismatch",
+                ));
+            }
+            Precondition::BlobAbsent { namespace, key } if has_blob(namespace, key) => {
+                return Err(Error::conflict_code(
+                    STORAGE_TX_STAGE,
+                    "precondition_blob_not_absent",
+                ));
+            }
+            Precondition::BlobExactSha256 {
+                namespace,
+                key,
+                expected_sha256,
+            } if blob_sha256(namespace, key)?.as_ref() != Some(expected_sha256) => {
+                return Err(Error::conflict_code(
+                    STORAGE_TX_STAGE,
+                    "precondition_blob_digest_mismatch",
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())

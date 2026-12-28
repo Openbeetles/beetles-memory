@@ -571,6 +571,14 @@ impl TranscriptStore {
                 staged_receipt = Some(spec.receipt.clone());
                 batch = batch.with_idempotency(spec);
             }
+            super::append_transcript_write_events(
+                snap,
+                &intent.key,
+                subject_id,
+                "conversation_transcript_begin",
+                now_secs,
+                &mut batch,
+            )?;
             let report = TranscriptBeginTurnReport {
                 meta: meta.for_turn_report(&header),
                 header,

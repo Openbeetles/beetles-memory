@@ -341,14 +341,7 @@ impl ScopedStoragePlatform {
         let mut total_bytes = 0usize;
         let mut out = Vec::with_capacity(docs.len());
         for (k, v) in docs {
-            if namespace == crate::storage::schema::SUBJECT_AUTHORITY_NAMESPACE {
-                crate::runtime::subject_authority_store::validate_subject_authority_entry(&k, &v)?;
-            } else if !v.is_object() {
-                return Err(Error::config(
-                    STAGE,
-                    format!("json document {namespace}:{k} must be an object"),
-                ));
-            }
+            super::json_admission::admit_store_json_document(namespace, &k, &v, STAGE)?;
             let encoded_len = bm_core::compact_runtime::json::to_vec(&v)
                 .map_err(|e| Error::config(STAGE, e.to_string()))?
                 .len();
@@ -367,14 +360,33 @@ impl ScopedStoragePlatform {
     }
 
     pub fn read_json_namespace(&self, namespace: &str) -> Result<Vec<(String, Value)>> {
-        self.storage().list_json_prefix(namespace, "")
+        const STAGE: &str = "store_json_namespace_read";
+        if lookup_json_namespace(namespace).is_none() {
+            return Err(Error::config(
+                STAGE,
+                format!("unknown or forbidden json namespace: {namespace}"),
+            ));
+        }
+        let rows = self.storage().list_json_prefix(namespace, "")?;
+        for (k, v) in &rows {
+            super::json_admission::admit_store_json_document(namespace, k, v, STAGE)?;
+        }
+        Ok(rows)
     }
 
     pub fn export_store_snapshot(&self) -> Result<StoreSnapshot> {
-        self.storage().export_snapshot()
+        const STAGE: &str = "store_snapshot_export";
+        let snapshot = self.storage().export_snapshot()?;
+        for (ns, docs) in &snapshot.json {
+            for (k, v) in docs {
+                super::json_admission::admit_store_json_document(ns, k, v, STAGE)?;
+            }
+        }
+        Ok(snapshot)
     }
 
     pub fn import_store_snapshot(&self, snapshot: &StoreSnapshot) -> Result<()> {
+        super::json_admission::validate_store_snapshot_for_import(snapshot, self.capacity())?;
         self.storage().replace_snapshot(snapshot.clone())
     }
 
@@ -718,6 +730,7 @@ impl ScopedStoragePlatform {
         gplan.privilege = pending.batch.privilege;
         gplan.runtime_budget = Some(runtime_budget.clone());
         gplan.timestamp_unix_secs = Some(now_secs);
+        gplan.method_transaction_authorized = true;
         match self.commit_governed_mutation_plan(gplan) {
             Ok(_) => Ok(pending.after_job),
             Err(err) if err.class() == Some(ErrorClass::Conflict) => {

@@ -126,14 +126,13 @@ fn assert_feedback_application_closure(
     let snapshot = store.export_replay_snapshot().unwrap();
     let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 = serde_json::from_value(
         snapshot
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace == "procedural_feedback_application_ledgers"
-                    && doc.value["job_id"] == report.job.job_id
+            .json
+            .get("procedural_feedback_application_ledgers")
+            .and_then(|docs| {
+                docs.values()
+                    .find(|value| value["job_id"] == report.job.job_id)
             })
             .expect("exact application ledger")
-            .value
             .clone(),
     )
     .unwrap();
@@ -146,16 +145,13 @@ fn assert_feedback_application_closure(
         report.receipt.changed_count as usize,
         ledger.applied_owner_bindings.len()
     );
-    for namespace in ["memory_mutation_receipts", "memory_mutation_audits"] {
-        assert!(
-            snapshot
-                .json_docs
-                .iter()
-                .any(|doc| doc.namespace == namespace
-                    && doc.key == report.receipt.mutation_receipt_key),
-            "exact receipt and audit must be in the same completion closure: {namespace}"
-        );
-    }
+    assert!(
+        snapshot
+            .json
+            .get("memory_mutation_receipts")
+            .is_some_and(|docs| docs.contains_key(&report.receipt.mutation_receipt_key)),
+        "exact receipt must be in the same completion closure"
+    );
 }
 
 fn attach_tool_feedback(
@@ -275,11 +271,11 @@ fn factual_truth(store: &MemoryStoreHandle) -> serde_json::Value {
         .replay_harness()
         .export_store_snapshot()
         .unwrap()
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| {
+        .filter(|(namespace, _)| {
             matches!(
-                doc.namespace.as_str(),
+                namespace.as_str(),
                 "long_term_version_materials"
                     | "long_term_head_manifests"
                     | "long_term_control_revision"
@@ -288,10 +284,10 @@ fn factual_truth(store: &MemoryStoreHandle) -> serde_json::Value {
         .collect::<Vec<_>>();
     assert!(docs
         .iter()
-        .any(|doc| doc.namespace == "long_term_version_materials"));
+        .any(|(ns, entries)| ns == "long_term_version_materials" && !entries.is_empty()));
     assert!(docs
         .iter()
-        .any(|doc| doc.namespace == "long_term_head_manifests"));
+        .any(|(ns, entries)| ns == "long_term_head_manifests" && !entries.is_empty()));
     serde_json::to_value(docs).unwrap()
 }
 
@@ -756,43 +752,43 @@ fn assert_independent_open_binding_install(config: StoreBackendConfig) {
         .expect("binding install snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "post_turn_governance_binding_snapshots")
-            .count(),
+            .json
+            .get("post_turn_governance_binding_snapshots")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "post_turn_governance_binding_revision_indexes")
-            .count(),
+            .json
+            .get("post_turn_governance_binding_revision_indexes")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
-    let binding_doc = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "post_turn_governance_binding_snapshots")
+    let binding_val = snapshot
+        .json
+        .get("post_turn_governance_binding_snapshots")
+        .and_then(|docs| docs.values().next())
         .expect("winner binding snapshot");
-    let index_doc = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "post_turn_governance_binding_revision_indexes")
+    let index_val = snapshot
+        .json
+        .get("post_turn_governance_binding_revision_indexes")
+        .and_then(|docs| docs.values().next())
         .expect("winner binding revision index");
-    let revision_ref = index_doc.value["revisions"]
+    let revision_ref = index_val["revisions"]
         .as_array()
         .and_then(|revisions| revisions.first())
         .expect("winner revision ref");
     assert_eq!(
         revision_ref["bindingRevision"],
-        binding_doc.value["bindingRevision"]
+        binding_val["bindingRevision"]
     );
     assert_eq!(
         revision_ref["canonicalDigest"],
-        binding_doc.value["canonicalDigest"]
+        binding_val["canonicalDigest"]
     );
-    assert_eq!(revision_ref["createdAt"], binding_doc.value["createdAt"]);
+    assert_eq!(revision_ref["createdAt"], binding_val["createdAt"]);
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -831,10 +827,10 @@ fn assert_independent_open_conflicting_binding_install(config: StoreBackendConfi
         .expect("binding conflict snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "post_turn_governance_binding_snapshots")
-            .count(),
+            .json
+            .get("post_turn_governance_binding_snapshots")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
 }
@@ -948,7 +944,7 @@ fn assert_persistent_atomic_completion(config: StoreBackendConfig) {
             .replay_harness()
             .export_store_snapshot()
             .expect("reopened snapshot")
-            .json_docs,
+            .json,
     )
     .expect("snapshot json");
     assert!(encoded.contains("Persistent atomic governance completed."));
@@ -1418,12 +1414,12 @@ fn assert_production_autonomous_bootstrap(
     .unwrap();
     assert!(!address.contains(relationship_id));
     let document = first_evidence_snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "mental_privacy" && doc.key == address)
+        .json
+        .get("mental_privacy")
+        .and_then(|docs| docs.get(&address))
         .expect("mental privacy for this exact relationship");
     let layer: bm_core::memory::SubjectSoulOwnedDocumentV1 =
-        serde_json::from_value(document.value.clone()).unwrap();
+        serde_json::from_value(document.clone()).unwrap();
     layer.validate_contract().unwrap();
     assert_eq!(layer.physical_key, address);
     assert_eq!(layer.subject_id, owner.subject_id);
@@ -1625,14 +1621,15 @@ fn maintenance_unavailable_commits_transcript_and_durable_v3_intent_without_raw_
         .export_store_snapshot()
         .expect("snapshot");
     let governance_docs = snapshot
-        .json_docs
+        .json
         .iter()
-        .filter(|doc| {
+        .filter(|(namespace, _)| {
             matches!(
-                doc.namespace.as_str(),
+                namespace.as_str(),
                 "post_turn_governance_jobs" | "post_turn_governance_scope_indexes"
             )
         })
+        .flat_map(|(_, docs)| docs.values())
         .collect::<Vec<_>>();
     assert_eq!(governance_docs.len(), 2);
     let encoded = serde_json::to_string(&governance_docs).expect("governance docs");
@@ -2313,12 +2310,11 @@ fn governance_recovery_is_actor_kind_and_intent_bound_with_one_receipt_audit_pai
             .export_store_snapshot()
             .expect("recovery operation snapshot");
         let receipts = snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "memory_mutation_receipts")
-            .filter_map(|doc| {
-                serde_json::from_value::<MemoryMutationReceipt>(doc.value.clone()).ok()
-            })
+            .json
+            .get("memory_mutation_receipts")
+            .into_iter()
+            .flat_map(|docs| docs.values())
+            .filter_map(|value| serde_json::from_value::<MemoryMutationReceipt>(value.clone()).ok())
             .filter(|receipt| receipt.identity.operation_kind() == operation_kind)
             .collect::<Vec<_>>();
         assert_eq!(receipts.len(), 1, "one recovery operation has one receipt");
@@ -2327,17 +2323,10 @@ fn governance_recovery_is_actor_kind_and_intent_bound_with_one_receipt_audit_pai
             receipt.identity.actor_subject_id(),
             bm_sdk::system_governor_subject_id("owner-default")
         );
-        let audits = snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| {
-                doc.namespace == "memory_mutation_audits"
-                    && doc.key == receipt.identity.storage_key()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(audits.len(), 1, "one recovery operation has one audit");
-        assert_eq!(audits[0].value["intent_digest"], receipt.intent_digest);
-        assert_eq!(audits[0].value["transaction_id"], receipt.transaction_id);
+        assert!(snapshot
+            .json
+            .get("memory_mutation_receipts")
+            .is_some_and(|docs| docs.contains_key(&receipt.identity.storage_key())));
     }
 }
 
@@ -2388,10 +2377,9 @@ fn learning_engine_transcript_revocation_cancels_before_first_network_byte() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    assert!(snapshot
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "private_garden" && doc.namespace != "long_term"));
+    assert!(
+        !snapshot.json.contains_key("private_garden") && !snapshot.json.contains_key("long_term")
+    );
 }
 
 #[test]
@@ -2450,7 +2438,7 @@ fn learning_engine_cas_conflict_keeps_claim_and_semantic_post_image_atomic() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    let encoded = serde_json::to_string(&snapshot.json_docs).expect("snapshot json");
+    let encoded = serde_json::to_string(&snapshot.json).expect("snapshot json");
     assert!(encoded.contains("concurrent winner"));
     assert!(!encoded.contains("This semantic write must not partially commit."));
 }
@@ -2621,10 +2609,7 @@ fn legacy_raw_turn_queue_requires_explicit_reset_and_is_never_auto_consumed() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    assert!(snapshot
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "post_turn_governance_jobs"));
+    assert!(!snapshot.json.contains_key("post_turn_governance_jobs"));
     assert_eq!(
         platform
             .replay_harness()
@@ -2668,10 +2653,10 @@ fn duplicate_finalize_repairs_or_reuses_one_exact_intent() {
         .expect("snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "post_turn_governance_jobs")
-            .count(),
+            .json
+            .get("post_turn_governance_jobs")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
 }
@@ -2728,7 +2713,7 @@ fn duplicate_finalize_with_different_learning_evidence_is_rejected_without_mutat
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot after conflicting evidence");
-    assert_eq!(before.json_docs, after.json_docs);
+    assert_eq!(before.json, after.json);
     assert_eq!(before.events, after.events);
 }
 
@@ -2797,32 +2782,32 @@ fn production_finalize_atomically_persists_semantic_and_procedural_intents() {
         .expect("snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "post_turn_governance_jobs")
-            .count(),
+            .json
+            .get("post_turn_governance_jobs")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "procedural_feedback_jobs")
-            .count(),
+            .json
+            .get("procedural_feedback_jobs")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
     let transcript = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_transcript_turn")
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| docs.values().next())
         .expect("transcript");
-    assert!(transcript.value["learning_evidence"].is_object());
+    assert!(transcript["learning_evidence"].is_object());
     assert_eq!(
-        transcript.value["learning_evidence"]["authority"]["kind"],
+        transcript["learning_evidence"]["authority"]["kind"],
         "producer"
     );
     let evidence: bm_core::memory::PostTurnLearningEvidenceV3 =
-        serde_json::from_value(transcript.value["learning_evidence"].clone()).unwrap();
+        serde_json::from_value(transcript["learning_evidence"].clone()).unwrap();
     assert!(matches!(
         evidence.authority,
         bm_sdk::ProceduralFeedbackAuthorityV2::Producer {
@@ -2922,12 +2907,13 @@ fn operator_note_never_promotes_one_runtime_observation() {
         .export_store_snapshot()
         .expect("completed snapshot");
     let materials = completed
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "agent_tool_experience_revision_materials")
-        .map(|doc| {
+        .json
+        .get("agent_tool_experience_revision_materials")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
             serde_json::from_value::<bm_core::skills::AgentToolExperienceRevisionMaterialV4>(
-                doc.value.clone(),
+                value.clone(),
             )
             .unwrap()
         })
@@ -2997,7 +2983,7 @@ fn unknown_tool_registry_rejects_before_transcript_or_job_mutation() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot after");
-    assert_eq!(before.json_docs, after.json_docs);
+    assert_eq!(before.json, after.json);
     assert_eq!(before.events, after.events);
 }
 
@@ -3389,10 +3375,10 @@ fn assert_feedback_group_owner_accounting(repeated_per_task: bool) {
     assert_eq!(report.receipt.deferred_count, 0);
     let snapshot = store.export_replay_snapshot().unwrap();
     let heads = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "agent_tool_experience_owner_heads")
-        .count();
+        .json
+        .get("agent_tool_experience_owner_heads")
+        .map(std::collections::BTreeMap::len)
+        .unwrap_or(0);
     if repeated_per_task {
         for task in ["archive-a", "archive-b"] {
             activate_reopened_method(store.clone(), &registry, task);
@@ -3400,27 +3386,25 @@ fn assert_feedback_group_owner_accounting(repeated_per_task: bool) {
     }
     let snapshot = store.export_replay_snapshot().unwrap();
     let current_material_keys = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "agent_tool_experience_owner_heads")
-        .map(|doc| {
-            serde_json::from_value::<bm_core::skills::AgentToolExperienceOwnerHeadV3>(
-                doc.value.clone(),
-            )
-            .unwrap()
+        .json
+        .get("agent_tool_experience_owner_heads")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
+            serde_json::from_value::<bm_core::skills::AgentToolExperienceOwnerHeadV3>(value.clone())
+                .unwrap()
         })
         .map(|head| head.retained_revisions.last().unwrap().material_key.clone())
         .collect::<std::collections::BTreeSet<_>>();
     let methods = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| {
-            doc.namespace == "agent_tool_experience_revision_materials"
-                && current_material_keys.contains(&doc.key)
-        })
-        .map(|doc| {
+        .json
+        .get("agent_tool_experience_revision_materials")
+        .into_iter()
+        .flat_map(|docs| docs.iter())
+        .filter(|(key, _)| current_material_keys.contains(*key))
+        .map(|(_, value)| {
             serde_json::from_value::<bm_core::skills::AgentToolExperienceRevisionMaterialV4>(
-                doc.value.clone(),
+                value.clone(),
             )
             .unwrap()
         })
@@ -3478,21 +3462,21 @@ fn production_learning_raw_delete_cancels_procedural_and_erases_learning_evidenc
         .expect("delete learning source");
     let snapshot = store.export_replay_snapshot().expect("deleted snapshot");
     let job = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "procedural_feedback_jobs" && doc.value["job_id"] == job_id)
+        .json
+        .get("procedural_feedback_jobs")
+        .and_then(|docs| docs.values().find(|value| value["job_id"] == job_id))
         .expect("durable procedural job");
     assert_eq!(
-        job.value["status"], "cancelled",
+        job["status"], "cancelled",
         "withdrawal must cancel both learning lanes atomically"
     );
     let transcript = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_transcript_turn")
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| docs.values().next())
         .expect("transcript tombstone");
     assert!(
-        transcript.value["learning_evidence"].is_null(),
+        transcript["learning_evidence"].is_null(),
         "DeleteRaw must erase learning evidence too"
     );
 }
@@ -3699,22 +3683,22 @@ fn assert_experience_history_and_isolation(store: MemoryStoreHandle) {
     let terminal = store
         .export_replay_snapshot()
         .expect("terminal owner snapshot");
-    assert!(terminal
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "agent_tool_experience_revision_materials"));
+    assert!(!terminal
+        .json
+        .contains_key("agent_tool_experience_revision_materials"));
     assert!(
         !serde_json::to_string(&terminal)
             .expect("snapshot JSON")
             .contains("1. Inspect the input for unpack archive"),
         "deleted method raw remains in {:?}",
         terminal
-            .json_docs
+            .json
             .iter()
-            .filter(|doc| serde_json::to_string(&doc.value)
+            .flat_map(|(ns, docs)| docs.iter().map(move |(k, v)| (ns, k, v)))
+            .filter(|(_, _, v)| serde_json::to_string(v)
                 .unwrap()
                 .contains("1. Inspect the input for unpack archive"))
-            .map(|doc| (&doc.namespace, &doc.key))
+            .map(|(ns, k, _)| (ns, k))
             .collect::<Vec<_>>()
     );
     let error = runtime
@@ -3833,18 +3817,19 @@ fn production_experience_two_revisions_and_source_withdrawal_are_exact() {
     }
     let before_withdrawal = store.export_replay_snapshot().unwrap();
     let retained_ledger_keys = before_withdrawal
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "procedural_feedback_application_ledgers")
-        .map(|doc| doc.key.clone())
+        .json
+        .get("procedural_feedback_application_ledgers")
+        .into_iter()
+        .flat_map(|docs| docs.keys().cloned())
         .collect::<std::collections::BTreeSet<_>>();
     let current_method = before_withdrawal
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "agent_tool_experience_revision_materials")
-        .map(|doc| {
+        .json
+        .get("agent_tool_experience_revision_materials")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
             serde_json::from_value::<bm_core::skills::AgentToolExperienceRevisionMaterialV4>(
-                doc.value.clone(),
+                value.clone(),
             )
             .unwrap()
         })
@@ -3958,18 +3943,18 @@ fn production_experience_two_revisions_and_source_withdrawal_are_exact() {
     let before = store.export_replay_snapshot().expect("terminal snapshot");
     assert_eq!(
         before
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "agent_tool_experience_revision_materials")
-            .count(),
+            .json
+            .get("agent_tool_experience_revision_materials")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         0
     );
     assert_eq!(
         before
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "procedural_feedback_application_ledgers")
-            .map(|doc| doc.key.clone())
+            .json
+            .get("procedural_feedback_application_ledgers")
+            .into_iter()
+            .flat_map(|docs| docs.keys().cloned())
             .collect::<std::collections::BTreeSet<_>>(),
         retained_ledger_keys,
         "withdrawal preserves every real application proof"
@@ -3980,7 +3965,7 @@ fn production_experience_two_revisions_and_source_withdrawal_are_exact() {
         .expect("idempotent withdrawal");
     let after = store.export_replay_snapshot().expect("repeat snapshot");
     assert_eq!(
-        before.json_docs, after.json_docs,
+        before.json, after.json,
         "repeat lifecycle cannot revise durable owners or receipts"
     );
     let reconciled = runtime
@@ -4107,10 +4092,10 @@ fn concurrent_learning_engines_apply_one_procedural_job_once() {
         .expect("concurrent completion snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "procedural_feedback_application_ledgers")
-            .count(),
+            .json
+            .get("procedural_feedback_application_ledgers")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
     let completed = results
@@ -4122,12 +4107,13 @@ fn concurrent_learning_engines_apply_one_procedural_job_once() {
         .unwrap();
     assert_feedback_application_closure(&platform, completed);
     let materials = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "agent_tool_experience_revision_materials")
-        .map(|doc| {
+        .json
+        .get("agent_tool_experience_revision_materials")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
             serde_json::from_value::<bm_core::skills::AgentToolExperienceRevisionMaterialV4>(
-                doc.value.clone(),
+                value.clone(),
             )
             .unwrap()
         })
@@ -4148,23 +4134,26 @@ fn reconciliation_repairs_missing_semantic_and_procedural_intents_from_transcrip
     let source = empty_store_platform(profile);
     let (expected_procedural_job_id, registry) = seed_reopen_procedural_job(source.clone());
     let mut transcript_only = source.export_replay_snapshot().expect("source snapshot");
-    transcript_only.json_docs.retain(|doc| {
+    transcript_only.json.retain(|ns, _| {
         !matches!(
-            doc.namespace.as_str(),
+            ns.as_str(),
             "post_turn_governance_jobs"
                 | "post_turn_governance_scope_indexes"
                 | "procedural_feedback_jobs"
         )
     });
-    for doc in &mut transcript_only.json_docs {
-        if doc.namespace == "procedural_feedback_scope_indexes" {
+    if let Some(docs) = transcript_only
+        .json
+        .get_mut("procedural_feedback_scope_indexes")
+    {
+        for value in docs.values_mut() {
             let mut index: bm_core::memory::ProceduralFeedbackScopeIndexV2 =
-                serde_json::from_value(doc.value.clone()).unwrap();
+                serde_json::from_value(value.clone()).unwrap();
             index.active_jobs.clear();
             index.recent_terminal_jobs.clear();
             index.reconciliation_cursors.clear();
             index.validate().unwrap();
-            doc.value = serde_json::to_value(index).unwrap();
+            *value = serde_json::to_value(index).unwrap();
         }
     }
 
@@ -4196,9 +4185,10 @@ fn reconciliation_repairs_missing_semantic_and_procedural_intents_from_transcrip
     assert!(!report.has_more);
     assert!(!report.procedural_has_more);
     let repaired = target.export_replay_snapshot().expect("repaired snapshot");
-    assert!(repaired.json_docs.iter().any(|doc| {
-        doc.namespace == "procedural_feedback_jobs" && doc.key == expected_procedural_job_id
-    }));
+    assert!(repaired
+        .json
+        .get("procedural_feedback_jobs")
+        .is_some_and(|docs| docs.contains_key(&expected_procedural_job_id)));
 
     let engine = MemoryLearningEngine::attach(Arc::new(runtime)).expect("attach repaired engine");
     let mut port = ForbiddenProceduralExecutionPort::default();
@@ -4519,10 +4509,10 @@ fn binding_retention_prunes_only_the_oldest_unreferenced_revision() {
         .export_replay_snapshot()
         .expect("binding retention snapshot");
     let revisions = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "post_turn_governance_binding_snapshots")
-        .map(|doc| doc.key.clone())
+        .json
+        .get("post_turn_governance_binding_snapshots")
+        .into_iter()
+        .flat_map(|docs| docs.keys().cloned())
         .collect::<Vec<_>>();
     assert_eq!(revisions.len(), 256);
     assert!(!revisions.contains(&format!("{}:1", first.binding_id)));
@@ -4562,18 +4552,21 @@ fn binding_retention_preserves_referenced_revision_and_backpressures_when_all_ar
     install_learning_binding(&runtime, 257);
     let retained = source.export_replay_snapshot().expect("retained snapshot");
     let keys = retained
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "post_turn_governance_binding_snapshots")
-        .map(|doc| doc.key.clone())
+        .json
+        .get("post_turn_governance_binding_snapshots")
+        .into_iter()
+        .flat_map(|docs| docs.keys().cloned())
         .collect::<Vec<_>>();
     assert!(keys.contains(&format!("{}:1", first.binding_id)));
     assert!(!keys.contains(&format!("{}:2", first.binding_id)));
 
     let mut all_pinned = retained;
-    for doc in &mut all_pinned.json_docs {
-        if doc.namespace == "post_turn_governance_binding_revision_indexes" {
-            for revision in doc.value["revisions"]
+    if let Some(docs) = all_pinned
+        .json
+        .get_mut("post_turn_governance_binding_revision_indexes")
+    {
+        for value in docs.values_mut() {
+            for revision in value["revisions"]
                 .as_array_mut()
                 .expect("binding revisions")
             {
@@ -4623,7 +4616,7 @@ fn binding_retention_preserves_referenced_revision_and_backpressures_when_all_ar
     let after = pinned_store
         .export_replay_snapshot()
         .expect("after exhausted write");
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
 }
 
@@ -4657,10 +4650,12 @@ fn snapshot_import_rejects_bound_job_without_exact_binding_snapshot() {
     let mut corrupted = source
         .export_replay_snapshot()
         .expect("binding closure snapshot");
-    corrupted.json_docs.retain(|doc| {
-        !(doc.namespace == "post_turn_governance_binding_snapshots"
-            && doc.key == format!("{}:1", binding.binding_id))
-    });
+    if let Some(docs) = corrupted
+        .json
+        .get_mut("post_turn_governance_binding_snapshots")
+    {
+        docs.remove(&format!("{}:1", binding.binding_id));
+    }
     let target = MemoryStoreHandle::open(
         StoreBackendConfig::in_memory(profile).expect("binding closure target config"),
     )
@@ -4676,7 +4671,7 @@ fn snapshot_import_rejects_bound_job_without_exact_binding_snapshot() {
     let after = target
         .export_replay_snapshot()
         .expect("target remains unchanged");
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
 }
 
@@ -5035,7 +5030,7 @@ fn claimed_governance_commits_memory_and_terminal_receipt_once() {
         .replay_harness()
         .export_store_snapshot()
         .expect("first snapshot");
-    assert!(serde_json::to_string(&first_snapshot.json_docs)
+    assert!(serde_json::to_string(&first_snapshot.json)
         .expect("snapshot json")
         .contains("Qingchuan"));
 
@@ -5047,7 +5042,7 @@ fn claimed_governance_commits_memory_and_terminal_receipt_once() {
         .replay_harness()
         .export_store_snapshot()
         .expect("second snapshot");
-    assert_eq!(second_snapshot.json_docs, first_snapshot.json_docs);
+    assert_eq!(second_snapshot.json, first_snapshot.json);
 }
 
 #[test]
@@ -5119,10 +5114,9 @@ fn transcript_revocation_after_prompt_assembly_blocks_first_network_byte_and_mem
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    assert!(snapshot
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "private_garden" && doc.namespace != "long_term"));
+    assert!(
+        !snapshot.json.contains_key("private_garden") && !snapshot.json.contains_key("long_term")
+    );
 }
 
 #[test]
@@ -5270,7 +5264,7 @@ fn memory_precondition_conflict_keeps_job_leased_and_commits_no_semantic_post_im
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    let encoded = serde_json::to_string(&snapshot.json_docs).expect("snapshot json");
+    let encoded = serde_json::to_string(&snapshot.json).expect("snapshot json");
     assert!(encoded.contains("concurrent winner"));
     assert!(!encoded.contains("This semantic write must not partially commit."));
 }

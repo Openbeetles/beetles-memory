@@ -1282,12 +1282,59 @@ fn t7_parity_closure_recall_receipt_reader_visual_authority_ledgers_and_harness(
     assert_eq!(v_snap, v_reader);
 
     // 4. replay_harness_ops & budgeted procedural application ledgers.
-    let lkey = "ledger-s3a3c-1".to_string();
+    let bad_key = "ledger-s3a3c-invalid".to_string();
+    bound
+        .tamper_json_document_for_nonproduction_harness(
+            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+            &bad_key,
+            json!({"id": "not-a-valid-ledger"}),
+        )
+        .unwrap();
+    let invalid_err = bound
+        .read_procedural_application_ledgers_with_runtime_budget(
+            &budget,
+            std::slice::from_ref(&bad_key),
+        )
+        .unwrap_err();
+    assert_eq!(invalid_err.stage(), "procedural_application_ledger_read");
+    bound
+        .delete_json_document_for_nonproduction_harness(
+            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+            &bad_key,
+        )
+        .unwrap();
+
+    let ledger_job_id = bm_core::memory::ProceduralFeedbackIdentityV1::new(
+        &space, &subject, "cli", "chat-1", "chat-1", "t-ledger",
+    )
+    .unwrap();
+    let ledger_job = bm_core::memory::ProceduralFeedbackJobV2::pending(
+        ledger_job_id,
+        1,
+        format!("sha256:{}", "a".repeat(64)),
+        format!("sha256:{}", "b".repeat(64)),
+        1,
+        3,
+        now,
+    )
+    .unwrap();
+    let valid_ledger = bm_core::memory::ProceduralFeedbackApplicationLedgerV3::build(
+        &ledger_job,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        1,
+        None,
+        now + 1,
+    )
+    .unwrap();
+    let lkey = ledger_job.job_id.clone();
     bound
         .tamper_json_document_for_nonproduction_harness(
             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
             &lkey,
-            json!({"id": "ledger-1", "payload": "abcdefghij"}),
+            serde_json::to_value(&valid_ledger).unwrap(),
         )
         .unwrap();
     let unchecked = bound
@@ -1955,4 +2002,201 @@ fn t9_round2_red_team_regressions_graph_evidence_phantom_open_turn_and_multi_rel
             Some(&scope_b),
         )
         .is_err());
+}
+
+#[test]
+fn import_store_snapshot_rejects_missing_facet_manifest_orphan_posting_and_tampered_posting() {
+    use bm_core::memory::{
+        memory_facet_manifest_key, memory_facet_posting_key, scoped_memory_facet_owner_storage_key,
+        GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, LongTermMemoryKind, MemoryFacet,
+        MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryFacetNamespace,
+        MemoryFacetOwnerVersion, MemoryFacetPostingDoc, MemoryFacetPostingRevision,
+        MemoryFacetStatus, MemoryFacetValue, MemoryPrivacyClass, QueryFacetInput, QueryFacetParser,
+        MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE, MEMORY_FACET_SCHEMA_VERSION,
+    };
+
+    let space = "space:facet-adm";
+    let owner_ref = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "lt-owner-1");
+    let owner_ver = MemoryFacetOwnerVersion {
+        owner_ref: owner_ref.clone(),
+        owner_revision: 1,
+        facet_index_revision: 1,
+    };
+    let facet_doc = MemoryFacetIndexDoc {
+        schema_version: MEMORY_FACET_SCHEMA_VERSION,
+        memory_space_id: space.to_string(),
+        subject_ids: vec![space.to_string()],
+        owner_ref: owner_ref.clone(),
+        owner_revision: 1,
+        facet_index_revision: 1,
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        status: MemoryFacetStatus::Active,
+        exact_facets: vec![
+            MemoryFacet {
+                facet_id: "facet:kind:fact".to_string(),
+                namespace: MemoryFacetNamespace::Kind,
+                value: MemoryFacetValue::Kind {
+                    normalized: "fact".to_string(),
+                },
+                source_evidence_refs: Vec::new(),
+                derived_from_exact_facet_id: None,
+                expansion_rule_id: None,
+            },
+            MemoryFacet {
+                facet_id: "facet:keyword:alpha".to_string(),
+                namespace: MemoryFacetNamespace::Keyword,
+                value: MemoryFacetValue::Keyword {
+                    normalized: "alpha".to_string(),
+                },
+                source_evidence_refs: Vec::new(),
+                derived_from_exact_facet_id: None,
+                expansion_rule_id: None,
+            },
+        ],
+        expanded_facets: Vec::new(),
+        canonical_evidence_refs: Vec::new(),
+        updated_at: 1_800_000_000,
+    };
+    let posting_keys = facet_doc.posting_keys_for_subject(space).unwrap();
+    assert_eq!(posting_keys.len(), 2);
+    let facet_key = scoped_memory_facet_owner_storage_key(space, space, &owner_ref).unwrap();
+    let manifest_key = memory_facet_manifest_key(space, space).unwrap();
+    let manifest = MemoryFacetIndexManifest {
+        schema_version: MEMORY_FACET_SCHEMA_VERSION,
+        memory_space_id: space.to_string(),
+        subject_id: space.to_string(),
+        owner_doc_count: 1,
+        posting_doc_count: posting_keys.len(),
+        revision: 1,
+        owner_versions: vec![owner_ver.clone()],
+        posting_revisions: posting_keys
+            .iter()
+            .map(|k| MemoryFacetPostingRevision {
+                posting_key: k.clone(),
+                revision: 1,
+            })
+            .collect(),
+    };
+    let postings: Vec<MemoryFacetPostingDoc> = posting_keys
+        .iter()
+        .map(|k| MemoryFacetPostingDoc {
+            schema_version: MEMORY_FACET_SCHEMA_VERSION,
+            memory_space_id: space.to_string(),
+            subject_id: space.to_string(),
+            posting_key: k.clone(),
+            revision: 1,
+            owner_versions: vec![owner_ver.clone()],
+        })
+        .collect();
+
+    let make_valid_snapshot = || {
+        let mut snap = crate::storage::types::StoreSnapshot {
+            schema_id: crate::storage::schema::STORE_SCHEMA_ID.to_string(),
+            schema_version: crate::storage::schema::STORE_SCHEMA_VERSION,
+            ..Default::default()
+        };
+        snap.json
+            .entry(MEMORY_FACET_INDEX_NAMESPACE.to_string())
+            .or_default()
+            .insert(facet_key.clone(), serde_json::to_value(&facet_doc).unwrap());
+        let pmap = snap
+            .json
+            .entry(MEMORY_FACET_POSTING_NAMESPACE.to_string())
+            .or_default();
+        pmap.insert(
+            manifest_key.clone(),
+            serde_json::to_value(&manifest).unwrap(),
+        );
+        for doc in &postings {
+            pmap.insert(doc.posting_key.clone(), serde_json::to_value(doc).unwrap());
+        }
+        snap
+    };
+
+    let p = open_mem();
+    // Positive control: valid exact closure imports cleanly.
+    p.import_store_snapshot(&make_valid_snapshot()).unwrap();
+
+    // Negative (a): missing manifest for active facet doc must fail closed.
+    let mut missing_manifest = make_valid_snapshot();
+    missing_manifest
+        .json
+        .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+        .unwrap()
+        .remove(&manifest_key);
+    assert!(p.import_store_snapshot(&missing_manifest).is_err());
+
+    // Negative (b): extra orphan posting doc not in manifest must fail closed.
+    let mut orphan_posting = make_valid_snapshot();
+    let extra_facet = QueryFacetParser::parse(QueryFacetInput::Kind(LongTermMemoryKind::Project))
+        .facets
+        .pop()
+        .unwrap();
+    let extra_key = memory_facet_posting_key(space, space, &extra_facet).unwrap();
+    let extra_doc = MemoryFacetPostingDoc {
+        schema_version: MEMORY_FACET_SCHEMA_VERSION,
+        memory_space_id: space.to_string(),
+        subject_id: space.to_string(),
+        posting_key: extra_key.clone(),
+        revision: 1,
+        owner_versions: Vec::new(),
+    };
+    orphan_posting
+        .json
+        .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+        .unwrap()
+        .insert(extra_key, serde_json::to_value(&extra_doc).unwrap());
+    assert!(p.import_store_snapshot(&orphan_posting).is_err());
+
+    // Negative (c): tampered posting owner_versions with matching revision must fail closed.
+    let mut tampered = make_valid_snapshot();
+    let mut bad_posting = postings[0].clone();
+    bad_posting.owner_versions = vec![MemoryFacetOwnerVersion {
+        owner_ref: GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "lt-ghost"),
+        owner_revision: 99,
+        facet_index_revision: 1,
+    }];
+    tampered
+        .json
+        .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+        .unwrap()
+        .insert(
+            bad_posting.posting_key.clone(),
+            serde_json::to_value(&bad_posting).unwrap(),
+        );
+    assert!(p.import_store_snapshot(&tampered).is_err());
+
+    // Negative (d): coordinated removal of 1 derived posting from BOTH manifest and postings map must fail closed.
+    let mut coordinated_drop = make_valid_snapshot();
+    let dropped_key = postings[1].posting_key.clone();
+    let mut reduced_manifest = manifest.clone();
+    reduced_manifest
+        .posting_revisions
+        .retain(|r| r.posting_key != dropped_key);
+    reduced_manifest.posting_doc_count = reduced_manifest.posting_revisions.len();
+    let pmap = coordinated_drop
+        .json
+        .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+        .unwrap();
+    pmap.remove(&dropped_key);
+    pmap.insert(
+        manifest_key.clone(),
+        serde_json::to_value(&reduced_manifest).unwrap(),
+    );
+    assert!(p.import_store_snapshot(&coordinated_drop).is_err());
+
+    // Positive (e): active facet doc with zero derived postings and NO manifest imports cleanly.
+    let mut zero_posting_doc = facet_doc.clone();
+    zero_posting_doc.exact_facets.clear();
+    let mut zero_posting_snap = crate::storage::types::StoreSnapshot {
+        schema_id: crate::storage::schema::STORE_SCHEMA_ID.to_string(),
+        schema_version: crate::storage::schema::STORE_SCHEMA_VERSION,
+        ..Default::default()
+    };
+    zero_posting_snap
+        .json
+        .entry(MEMORY_FACET_INDEX_NAMESPACE.to_string())
+        .or_default()
+        .insert(facet_key, serde_json::to_value(&zero_posting_doc).unwrap());
+    p.import_store_snapshot(&zero_posting_snap).unwrap();
 }

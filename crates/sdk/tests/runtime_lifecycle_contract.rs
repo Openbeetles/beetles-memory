@@ -681,7 +681,7 @@ fn runtime_recover_budget_failure_leaves_owner_facet_and_events_unchanged() {
         "chat-target",
     );
 
-    let event_log_max_items = 6;
+    let event_log_max_items = 3;
     let budget = StoreRuntimeBudget {
         metric_source_max_items: 1,
         event_log_max_items,

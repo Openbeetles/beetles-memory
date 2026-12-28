@@ -12,6 +12,7 @@ pub(crate) mod facet_planner;
 pub(crate) mod governed_commit;
 pub(crate) mod graph_closure;
 pub(crate) mod graph_factual_planner;
+pub(crate) mod json_admission;
 pub(crate) mod keyed_and_blob_stores;
 pub(crate) mod lifecycle_hooks;
 pub(crate) mod long_term_read_stores;

@@ -801,3 +801,93 @@ fn sqlite_unavailable_headroom_mounts_read_only_capacity_and_blocks_all_writes()
     drop(ro);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn observational_replay_event_persists_without_advancing_generation() {
+    let dir = temp_dir("obs_replay_gen");
+    let db_path = dir.join("store.sqlite3");
+    let storage = MemoryStorage::open(
+        StoreBackendConfig::sqlite(&db_path, native_persistent_profile()).unwrap(),
+    )
+    .unwrap();
+    let gen0 = storage.with_snapshot(|s| s.generation()).unwrap();
+
+    // Pure system-scoped observational replay lifecycle event must persist without advancing generation.
+    let replay_ev = MemoryStoreEvent::new(
+        "ev-replay-obs-1",
+        MemoryStoreEventKind::RuntimeLifecycle,
+        StoreEventScope::system("replay"),
+        1_800_000_001,
+    )
+    .with_plane("runtime_lifecycle")
+    .with_record_key("replay")
+    .with_payload("operation", "replay")
+    .with_payload("runtime_operation", "replay");
+    let rep = storage
+        .commit(WriteBatch::new("tx-obs-replay").with_mutation(Mutation::AppendEvent(replay_ev)))
+        .unwrap();
+    assert_eq!(rep.generation, gen0);
+    assert_eq!(storage.with_snapshot(|s| s.generation()).unwrap(), gen0);
+    let events = storage.with_snapshot(|s| s.read_events()).unwrap();
+    assert!(events.iter().any(|e| e.event_id == "ev-replay-obs-1"));
+
+    // Non-replay RuntimeLifecycle event MUST advance generation.
+    let write_ev = MemoryStoreEvent::new(
+        "ev-write-lc-1",
+        MemoryStoreEventKind::RuntimeLifecycle,
+        StoreEventScope::system("write"),
+        1_800_000_002,
+    )
+    .with_plane("runtime_lifecycle")
+    .with_record_key("write")
+    .with_payload("operation", "write")
+    .with_payload("runtime_operation", "write");
+    let rep2 = storage
+        .commit(WriteBatch::new("tx-write-lc").with_mutation(Mutation::AppendEvent(write_ev)))
+        .unwrap();
+    assert_eq!(rep2.generation, gen0 + 1);
+    assert_eq!(storage.with_snapshot(|s| s.generation()).unwrap(), gen0 + 1);
+
+    drop(storage);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_swap_rejects_deleting_always_preserve_local_namespace() {
+    let dir = temp_dir("swap_always_preserve");
+    let main_path = dir.join("main.sqlite3");
+    let staged_path = dir.join("staged.sqlite3");
+    let profile = native_persistent_profile();
+    let main =
+        MemoryStorage::open(StoreBackendConfig::sqlite(&main_path, profile).unwrap()).unwrap();
+    let _staged = MemoryStorage::open(
+        StoreBackendConfig::sqlite(&staged_path, profile)
+            .unwrap()
+            .with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict),
+    )
+    .unwrap();
+    drop(_staged);
+
+    let gen0 = main.with_snapshot(|s| s.generation()).unwrap();
+    let err = main
+        .replace_exact_scope_from_staged_sqlite(
+            &staged_path,
+            &crate::storage::sqlite::archive_swap::ExactScopeSwapSpec {
+                include_private: true,
+                expected_generation: gen0,
+                expected_subject_authority: None,
+                delete_json: &[("perception_turn_taints".to_string(), "taint-1".to_string())],
+                delete_blobs: &[],
+                delete_event_ids: &[],
+                extra_derived_json: &[],
+            },
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cannot delete always-preserved local namespace"),
+        "unexpected error: {err}"
+    );
+    drop(main);
+    let _ = fs::remove_dir_all(&dir);
+}

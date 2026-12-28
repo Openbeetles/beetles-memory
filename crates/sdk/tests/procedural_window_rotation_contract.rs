@@ -11,7 +11,7 @@ use bm_core::memory::{
     MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS, MAX_PROCEDURAL_SUBJECT_SCOPES,
 };
 use bm_core::skills::{AgentToolExperienceHeadStateV3, AgentToolExperienceOwnerHeadV3};
-use bm_sdk::nonproduction_replay_harness::{StoreSnapshot, StoreSnapshotJsonDoc};
+use bm_sdk::nonproduction_replay_harness::StoreSnapshot;
 use bm_sdk::*;
 use std::path::PathBuf;
 use std::sync::{
@@ -594,15 +594,16 @@ fn rotate_feedback_window_past_256(
     base_created_at: u64,
     count: usize,
 ) {
-    let idx_pos = snapshot
-        .json_docs
-        .iter()
-        .position(|doc| doc.namespace == "procedural_feedback_scope_indexes")
+    let (idx_key, idx_val) = snapshot
+        .json
+        .get("procedural_feedback_scope_indexes")
+        .and_then(|docs| docs.iter().next())
         .expect("procedural scope index must exist");
+    let idx_key = idx_key.clone();
     let mut index: ProceduralFeedbackScopeIndexV2 =
-        serde_json::from_value(snapshot.json_docs[idx_pos].value.clone()).unwrap();
+        serde_json::from_value(idx_val.clone()).unwrap();
 
-    let mut new_docs = Vec::with_capacity(count);
+    let mut new_jobs = Vec::with_capacity(count);
     for i in 0..count {
         let created_at = base_created_at + i as u64;
         let identity = ProceduralFeedbackIdentityV1::new(
@@ -634,11 +635,7 @@ fn rotate_feedback_window_past_256(
         index
             .recent_terminal_jobs
             .push(ProceduralFeedbackJobRefV2::from_job(&job));
-        new_docs.push(StoreSnapshotJsonDoc {
-            namespace: "procedural_feedback_jobs".into(),
-            key: job.job_id.clone(),
-            value: serde_json::to_value(job).unwrap(),
-        });
+        new_jobs.push((job.job_id.clone(), serde_json::to_value(job).unwrap()));
     }
     index.recent_terminal_jobs.sort_by(|left, right| {
         left.created_at
@@ -653,8 +650,16 @@ fn rotate_feedback_window_past_256(
     index.index_revision += 1;
     index.updated_at = base_created_at + count as u64;
     index.validate().unwrap();
-    snapshot.json_docs[idx_pos].value = serde_json::to_value(index).unwrap();
-    snapshot.json_docs.extend(new_docs);
+    snapshot
+        .json
+        .entry("procedural_feedback_scope_indexes".into())
+        .or_default()
+        .insert(idx_key, serde_json::to_value(index).unwrap());
+    snapshot
+        .json
+        .entry("procedural_feedback_jobs".into())
+        .or_default()
+        .extend(new_jobs);
 }
 
 fn rotate_reconciliation_window_past_256(
@@ -662,15 +667,16 @@ fn rotate_reconciliation_window_past_256(
     base_ts: u64,
     target_pending_epoch: u64,
 ) {
-    let root_pos = snapshot
-        .json_docs
-        .iter()
-        .position(|doc| doc.namespace == "procedural_subject_validity_roots")
+    let (root_key, root_val) = snapshot
+        .json
+        .get("procedural_subject_validity_roots")
+        .and_then(|docs| docs.iter().next())
         .expect("subject validity root must exist");
+    let root_key = root_key.clone();
     let mut root: ProceduralSubjectValidityRootV1 =
-        serde_json::from_value(snapshot.json_docs[root_pos].value.clone()).unwrap();
+        serde_json::from_value(root_val.clone()).unwrap();
     let start_epoch = root.validity_epoch + 1;
-    let mut new_docs = Vec::new();
+    let mut new_jobs = Vec::new();
     for epoch in start_epoch..=target_pending_epoch {
         let ts = base_ts + epoch;
         let owner = GovernedMemoryOwnerRef::new(
@@ -708,15 +714,19 @@ fn rotate_reconciliation_window_past_256(
             job.terminal_at = Some(ts);
         }
         job.validate().unwrap();
-        new_docs.push(StoreSnapshotJsonDoc {
-            namespace: "procedural_feedback_jobs".into(),
-            key: job.job_id.clone(),
-            value: serde_json::to_value(job).unwrap(),
-        });
+        new_jobs.push((job.job_id.clone(), serde_json::to_value(job).unwrap()));
     }
     root.validate(MAX_PROCEDURAL_SUBJECT_SCOPES).unwrap();
-    snapshot.json_docs[root_pos].value = serde_json::to_value(root).unwrap();
-    snapshot.json_docs.extend(new_docs);
+    snapshot
+        .json
+        .entry("procedural_subject_validity_roots".into())
+        .or_default()
+        .insert(root_key, serde_json::to_value(root).unwrap());
+    snapshot
+        .json
+        .entry("procedural_feedback_jobs".into())
+        .or_default()
+        .extend(new_jobs);
 }
 
 fn import_into_fresh_sqlite(
@@ -873,7 +883,7 @@ fn branch_a_mask_only_tombstone_rejects_tampered_runtime_skill_deletion() {
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     assert!(
         conn.execute(
-            "DELETE FROM bm_kv_rows WHERE namespace = 'runtime_skill_records'",
+            "DELETE FROM bm_kv WHERE namespace = 'runtime_skill_records'",
             []
         )
         .unwrap()
@@ -881,7 +891,7 @@ fn branch_a_mask_only_tombstone_rejects_tampered_runtime_skill_deletion() {
     );
     assert!(
         conn.execute(
-            "DELETE FROM bm_kv_rows WHERE namespace = 'runtime_skill_scope_manifests'",
+            "DELETE FROM bm_kv WHERE namespace = 'runtime_skill_scope_manifests'",
             []
         )
         .unwrap()

@@ -7,7 +7,7 @@ use std::thread;
 
 use bm_core::memory::canonical_recall_evidence_group;
 use bm_sdk::nonproduction_replay_harness::{
-    MemoryStoreEventKind, StoreEventScope, StoreJsonPrecondition, StoreMutation, StoreMutationBatch,
+    ReplayGovernedBatch, ReplayGovernedMutation, ReplayJsonPrecondition, StoreEventScope,
 };
 use bm_sdk::{
     default_memory_space_id, governed_evidence_document_content_digest,
@@ -125,7 +125,7 @@ fn namespace_has_owner_ref(
         .read_json_namespace(namespace)
         .expect("read governed namespace")
         .iter()
-        .any(|doc| json_contains_owner_ref(&doc.value, expected))
+        .any(|(_, value)| json_contains_owner_ref(value, expected))
 }
 
 fn graph_has_owner_ref(
@@ -136,10 +136,11 @@ fn graph_has_owner_ref(
         .replay_harness()
         .export_store_snapshot()
         .expect("export graph snapshot")
-        .json_docs
+        .json
         .iter()
-        .filter(|doc| doc.namespace.starts_with("memory_graph_"))
-        .any(|doc| json_contains_owner_ref(&doc.value, expected))
+        .filter(|(namespace, _)| namespace.starts_with("memory_graph_"))
+        .flat_map(|(_, docs)| docs.values())
+        .any(|value| json_contains_owner_ref(value, expected))
 }
 
 fn assert_transaction_has_lifecycle_event(
@@ -170,7 +171,7 @@ fn source_claim_values(platform: &bm_sdk::MemoryStoreHandle) -> Vec<Value> {
         .read_json_namespace(EVIDENCE_SOURCE_REF_NAMESPACE)
         .expect("read governed evidence source claims")
         .into_iter()
-        .map(|doc| doc.value)
+        .map(|(_, value)| value)
         .collect()
 }
 
@@ -384,13 +385,13 @@ fn typed_source_ref_drift_is_rejected_by_snapshot_import_with_zero_delta() {
     let before = state_and_event_fingerprints(&platform);
     for namespace in [EVIDENCE_NAMESPACE, EVIDENCE_SOURCE_REF_NAMESPACE] {
         let mut changed = corrupted.clone();
-        let row = changed
-            .json_docs
-            .iter_mut()
-            .find(|doc| doc.namespace == namespace)
+        let row_val = changed
+            .json
+            .get_mut(namespace)
+            .and_then(|docs| docs.values_mut().next())
             .unwrap();
-        assert_eq!(row.value["owner_incarnation"], 1);
-        row.value["owner_incarnation"] = serde_json::json!(2);
+        assert_eq!(row_val["owner_incarnation"], 1);
+        row_val["owner_incarnation"] = serde_json::json!(2);
         platform
             .replay_harness()
             .import_store_snapshot(&changed)
@@ -398,11 +399,11 @@ fn typed_source_ref_drift_is_rejected_by_snapshot_import_with_zero_delta() {
         assert_eq!(state_and_event_fingerprints(&platform), before);
     }
     let source_ref = corrupted
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == EVIDENCE_SOURCE_REF_NAMESPACE)
+        .json
+        .get_mut(EVIDENCE_SOURCE_REF_NAMESPACE)
+        .and_then(|docs| docs.values_mut().next())
         .expect("typed evidence source ref");
-    source_ref.value["owner_revision"] = serde_json::json!(99);
+    source_ref["owner_revision"] = serde_json::json!(99);
 
     platform
         .replay_harness()
@@ -1008,103 +1009,98 @@ fn cross_space_exact_precondition_cannot_expand_evidence_effect_closure() {
         .replay_harness()
         .export_store_snapshot()
         .expect("export cross-space evidence snapshot");
-    let primary_owner = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == EVIDENCE_NAMESPACE
-                && doc.value["memory_space_id"].as_str() == Some(MEMORY_SPACE_ID)
-                && doc.value["document_id"].as_str() == Some(document_id)
+    let (primary_owner_key, primary_owner_val) = snapshot
+        .json
+        .get(EVIDENCE_NAMESPACE)
+        .and_then(|docs| {
+            docs.iter().find(|(_, value)| {
+                value["memory_space_id"].as_str() == Some(MEMORY_SPACE_ID)
+                    && value["document_id"].as_str() == Some(document_id)
+            })
         })
-        .expect("primary evidence owner")
-        .clone();
-    let secondary_owner = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == EVIDENCE_NAMESPACE
-                && doc.value["memory_space_id"].as_str() == Some(secondary_space_id.as_str())
-                && doc.value["document_id"].as_str() == Some(document_id)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .expect("primary evidence owner");
+    let (secondary_owner_key, secondary_owner_val) = snapshot
+        .json
+        .get(EVIDENCE_NAMESPACE)
+        .and_then(|docs| {
+            docs.iter().find(|(_, value)| {
+                value["memory_space_id"].as_str() == Some(secondary_space_id.as_str())
+                    && value["document_id"].as_str() == Some(document_id)
+            })
         })
-        .expect("secondary evidence owner")
-        .clone();
-    let primary_claim = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == EVIDENCE_SOURCE_REF_NAMESPACE
-                && doc.value["memory_space_id"].as_str() == Some(MEMORY_SPACE_ID)
-                && doc.value["owner_ref"]["owner_id"].as_str() == Some(document_id)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .expect("secondary evidence owner");
+    let (primary_claim_key, primary_claim_val) = snapshot
+        .json
+        .get(EVIDENCE_SOURCE_REF_NAMESPACE)
+        .and_then(|docs| {
+            docs.iter().find(|(_, value)| {
+                value["memory_space_id"].as_str() == Some(MEMORY_SPACE_ID)
+                    && value["owner_ref"]["owner_id"].as_str() == Some(document_id)
+            })
         })
-        .expect("primary evidence source claim")
-        .clone();
-    let secondary_claim = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == EVIDENCE_SOURCE_REF_NAMESPACE
-                && doc.value["memory_space_id"].as_str() == Some(secondary_space_id.as_str())
-                && doc.value["owner_ref"]["owner_id"].as_str() == Some(document_id)
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .expect("primary evidence source claim");
+    let (secondary_claim_key, secondary_claim_val) = snapshot
+        .json
+        .get(EVIDENCE_SOURCE_REF_NAMESPACE)
+        .and_then(|docs| {
+            docs.iter().find(|(_, value)| {
+                value["memory_space_id"].as_str() == Some(secondary_space_id.as_str())
+                    && value["owner_ref"]["owner_id"].as_str() == Some(document_id)
+            })
         })
-        .expect("secondary evidence source claim")
-        .clone();
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .expect("secondary evidence source claim");
     let before = state_and_event_fingerprints(&platform);
 
     let error = platform
         .replay_harness()
-        .commit_governed_memory_transaction_with_preconditions(
-            StoreMutationBatch {
+        .commit_governed_batch_for_nonproduction_harness(
+            ReplayGovernedBatch {
                 transaction_id: "txn-cross-space-effect-closure-forgery".to_string(),
                 operation: "test.cross_space_effect_closure".to_string(),
                 scope: StoreEventScope::system("test.cross_space_effect_closure")
                     .with_memory_space(MEMORY_SPACE_ID)
                     .with_subject("agent:agent-main"),
                 mutations: vec![
-                    StoreMutation::PutJson {
+                    ReplayGovernedMutation::PutJson {
                         namespace: EVIDENCE_NAMESPACE.to_string(),
-                        key: primary_owner.key.clone(),
-                        value: primary_owner.value.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryWrite,
-                        plane: EVIDENCE_NAMESPACE.to_string(),
-                        record_key: primary_owner.key.clone(),
+                        key: primary_owner_key.clone(),
+                        value: primary_owner_val.clone(),
                     },
-                    StoreMutation::PutJson {
+                    ReplayGovernedMutation::PutJson {
                         namespace: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                        key: primary_claim.key.clone(),
-                        value: primary_claim.value.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryWrite,
-                        plane: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                        record_key: primary_claim.key.clone(),
+                        key: primary_claim_key.clone(),
+                        value: primary_claim_val.clone(),
                     },
-                    StoreMutation::DeleteJson {
+                    ReplayGovernedMutation::DeleteJson {
                         namespace: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                        key: secondary_claim.key.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryDelete,
-                        plane: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                        record_key: secondary_claim.key.clone(),
+                        key: secondary_claim_key.clone(),
                     },
                 ],
             },
             &[
-                StoreJsonPrecondition::Exact {
+                ReplayJsonPrecondition::Exact {
                     namespace: EVIDENCE_NAMESPACE.to_string(),
-                    key: secondary_owner.key.clone(),
-                    value: secondary_owner.value.clone(),
+                    key: secondary_owner_key.clone(),
+                    value: secondary_owner_val.clone(),
                 },
-                StoreJsonPrecondition::Exact {
+                ReplayJsonPrecondition::Exact {
                     namespace: EVIDENCE_NAMESPACE.to_string(),
-                    key: primary_owner.key.clone(),
-                    value: primary_owner.value.clone(),
+                    key: primary_owner_key.clone(),
+                    value: primary_owner_val.clone(),
                 },
-                StoreJsonPrecondition::Exact {
+                ReplayJsonPrecondition::Exact {
                     namespace: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                    key: primary_claim.key.clone(),
-                    value: primary_claim.value.clone(),
+                    key: primary_claim_key.clone(),
+                    value: primary_claim_val.clone(),
                 },
-                StoreJsonPrecondition::Exact {
+                ReplayJsonPrecondition::Exact {
                     namespace: EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                    key: secondary_claim.key.clone(),
-                    value: secondary_claim.value.clone(),
+                    key: secondary_claim_key.clone(),
+                    value: secondary_claim_val.clone(),
                 },
             ],
         )
@@ -1119,8 +1115,20 @@ fn cross_space_exact_precondition_cannot_expand_evidence_effect_closure() {
         .replay_harness()
         .export_store_snapshot()
         .expect("export rejected cross-space transaction snapshot");
-    assert!(after.json_docs.iter().any(|doc| doc == &primary_owner));
-    assert!(after.json_docs.iter().any(|doc| doc == &primary_claim));
+    assert_eq!(
+        after
+            .json
+            .get(EVIDENCE_NAMESPACE)
+            .and_then(|docs| docs.get(&primary_owner_key)),
+        Some(&primary_owner_val)
+    );
+    assert_eq!(
+        after
+            .json
+            .get(EVIDENCE_SOURCE_REF_NAMESPACE)
+            .and_then(|docs| docs.get(&primary_claim_key)),
+        Some(&primary_claim_val)
+    );
 }
 
 #[test]
@@ -1292,7 +1300,7 @@ fn same_owner_id_does_not_collide_across_long_term_and_evidence_document_planes(
         .read_json_namespace(EVIDENCE_NAMESPACE)
         .expect("evidence owners")
         .iter()
-        .any(|doc| doc.value["document_id"].as_str() == Some(shared_owner_id.as_str())));
+        .any(|(_, value)| value["document_id"].as_str() == Some(shared_owner_id.as_str())));
 }
 
 #[test]

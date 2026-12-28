@@ -250,7 +250,7 @@ fn verify_connection_with_snapshot(
         }
     }
 
-    report.logical_complete = report.findings.is_empty() && report.omitted_findings == 0;
+    report.logical_complete = !has_authoritative_corrupt_json && report.omitted_findings == 0;
     Ok(report)
 }
 

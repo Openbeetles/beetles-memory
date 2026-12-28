@@ -57,8 +57,22 @@ fn primitive_method_material_delete_requires_governed_transaction() {
                 key: material_key.clone(),
             });
         gplan.runtime_budget = Some(memory.runtime_budget());
-        let error = platform.commit_governed_mutation_plan(gplan).unwrap_err();
+        let error = platform
+            .commit_governed_mutation_plan(gplan.clone())
+            .unwrap_err();
         assert_eq!(error.stage(), "method_transaction_authority");
+        assert_eq!(platform.export_store_snapshot().unwrap(), before);
+
+        // Piggybacking a no-op DeleteJsonIfPresent on a governance namespace must NOT bypass authority.
+        let mut bypass = gplan;
+        bypass
+            .mutations
+            .push(crate::storage::types::Mutation::DeleteJsonIfPresent {
+                namespace: bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE.to_string(),
+                key: "nonexistent-bypass-job".to_string(),
+            });
+        let bypass_err = platform.commit_governed_mutation_plan(bypass).unwrap_err();
+        assert_eq!(bypass_err.stage(), "method_transaction_authority");
         assert_eq!(platform.export_store_snapshot().unwrap(), before);
     }
     std::fs::remove_dir_all(root).unwrap();

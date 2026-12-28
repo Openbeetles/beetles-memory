@@ -12,9 +12,9 @@ use crate::storage::types::MemoryStoreEvent;
 pub(crate) const SNAPSHOT_FILE: &str = "snap.b";
 pub(crate) const SNAPSHOT_STAGING_FILE: &str = "snap.t";
 pub(crate) const WAL_LOG_FILE: &str = "wal.log";
-pub(crate) const WAL_IDLE_CHECKPOINT_BYTES: usize = 16 * 1024;
-pub(crate) const WAL_IDLE_CHECKPOINT_FRAMES: usize = 16;
 pub(crate) const WAL_REPAIR_STAGE: &str = "embedded_wal_recovery";
+pub(crate) const WAL_IDLE_CHECKPOINT_BYTES: usize = 64 * 1024;
+pub(crate) const WAL_IDLE_CHECKPOINT_FRAMES: usize = 32;
 
 const WAL_FRAME_MAGIC: &[u8; 4] = b"BMWF";
 const WAL_MAGIC: &[u8; 6] = b"BMWAL\x02";

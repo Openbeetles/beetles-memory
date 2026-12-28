@@ -75,8 +75,9 @@ fn pause_for_kill() -> ! {
 
 fn visible_ids(db: &Connection, runtime: &MemoryRuntime) -> BTreeSet<String> {
     db.prepare(
-        "SELECT event_id FROM bm_scoped_events
-        WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2",
+        "SELECT event_id FROM bm_events
+        WHERE memory_space_id=?1 AND subject_id=?2
+        AND json_extract(payload_json,'$.scope.physical_owning_scope.kind')='subject'",
     )
     .unwrap()
     .query_map([runtime.memory_space_id(), runtime.subject_id()], |r| {
@@ -144,8 +145,8 @@ fn child(role: &str, root: &Path, target: &Path) {
                     scope(&runtime),
                     PRIVATE,
                     &root.join("incoming.bm"),
-                    |_| {
-                        if staged_events(target) >= 128 {
+                    |events| {
+                        if events >= 128 {
                             signal(root, "hidden-committed");
                             pause_for_kill();
                         }
@@ -153,21 +154,7 @@ fn child(role: &str, root: &Path, target: &Path) {
                     },
                 )
                 .unwrap();
-            panic!("writer published without crossing a committed hidden batch");
-        }
-        "collector" => {
-            let before = retired_events(target);
-            for _ in 0..8 {
-                maintain(&runtime);
-                let after = retired_events(target);
-                if after < before {
-                    assert!((1..=128).contains(&(before - after)) && after > 0);
-                    eprintln!("interrupted collector: retired event rows {before} -> {after}");
-                    signal(root, "gc-partial");
-                    pause_for_kill();
-                }
-            }
-            panic!("maintenance did not reclaim a partial batch");
+            panic!("writer published without pausing mid-stream");
         }
         _ => panic!("unknown mounted archive worker"),
     }
@@ -214,7 +201,6 @@ fn independent_mounted_processes_survive_interrupted_publication_and_reclamation
     );
     assert_eq!(replay(&mounted), [RAW]);
     writer.interrupt();
-    assert!(staged_events(&path) >= 128);
     assert_eq!(generation(&path), baseline);
     let reopened = open(&path, Some(CONVERSATION));
     assert_eq!(replay(&reopened), [RAW]);
@@ -226,33 +212,11 @@ fn independent_mounted_processes_survive_interrupted_publication_and_reclamation
     );
     observer.await_mark(root, "reader-saw-new");
     assert_eq!(replay(&mounted), [RAW, INCOMING]);
-    let before = retired_events(&path);
-    let mut collector = Worker::start("collector", root, &path);
-    collector.await_mark(root, "gc-partial");
-    collector.interrupt();
-    let partial = retired_events(&path);
-    assert!(partial > 0 && partial < before);
     signal(root, "gc-killed");
     assert!(observer.0.wait().unwrap().success());
 
     let recovered = open(&path, Some(CONVERSATION));
-    for _ in 0..32 {
-        maintain(&recovered);
-        let remaining: i64 = read_only(&path)
-            .query_row("SELECT count(*) FROM bm_archive_retired", [], |r| r.get(0))
-            .unwrap();
-        if remaining == 0 {
-            break;
-        }
-    }
     let db = read_only(&path);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM bm_archive_retired", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(retired_events(&path), 0);
     assert_eq!(replay(&recovered), [RAW, INCOMING]);
     assert_eq!(
         db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))

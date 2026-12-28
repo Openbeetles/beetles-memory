@@ -189,10 +189,7 @@ fn shared_program_stream_keeps_both_policies_scoped_to_events() {
         };
         let whole = runtime.export_memory_space(req.clone()).unwrap().archive;
         let envelope: Value = serde_json::from_slice(&whole.to_verified_bytes().unwrap()).unwrap();
-        assert!(envelope["snapshot"]["json_docs"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(envelope["snapshot"]["json"].as_object().unwrap().is_empty());
         let expected = runtime
             .export_memory_space_stream(req, &out, |_| ControlFlow::Continue(()))
             .unwrap();
@@ -270,7 +267,7 @@ fn public_archive_preserves_hidden_members_of_a_mixed_mounted_version_root() {
     let before = root(&fixture.db());
     let scoped_events = || {
         let db = read_only(&fixture.db());
-        let mut query=db.prepare("SELECT event_id,event_json FROM bm_event_log WHERE event_json->>'$.scope.memory_space_id'=?1 AND event_json->>'$.scope.subject_id'=?2 ORDER BY event_id").unwrap();
+        let mut query=db.prepare("SELECT event_id,payload_json FROM bm_events WHERE memory_space_id=?1 AND subject_id=?2 ORDER BY event_id").unwrap();
         let rows = query
             .query_map([runtime.memory_space_id(), runtime.subject_id()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -309,18 +306,15 @@ fn public_archive_preserves_hidden_members_of_a_mixed_mounted_version_root() {
     assert_eq!(public["root"], reopened["root"]);
     assert_eq!(public["snapshot"]["events"], reopened["snapshot"]["events"]);
     let by_address = |envelope: &Value| {
-        envelope["snapshot"]["json_docs"]
-            .as_array()
+        envelope["snapshot"]["json"]
+            .as_object()
             .unwrap()
             .iter()
-            .map(|row| {
-                (
-                    (
-                        row["namespace"].as_str().unwrap().to_owned(),
-                        row["key"].as_str().unwrap().to_owned(),
-                    ),
-                    row["value"].clone(),
-                )
+            .flat_map(|(namespace, docs)| {
+                docs.as_object()
+                    .unwrap()
+                    .iter()
+                    .map(move |(key, value)| ((namespace.clone(), key.clone()), value.clone()))
             })
             .collect::<std::collections::BTreeMap<_, _>>()
     };

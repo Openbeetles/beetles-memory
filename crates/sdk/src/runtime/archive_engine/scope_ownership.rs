@@ -221,27 +221,32 @@ pub(crate) fn json_document_belongs_to_scope(
                 && value.get("mounted_subject_id").and_then(Value::as_str) == Some(subject)
         }
         "conversation_transcript_attr" | "conversation_transcript_derived_ref" => {
-            value.get("memory_space_id").and_then(Value::as_str) == Some(space)
-                && (value.get("mounted_subject_id").and_then(Value::as_str) == Some(subject)
-                    || value.get("subject_id").and_then(Value::as_str) == Some(subject))
+            let ms = [
+                "/memory_space_id",
+                "/source/memory_space_id",
+                "/key/memory_space_id",
+            ]
+            .into_iter()
+            .find_map(|p| value.pointer(p)?.as_str());
+            let subj = value
+                .get("mounted_subject_id")
+                .or_else(|| value.get("subject_id"))
+                .and_then(Value::as_str);
+            ms == Some(space) && subj == Some(subject)
         }
         MEMORY_FACET_INDEX_NAMESPACE => bm_core::compact_runtime::json::from_value_ref::<
             MemoryFacetIndexDoc,
         >(value)
-        .is_ok_and(|facet| {
-            let owner_scope_id = match facet.owner_ref.owner_plane {
+        .is_ok_and(|f| {
+            let lane = match f.owner_ref.owner_plane {
                 GovernedMemoryOwnerPlane::LongTerm => lt_owner,
                 GovernedMemoryOwnerPlane::EvidenceDocument => subject,
                 _ => return false,
             };
-            facet.memory_space_id == space
-                && facet.subject_ids.iter().any(|s| s == owner_scope_id)
-                && scoped_memory_facet_owner_storage_key(
-                    &facet.memory_space_id,
-                    owner_scope_id,
-                    &facet.owner_ref,
-                )
-                .is_ok_and(|e| e == key)
+            f.memory_space_id == space
+                && f.subject_ids.iter().any(|s| s == lane)
+                && scoped_memory_facet_owner_storage_key(space, lane, &f.owner_ref)
+                    .is_ok_and(|e| e == key)
         }),
         MEMORY_FACET_POSTING_NAMESPACE => {
             value.get("memory_space_id").and_then(Value::as_str) == Some(space)
@@ -781,15 +786,10 @@ pub(crate) fn validate_scoped_snapshot_ownership(
         })
         .collect_btree_map();
     let owned = collect_scoped_json_addresses_in_map(&flat, scope, capacity)?;
-    for addr in flat.keys() {
-        if !owned.contains(addr) {
-            return Err(Error::config(
-                "memory_space_export",
-                format!(
-                    "projection contains unowned or cross-scope document: {}/{}",
-                    addr.0, addr.1
-                ),
-            ));
+    for (ns, key) in flat.keys() {
+        if !owned.contains(&(ns.clone(), key.clone())) {
+            let msg = format!("projection contains unowned or cross-scope document: {ns}/{key}");
+            return Err(Error::config("memory_space_export", msg));
         }
     }
     Ok(())

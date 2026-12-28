@@ -33,6 +33,7 @@ use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
 use crate::storage::error::SqliteJournalMode;
 use crate::storage::schema::{
     archive_blob_namespaces, lookup_blob_namespace, CONVERSATION_META_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE, CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE,
     CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
@@ -247,7 +248,7 @@ pub(crate) fn restore_memory_space_stream_with_guard(
     destination: &Path,
     runtime_budget: Option<&RuntimeBudgetReport>,
     mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
-    mut before_publish: impl FnMut() -> Result<()>,
+    before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<CleanArchiveStreamReport> {
     super::stream_export::require_sqlite_backend(platform)?;
     scope.validate()?;
@@ -337,8 +338,8 @@ fn can_replace_in_stream_import(ns: &str) -> bool {
             | RECALL_OWNER_SCOPE_BINDING_NAMESPACE
             | CONVERSATION_META_NAMESPACE
             | CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-            | "conversation_transcript_attr"
-            | "conversation_transcript_derived_ref"
+            | CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE
     ) || is_derived_transcript_query_namespace(ns)
 }
 
@@ -371,7 +372,7 @@ pub(crate) fn import_memory_space_stream_with_guard(
     archive_path: &Path,
     runtime_budget: Option<&RuntimeBudgetReport>,
     mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
-    mut before_publish: impl FnMut() -> Result<()>,
+    before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<CleanArchiveStreamReport> {
     super::stream_export::require_sqlite_backend(platform)?;
     scope.validate()?;
@@ -782,10 +783,13 @@ pub(crate) fn import_memory_space_stream_with_guard(
         delete_event_ids: &delete_event_ids,
         extra_derived_json: &extra_derived_json,
     };
-    before_publish()?;
     platform
         .storage()
-        .replace_exact_scope_from_staged_sqlite(&workspace.payload(), &spec)
+        .replace_exact_scope_from_staged_sqlite_with_guard(
+            &workspace.payload(),
+            &spec,
+            before_publish,
+        )
         .map_err(|err| match err {
             Error::Conflict { message, .. } => Error::conflict(ARCHIVE_STREAM_STAGE, message),
             other => other,

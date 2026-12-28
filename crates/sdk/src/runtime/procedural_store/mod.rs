@@ -239,12 +239,9 @@ mod standard {
                     let Some(value) = snap.get_json(namespace, key)? else {
                         continue;
                     };
-                    if !value.is_object() {
-                        return Err(Error::config(
-                            stage,
-                            format!("procedural ledger {key} must be a JSON object"),
-                        ));
-                    }
+                    let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
+                        decode(&value, stage)?;
+                    ledger.validate()?;
                     let encoded_len = bm_core::compact_runtime::json::to_vec(&value)
                         .map_err(|_| {
                             Error::config(stage, "procedural ledger serialization failed")
@@ -397,30 +394,6 @@ mod standard {
             }
         }
         Ok(rows)
-    }
-
-    #[cfg(feature = "sqlite-store")]
-    pub(crate) fn map_sqlite_busy_error(error: Error) -> Error {
-        if let Error::Storage {
-            source: Some(ref src),
-            ..
-        } = error
-        {
-            if let Some(sql_err) = src.downcast_ref::<rusqlite::Error>() {
-                if matches!(
-                    sql_err.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) {
-                    return Error::config("store_transaction_busy", error.to_string());
-                }
-            }
-        }
-        error
-    }
-
-    #[cfg(not(feature = "sqlite-store"))]
-    pub(crate) fn map_sqlite_busy_error(error: Error) -> Error {
-        error
     }
 
     pub(super) fn build_json_overlay(

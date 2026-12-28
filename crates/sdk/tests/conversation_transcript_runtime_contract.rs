@@ -1118,12 +1118,12 @@ fn import_rejects_tampered_transcript_alias_before_runtime_projection() {
     );
 
     let mut snapshot = platform.replay_harness().export_store_snapshot().unwrap();
-    let meta_doc = snapshot
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == "conversation_meta")
+    let (_, meta_value) = snapshot
+        .json
+        .get_mut("conversation_meta")
+        .and_then(|docs| docs.iter_mut().next())
         .expect("conversation meta doc");
-    meta_doc.value = serde_json::json!({
+    *meta_value = serde_json::json!({
         "key": 7,
         "mounted_subject_id": "subject-default",
     });
@@ -2179,14 +2179,14 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
         platform
             .export_replay_snapshot()
             .unwrap()
-            .json_docs
-            .into_iter()
-            .filter(|doc| doc.namespace == "private_garden")
-            .collect::<Vec<_>>()
+            .json
+            .remove("private_garden")
+            .unwrap_or_default()
     };
     let before = garden_documents();
     assert_eq!(before.len(), 1);
-    assert!(before[0].value.to_string().contains("Keep a private note"));
+    let (before_key, before_val) = before.iter().next().unwrap();
+    assert!(before_val.to_string().contains("Keep a private note"));
     let lifecycle = runtime
         .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
             memory_space_id: runtime.memory_space_id().to_string(),
@@ -2208,7 +2208,7 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
         .iter()
         .find(|derived| derived.plane == DerivedMemoryPlane::PrivateGarden)
         .expect("private garden self-work should be linked to transcript evidence");
-    assert_eq!(private_ref.store_key, before[0].key);
+    assert_eq!(&private_ref.store_key, before_key);
     assert_eq!(
         private_ref.store_key,
         report.private_garden_self_work.manifest[0].store_key

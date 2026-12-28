@@ -8,7 +8,7 @@ fn start_observer(db: &Connection) {
         "CREATE TABLE observed_writes(relation TEXT, operation TEXT, old_ns TEXT, new_ns TEXT);",
     )
     .unwrap();
-    for (table, scope) in [("bm_kv_rows", "namespace"), ("bm_transcript_terms", "")] {
+    for (table, scope) in [("bm_kv", "namespace"), ("bm_transcript_terms", "")] {
         for (action, old, new) in [
             ("INSERT", false, true),
             ("UPDATE", true, true),
@@ -96,18 +96,9 @@ fn production_single_turn_index_writes_do_not_grow_with_prior_conversations() {
             .map(|(_, count)| *count)
             .sum::<i64>()
     };
-    assert_eq!(
-        writes("bm_kv_rows", "INSERT", "conversation_catalog_heads"),
-        1
-    );
-    assert_eq!(
-        writes("bm_kv_rows", "UPDATE", "conversation_catalog_states"),
-        2
-    );
-    assert_eq!(
-        writes("bm_kv_rows", "INSERT", "conversation_message_index"),
-        2
-    );
+    assert_eq!(writes("bm_kv", "INSERT", "conversation_catalog_heads"), 1);
+    assert_eq!(writes("bm_kv", "UPDATE", "conversation_catalog_states"), 2);
+    assert_eq!(writes("bm_kv", "INSERT", "conversation_message_index"), 2);
     assert!(writes("bm_transcript_terms", "INSERT", "") > 0);
     assert!(next.keys().all(|(_, _, old, new)| !matches!(
         old.as_str(),

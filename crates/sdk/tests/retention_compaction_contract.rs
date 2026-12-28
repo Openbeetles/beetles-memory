@@ -128,19 +128,18 @@ fn retention_compaction_executor_compacts_metadata_without_deleting_accepted_mem
     assert_eq!(after.owner_revision, before.owner_revision + 1);
     assert_eq!(after.supporting_citations.len(), 6);
     assert_eq!(after.evidence_count, 6);
-    let facet = platform
+    let (_, facet_value) = platform
         .replay_harness()
         .read_json_namespace("memory_facet_indexes")
         .expect("facet namespace")
         .into_iter()
-        .find(|doc| doc.value["owner_ref"]["owner_id"] == before.id)
+        .find(|(_, value)| value["owner_ref"]["owner_id"] == before.id)
         .expect("owner facet");
-    assert_eq!(facet.value["owner_ref"]["owner_plane"], "long_term");
-    assert!(facet.value.get("owner_record_id").is_none());
-    assert!(facet.value.get("owner_plane").is_none());
+    assert_eq!(facet_value["owner_ref"]["owner_plane"], "long_term");
+    assert!(facet_value.get("owner_record_id").is_none());
+    assert!(facet_value.get("owner_plane").is_none());
     assert_eq!(
-        facet
-            .value
+        facet_value
             .get("owner_revision")
             .and_then(|value| value.as_u64()),
         Some(after.owner_revision)

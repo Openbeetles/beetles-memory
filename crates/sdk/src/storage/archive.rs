@@ -1,22 +1,25 @@
 //! Pure-storage archive namespace and receipt policy predicates shared across backends.
 
+use bm_core::memory::MemoryMutationReceipt;
+#[cfg(feature = "sqlite-store")]
 use bm_core::memory::{
     GovernedEvidenceDocument, LongTermMemoryVersionMaterial, MemoryFacetIndexDoc,
-    MemoryMutationReceipt, MEMORY_FACET_INDEX_NAMESPACE,
+    MEMORY_FACET_INDEX_NAMESPACE,
 };
 use bm_core::{Error, Result};
 use serde_json::Value;
 
+#[cfg(any(test, feature = "sqlite-store"))]
 use crate::storage::schema::{
     lookup_blob_namespace, lookup_json_namespace, BlobNamespaceSpec, JsonNamespaceSpec,
-    ScopedReplacePreservePolicy,
 };
 
 pub(crate) const STORAGE_ARCHIVE_STAGE: &str = "storage_archive";
 
-/// Validates that `ns` is registered, archive-eligible, not `AlwaysPreserveLocal`,
-/// and permitted by `include_private`. `PerDocumentPrivacyClass` namespaces are validated
-/// row-by-row via [`per_document_json_included_in_archive`].
+/// Validates that `ns` is registered, archive-eligible, and permitted by `include_private`.
+/// `PerDocumentPrivacyClass` namespaces are validated row-by-row via
+/// [`per_document_json_included_in_archive`].
+#[cfg(any(test, feature = "sqlite-store"))]
 pub(crate) fn validate_archive_json_namespace(
     ns: &str,
     include_private: bool,
@@ -27,9 +30,7 @@ pub(crate) fn validate_archive_json_namespace(
             format!("unregistered archive json namespace {ns}"),
         )
     })?;
-    if !spec.archive_policy.is_archive_eligible()
-        || spec.preserve_policy == ScopedReplacePreservePolicy::AlwaysPreserveLocal
-    {
+    if !spec.archive_policy.is_archive_eligible() {
         return Err(Error::config(
             STORAGE_ARCHIVE_STAGE,
             format!("protected local namespace {ns} cannot be imported via scoped archive"),
@@ -46,6 +47,7 @@ pub(crate) fn validate_archive_json_namespace(
 
 /// Validates that blob namespace `ns` is registered, archive-eligible, and permitted
 /// by `include_private`. All archive blobs are treated as private-only when excluded.
+#[cfg(any(test, feature = "sqlite-store"))]
 pub(crate) fn validate_archive_blob_namespace(
     ns: &str,
     include_private: bool,
@@ -75,6 +77,7 @@ pub(crate) fn validate_archive_blob_namespace(
 }
 
 /// Fail-closed classifier for `ArchiveDocumentPolicy::PerDocumentPrivacyClass` JSON rows.
+#[cfg(feature = "sqlite-store")]
 pub(crate) fn per_document_json_included_in_archive(
     namespace: &str,
     value: &Value,

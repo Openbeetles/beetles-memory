@@ -135,9 +135,9 @@ pub(crate) fn export_memory_space_stream_with_guard(
         let mut transcript_blob_keys = Vec::<String>::new();
         let disc = platform.storage().with_snapshot(|s| {
             if s.generation()? != source_gen {
-                return Err(Error::conflict_code(
+                return Err(Error::conflict(
                     ARCHIVE_STREAM_STAGE,
-                    "source_changed_during_archive_export",
+                    "source changed during archive export",
                 ));
             }
             let docs = collect_scoped_json_addresses_in_snapshot(s, &scope, true, capacity)?;
@@ -202,9 +202,9 @@ pub(crate) fn export_memory_space_stream_with_guard(
             for k in keys {
                 let bytes = platform.storage().with_snapshot(|s| {
                     if s.generation()? != source_gen {
-                        return Err(Error::conflict_code(
+                        return Err(Error::conflict(
                             ARCHIVE_STREAM_STAGE,
-                            "source_changed_during_archive_export",
+                            "source changed during archive export",
                         ));
                     }
                     s.get_blob(ns, &k)

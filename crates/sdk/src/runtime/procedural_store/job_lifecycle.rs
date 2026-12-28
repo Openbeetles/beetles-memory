@@ -327,6 +327,15 @@ pub(crate) fn ensure_post_turn_learning_intents(
         ));
         batch.preconditions = preconditions;
         batch.mutations = mutations;
+        let tx_id = batch.transaction_id.clone();
+        crate::runtime::scoped_adapters::commit_validators::append_governed_write_events_for_mutations(
+            snap,
+            scope,
+            "post_turn.learning.enqueue",
+            &tx_id,
+            now_secs,
+            &mut batch,
+        )?;
         Ok(Plan::Commit {
             batch,
             semantic_outcome,
@@ -342,7 +351,7 @@ pub(crate) fn ensure_post_turn_learning_intents(
             batch,
             semantic_outcome,
             procedural_outcome,
-        } => match storage.commit(batch).map_err(super::map_sqlite_busy_error) {
+        } => match storage.commit(batch) {
             Ok(_) => Ok((semantic_outcome, procedural_outcome)),
             Err(conflict @ Error::Conflict { .. }) => {
                 let both_present = storage.with_snapshot(|snap| {
@@ -522,9 +531,7 @@ pub(crate) fn reconcile_procedural_feedback_intents(
         Ok((batch, created))
     })?;
 
-    storage
-        .commit(batch)
-        .map_err(super::map_sqlite_busy_error)?;
+    storage.commit(batch)?;
     Ok(created)
 }
 
@@ -561,9 +568,7 @@ pub(crate) fn claim_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage
-        .commit(batch)
-        .map_err(super::map_sqlite_busy_error)?;
+    storage.commit(batch)?;
     Ok(after_job)
 }
 
@@ -601,9 +606,7 @@ pub(crate) fn retry_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage
-        .commit(batch)
-        .map_err(super::map_sqlite_busy_error)?;
+    storage.commit(batch)?;
     Ok(after_job)
 }
 
@@ -640,9 +643,7 @@ pub(crate) fn terminate_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage
-        .commit(batch)
-        .map_err(super::map_sqlite_busy_error)?;
+    storage.commit(batch)?;
     Ok(after_job)
 }
 

@@ -722,6 +722,14 @@ impl TranscriptStore {
             )?;
             debug_assert_eq!(batch.transaction_id, spec.receipt.transaction_id);
             batch = batch.with_idempotency(spec);
+            super::append_transcript_write_events(
+                snap,
+                key,
+                mounted_subject_id,
+                "conversation_transcript_lifecycle",
+                now_secs,
+                &mut batch,
+            )?;
 
             let report = TranscriptLifecycleReport {
                 key: key.clone(),

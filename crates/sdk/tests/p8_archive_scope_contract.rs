@@ -401,16 +401,8 @@ fn include_private_subject_archive_excludes_and_preserves_subject_global_soul_ow
         "generic Subject archive import must leave the verified Soul root unchanged"
     );
     for namespace in SUBJECT_GLOBAL_SOUL_NAMESPACES {
-        let before_docs = before
-            .json_docs
-            .iter()
-            .filter(|document| document.namespace == *namespace)
-            .collect::<Vec<_>>();
-        let after_docs = after
-            .json_docs
-            .iter()
-            .filter(|document| document.namespace == *namespace)
-            .collect::<Vec<_>>();
+        let before_docs = before.json.get(*namespace);
+        let after_docs = after.json.get(*namespace);
         assert_eq!(
             after_docs, before_docs,
             "memory-space replace must preserve subject-global Soul namespace {namespace}"

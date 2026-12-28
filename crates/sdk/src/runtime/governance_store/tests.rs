@@ -783,3 +783,44 @@ fn governance_store_sqlite_delete_strict_recovery_no_deadlock() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn governance_scope_keys_page_finds_canonical_subject_scopes() {
+    let storage = open_in_memory();
+    let gov = GovernanceStore::new(storage.clone());
+    let now = current_secs();
+    let cli_id = PostTurnGovernanceIdentityV2::new(
+        "space-sw", "subj-sw", "cli", "chat-cli", "chat-cli", "t1",
+    )
+    .unwrap();
+    let web_id = PostTurnGovernanceIdentityV2::new(
+        "space-sw", "subj-sw", "web", "chat-web", "chat-web", "t2",
+    )
+    .unwrap();
+    let other_id = PostTurnGovernanceIdentityV2::new(
+        "space-sw",
+        "subj-other",
+        "web",
+        "chat-web",
+        "chat-web",
+        "t3",
+    )
+    .unwrap();
+    let mut batch = crate::storage::types::WriteBatch::new("seed-scope-keys");
+    for id in [&cli_id, &web_id, &other_id] {
+        let index = PostTurnGovernanceScopeIndexV4::empty(id, now);
+        batch = batch.with_mutation(Mutation::PutJson {
+            namespace: POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE.to_string(),
+            key: id.scope_id(),
+            value: serde_json::to_value(&index).unwrap(),
+        });
+    }
+    storage.commit(batch).unwrap();
+
+    let found = gov
+        .governance_scope_keys_page("space-sw", "subj-sw", None, 10)
+        .unwrap();
+    let mut expected = vec![cli_id.scope_id(), web_id.scope_id()];
+    expected.sort();
+    assert_eq!(found, expected);
+}

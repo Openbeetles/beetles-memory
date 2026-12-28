@@ -731,9 +731,8 @@ fn compacted_visual_dialogue_replays_its_exact_transcript_source_and_disappears_
     assert!(!store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .iter()
-        .any(|row| row.namespace == "conversation_compaction_checkpoint"));
+        .json
+        .contains_key("conversation_compaction_checkpoint"));
     assert!(!project(ProceduralProjectionBindingV1::Preview)
         .provider_payload()
         .system_memory_block()
@@ -759,18 +758,18 @@ fn midturn_camera(store: bm_sdk::MemoryStoreHandle, inspect_durable_episode: imp
     );
     let snapshot = store.export_replay_snapshot().unwrap();
     let episode = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "perception_episodes")
+        .json
+        .get("perception_episodes")
+        .and_then(|docs| docs.values().next())
         .expect("same-transaction visual episode");
-    assert_eq!(episode.value["observation"]["text"], "我看到你穿着红裙子。");
-    assert!(episode.value["media"].is_object());
+    assert_eq!(episode["observation"]["text"], "我看到你穿着红裙子。");
+    assert!(episode["media"].is_object());
     assert_eq!(
         snapshot
             .blobs
-            .iter()
-            .filter(|blob| blob.namespace == "perception_media_evidence")
-            .count(),
+            .get("perception_media_evidence")
+            .map(std::collections::BTreeMap::len)
+            .unwrap_or(0),
         1
     );
     inspect_durable_episode();
@@ -792,11 +791,10 @@ fn midturn_camera(store: bm_sdk::MemoryStoreHandle, inspect_durable_episode: imp
         store
             .export_replay_snapshot()
             .unwrap()
-            .json_docs
-            .into_iter()
-            .find(|doc| doc.namespace == "long_term_version_materials")
-            .expect("visual long-term material")
-            .value,
+            .json
+            .remove("long_term_version_materials")
+            .and_then(|docs| docs.into_values().next())
+            .expect("visual long-term material"),
     )
     .unwrap();
     assert!(material.governed_content.content.contains("红裙子"));
@@ -1630,12 +1628,12 @@ fn shared_photo_of_a_cat_can_form_sourced_semantic_memory_with_camera_disabled()
     let episode = store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .into_iter()
-        .find(|doc| doc.namespace == "perception_episodes")
+        .json
+        .remove("perception_episodes")
+        .and_then(|docs| docs.into_values().next())
         .unwrap();
-    assert_eq!(episode.value["observation"]["text"], "我看到一只猫。");
-    assert!(episode.value["media"].is_null());
+    assert_eq!(episode["observation"]["text"], "我看到一只猫。");
+    assert!(episode["media"].is_null());
 }
 
 #[test]
@@ -1739,15 +1737,15 @@ fn independent_beetle_sight_survives_without_a_host_reply_receipt_but_reply_is_m
     let entries = runtime.list_visual_memory(&requester).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].media_available);
-    assert!(store
-        .export_replay_snapshot()
-        .unwrap()
-        .json_docs
-        .iter()
-        .all(|doc| {
-            doc.namespace != "conversation_transcript"
-                && doc.namespace != "conversation_transcript_turn"
-        }));
+    let snap_no_transcript = store.export_replay_snapshot().unwrap();
+    assert!(
+        !snap_no_transcript
+            .json
+            .contains_key("conversation_transcript")
+            && !snap_no_transcript
+                .json
+                .contains_key("conversation_transcript_turn")
+    );
     let first = runtime
         .forget_visual_memory(&requester, entries[0].source.clone(), "independent")
         .unwrap();
@@ -2005,12 +2003,11 @@ fn revocation_invalidates_an_in_flight_packet_and_blocks_durable_finalization() 
     runtime
         .finalize_turn(turn("turn-revoked", &["我看见了。"]))
         .unwrap();
-    assert!(store
+    assert!(!store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "perception_episodes"));
+        .json
+        .contains_key("perception_episodes"));
     assert_eq!(
         store
             .replay_harness()
@@ -2019,15 +2016,15 @@ fn revocation_invalidates_an_in_flight_packet_and_blocks_durable_finalization() 
             .unwrap(),
         0
     );
-    assert!(store
-        .export_replay_snapshot()
-        .unwrap()
-        .json_docs
-        .iter()
-        .all(|doc| {
-            doc.namespace != "conversation_transcript"
-                && doc.namespace != "conversation_transcript_turn"
-        }));
+    let snap_no_transcript = store.export_replay_snapshot().unwrap();
+    assert!(
+        !snap_no_transcript
+            .json
+            .contains_key("conversation_transcript")
+            && !snap_no_transcript
+                .json
+                .contains_key("conversation_transcript_turn")
+    );
 }
 
 #[test]
@@ -2775,9 +2772,9 @@ fn withdraw_persona_source(forbid: bool) {
     assert!(store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "soul_turn_persona_evidence"));
+        .json
+        .get("soul_turn_persona_evidence")
+        .is_some_and(|docs| !docs.is_empty()));
     let requester = primary_human_subject_id("owner-default");
     let source_a = runtime
         .list_visual_memory(&requester)
@@ -2799,12 +2796,11 @@ fn withdraw_persona_source(forbid: bool) {
     assert!(replay.replayed);
     assert_eq!(first.receipt, replay.receipt);
     assert_eq!(first.redacted_turns, replay.redacted_turns);
-    assert!(store
+    assert!(!store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .iter()
-        .all(|doc| doc.namespace != "soul_turn_persona_evidence"));
+        .json
+        .contains_key("soul_turn_persona_evidence"));
     store
         .replay_harness()
         .delete_json_document_for_nonproduction_harness(
@@ -3040,17 +3036,17 @@ fn unscoped_visual_persona_case(
     }
     let snapshot = store.export_replay_snapshot().unwrap();
     let evidence = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "soul_turn_persona_evidence")
-        .collect::<Vec<_>>();
-    if let Some(document) = evidence.first() {
+        .json
+        .get("soul_turn_persona_evidence")
+        .map(|docs| docs.values().collect::<Vec<_>>())
+        .unwrap_or_default();
+    if let Some(document_value) = evidence.first() {
         use bm_core::memory::{
             GovernedTurnPersonaEvidenceV1, SubjectSoulOwnedDocumentV1,
             TurnPersonaInterpretationScopeV1, TurnPersonaInterpretationV1,
         };
         let owned: SubjectSoulOwnedDocumentV1 =
-            serde_json::from_value(document.value.clone()).unwrap();
+            serde_json::from_value((*document_value).clone()).unwrap();
         let body: GovernedTurnPersonaEvidenceV1 = serde_json::from_value(owned.body).unwrap();
         assert!(matches!(
             body.interpretation,

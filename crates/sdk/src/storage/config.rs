@@ -532,6 +532,26 @@ const fn runtime_store_medium(backend: StoreBackendKind) -> RuntimeStoreMedium {
     }
 }
 
+struct StaticStoreFileSample(u64);
+
+impl bm_core::resource::StoreFileSample for StaticStoreFileSample {
+    fn committed_bytes(&self) -> u64 {
+        self.0
+    }
+}
+
+fn sample_persistent_store_file(
+    path: &std::path::Path,
+) -> Option<Box<dyn bm_core::resource::StoreFileSample>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(Box::new(StaticStoreFileSample(meta.len()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Some(Box::new(StaticStoreFileSample(0)))
+        }
+        _ => None,
+    }
+}
+
 fn host_resource_probe(config: &StoreBackendConfig) -> Result<HostRuntimeResourceProbe> {
     match runtime_store_medium(config.backend) {
         RuntimeStoreMedium::VolatileMemory => Ok(HostRuntimeResourceProbe::for_volatile_memory()),
@@ -542,7 +562,7 @@ fn host_resource_probe(config: &StoreBackendConfig) -> Result<HostRuntimeResourc
                     "persistent_store_requires_data_path",
                 )
             })?;
-            HostRuntimeResourceProbe::for_persistent_filesystem(path)
+            HostRuntimeResourceProbe::for_persistent_file(path, sample_persistent_store_file)
         }
         RuntimeStoreMedium::EmbeddedFlash => Err(Error::config(
             "runtime_budget_authority_config",

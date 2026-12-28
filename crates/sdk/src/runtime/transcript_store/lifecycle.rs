@@ -281,6 +281,14 @@ impl TranscriptStore {
                 WriteBatch::new(format!("v32-lifecycle:{}:{now_secs}", key.conversation_id));
             b.preconditions = preconditions;
             b.mutations = mutations;
+            super::append_transcript_write_events(
+                snap,
+                key,
+                subject_id,
+                "conversation_transcript_lifecycle",
+                now_secs,
+                &mut b,
+            )?;
             Ok(b)
         })?;
         let mut_count = batch.mutations.len();

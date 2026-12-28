@@ -10,7 +10,6 @@ use bm_core::memory::{
     TranscriptExternalContentManifestV1, TranscriptExternalContentUseV1,
     TranscriptPerceptionItemUse,
 };
-use bm_sdk::nonproduction_replay_harness::StoreSnapshotJsonDoc;
 use bm_sdk::{
     AppendTurnItemsIntent, AssistantMessageSettlement, BeginTurnIntent, ConversationKey,
     FinishTurnIntent, MemoryArchiveScope, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
@@ -383,9 +382,7 @@ fn v33_bug_c_auto_interrupt_settles_atomically_and_survives_reopen() {
     assert_eq!(next.header.turn_seq, 2);
     let snap = runtime.replay_harness().export_store_snapshot().unwrap();
     assert!(
-        snap.json_docs
-            .iter()
-            .all(|d| d.namespace != "conversation_transcript"),
+        !snap.json.contains_key("conversation_transcript"),
         "v33 must never emit legacy conversation_transcript rows"
     );
     drop(runtime);
@@ -678,10 +675,7 @@ fn v33_bug_f_delete_raw_with_transcript_attrs_is_atomic_without_attr_drift() {
         .verify_transcript_raw_deleted(&key, "turn-f1")
         .unwrap();
     let snap = runtime.replay_harness().export_store_snapshot().unwrap();
-    assert!(snap
-        .json_docs
-        .iter()
-        .all(|d| d.namespace != "conversation_transcript_attr"));
+    assert!(!snap.json.contains_key("conversation_transcript_attr"));
     drop(runtime);
     let reopened = open_runtime(&db, SUBJECT, 20_060);
     reopened
@@ -818,11 +812,14 @@ fn v33_bug_g_archive_redacts_tool_observations_and_rejects_legacy_namespace() {
 
     // 3. Legacy `conversation_transcript` namespace is ForbiddenLegacy on snapshot import.
     let mut legacy_snap = runtime.replay_harness().export_store_snapshot().unwrap();
-    legacy_snap.json_docs.push(StoreSnapshotJsonDoc {
-        namespace: "conversation_transcript".to_string(),
-        key: "legacy-turn-key".to_string(),
-        value: json!({"turn_id": "legacy-turn-key"}),
-    });
+    legacy_snap
+        .json
+        .entry("conversation_transcript".to_string())
+        .or_default()
+        .insert(
+            "legacy-turn-key".to_string(),
+            json!({"turn_id": "legacy-turn-key"}),
+        );
     let err = dst_runtime
         .replay_harness()
         .import_store_snapshot(&legacy_snap)
@@ -885,7 +882,7 @@ fn v33_bug_h_sqlite_tamper_on_turn_header_fails_closed_on_reopen() {
     let conn = rusqlite::Connection::open(&db).unwrap();
     let updated = conn
         .execute(
-            "UPDATE bm_kv_rows SET value_json = json_set(value_json, '$.updated_at', 999999) \
+            "UPDATE bm_kv SET value_json = json_set(value_json, '$.updated_at', 999999) \
              WHERE namespace = 'conversation_transcript_turn'",
             [],
         )

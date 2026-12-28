@@ -376,6 +376,7 @@ impl TranscriptStore {
                 &budget,
                 None,
             )?;
+            rec.factual_admission_revision = header.factual_admission_revision;
             meta.last_turn_seq = meta.last_turn_seq.max(header.turn_seq);
             meta.last_settled_turn_seq = meta.last_settled_turn_seq.max(header.turn_seq);
             meta.last_item_seq = meta.last_item_seq.max(header.last_item_seq);
@@ -436,7 +437,7 @@ impl TranscriptStore {
             merge_preconditions(&mut preconditions, settlement.extra_preconditions)?;
             merge_preconditions(&mut preconditions, extra_intake_preconditions)?;
             if let Some(hook) = perception_hook.take() {
-                let (p_mut, p_pre) = hook(snap)?;
+                let (p_mut, p_pre) = hook(snap, &rec)?;
                 mutations.extend(p_mut);
                 merge_preconditions(&mut preconditions, p_pre)?;
             }
@@ -459,6 +460,14 @@ impl TranscriptStore {
                 snap,
                 &rec.key.memory_space_id,
                 &rec.subject,
+                &mut batch,
+            )?;
+            super::append_transcript_write_events(
+                snap,
+                &rec.key,
+                &rec.subject,
+                "conversation_transcript_append",
+                rec.updated_at,
                 &mut batch,
             )?;
             let report = TranscriptCommitReport {

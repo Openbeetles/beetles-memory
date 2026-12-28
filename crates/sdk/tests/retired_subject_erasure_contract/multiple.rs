@@ -110,23 +110,20 @@ fn all_incarnations_checks_watermark_and_blocks_two_soul_heads_before_changes() 
                     .replayed
             );
             let mut snapshot = store.replay_harness().export_store_snapshot().unwrap();
-            let row = snapshot
-                .json_docs
-                .iter_mut()
-                .find(|row| {
-                    row.namespace == "memory_mutation_receipts"
-                        && row.key == first.receipt.audit_record_id
-                })
+            let row_value = snapshot
+                .json
+                .get_mut("memory_mutation_receipts")
+                .and_then(|docs| docs.get_mut(&first.receipt.audit_record_id))
                 .unwrap();
-            let binding = &mut row.value["business_result"]["Erasure"]["soul_result_digest"];
+            let binding = &mut row_value["business_result"]["Erasure"]["soul_result_digest"];
             assert!(binding.as_str().unwrap().starts_with("sha256:"));
             *binding = serde_json::json!(format!("sha256:{}", "0".repeat(64)));
             store
                 .replay_harness()
                 .tamper_json_document_for_nonproduction_harness(
-                    &row.namespace,
-                    &row.key,
-                    row.value.clone(),
+                    "memory_mutation_receipts",
+                    &first.receipt.audit_record_id,
+                    row_value.clone(),
                 )
                 .unwrap();
             let err = store
@@ -372,23 +369,25 @@ fn missing_retired_manifests_do_not_turn_real_owners_into_zero_counts() {
             (before.counts.runtime_skills, before.counts.evidence),
             (1, 1)
         );
-        let manifest = store
+        let (manifest_key, manifest_value) = store
             .replay_harness()
             .export_store_snapshot()
             .unwrap()
-            .json_docs
+            .json
+            .remove(ns)
+            .unwrap()
             .into_iter()
-            .find(|d| d.namespace == ns)
+            .next()
             .unwrap();
         store
             .replay_harness()
-            .delete_json_document_for_nonproduction_harness(ns, &manifest.key)
+            .delete_json_document_for_nonproduction_harness(ns, &manifest_key)
             .unwrap();
         let err = check().expect_err("an orphaned owner needs repair");
         assert_eq!(err.stage(), "subject_erasure_repair_required");
         store
             .replay_harness()
-            .tamper_json_document_for_nonproduction_harness(ns, &manifest.key, manifest.value)
+            .tamper_json_document_for_nonproduction_harness(ns, &manifest_key, manifest_value)
             .unwrap();
         assert_eq!(check().unwrap(), before);
     }

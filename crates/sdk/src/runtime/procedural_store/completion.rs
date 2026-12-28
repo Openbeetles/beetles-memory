@@ -604,9 +604,7 @@ pub(crate) fn complete_procedural_feedback_job(
             after_job,
             receipt,
         } => {
-            let report = storage
-                .commit(batch)
-                .map_err(super::map_sqlite_busy_error)?;
+            let report = storage.commit(batch)?;
             if let Some(generic_receipt) = report.replayed_receipt {
                 generic_receipt.validate_contract()?;
                 generic_receipt.business_result_digest()?;

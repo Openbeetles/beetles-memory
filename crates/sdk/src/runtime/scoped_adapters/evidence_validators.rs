@@ -457,3 +457,35 @@ pub(crate) fn validate_unique_governance_policies_in_batch(
     }
     Ok(())
 }
+
+pub(super) fn validate_caller_method_transaction_authority(
+    mutations: &[Mutation],
+    has_idempotency: bool,
+) -> Result<()> {
+    use crate::runtime::procedural_store::{
+        AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+        AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+    };
+
+    if has_idempotency {
+        return Ok(());
+    }
+    let touches_method = mutations.iter().any(|m| match m {
+        Mutation::PutJson { namespace, .. }
+        | Mutation::DeleteJson { namespace, .. }
+        | Mutation::DeleteJsonIfPresent { namespace, .. } => matches!(
+            namespace.as_str(),
+            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                | AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE
+                | AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE
+        ),
+        _ => false,
+    });
+    if touches_method {
+        return Err(Error::config(
+            "method_transaction_authority",
+            "method owners require their exact governed transaction closure",
+        ));
+    }
+    Ok(())
+}

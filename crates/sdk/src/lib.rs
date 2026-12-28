@@ -233,9 +233,6 @@ pub use store::sharing::{
     ShareAction, ShareController, ShareDraft, ShareFactDraft, ShareReceipt, ShareRecipient,
     ShareReview, ShareSource,
 };
-// Stage S-3a-3d: `crates/sdk/src/storage/` is frozen; replace with fine-grained
-// feature gates inside `storage/` in Stage S-3b when `storage/` unfreezes.
-#[allow(dead_code)]
 pub(crate) mod storage;
 pub use conversation_lookup::ConversationIdResolution;
 
@@ -721,6 +718,10 @@ pub mod nonproduction_replay_harness {
     pub use crate::runtime::recall_store::evidence_manifest::{
         GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+    };
+    #[cfg(not(feature = "target-esp"))]
+    pub use crate::runtime::scoped_adapters::replay_harness_ops::{
+        ReplayGovernedBatch, ReplayGovernedMutation, ReplayJsonPrecondition,
     };
     pub use crate::storage::config::{
         StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StorePathBudget,

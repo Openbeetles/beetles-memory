@@ -2,7 +2,7 @@
 
 mod support;
 
-use bm_core::{memory::MemoryStore as _, platform::Platform as _};
+use bm_core::platform::Platform as _;
 use bm_sdk::{
     CanonicalTurnDelta, ConversationKey, ConversationScope, DerivedMemoryPlane, DerivedMemoryRef,
     HostOpaqueRef, HostRefRelation, HostRefVisibility, MemoryEvidenceAuthority,

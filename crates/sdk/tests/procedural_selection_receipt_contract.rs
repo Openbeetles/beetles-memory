@@ -254,14 +254,12 @@ fn complete_job(
                 let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
                     serde_json::from_value(
                         snapshot
-                            .json_docs
-                            .iter()
-                            .find(|doc| {
-                                doc.namespace == "procedural_feedback_application_ledgers"
-                                    && doc.value["job_id"] == expected_job
+                            .json
+                            .get("procedural_feedback_application_ledgers")
+                            .and_then(|docs| {
+                                docs.values().find(|value| value["job_id"] == expected_job)
                             })
                             .unwrap()
-                            .value
                             .clone(),
                     )
                     .unwrap();
@@ -465,9 +463,12 @@ fn assert_runtime_skill_usage_lifecycle(config: Option<StoreBackendConfig>) {
         .selection_receipt()
         .is_none_or(|receipt| receipt.runtime_skills.is_empty()));
     let snapshot = store.export_replay_snapshot().unwrap();
-    assert!(snapshot.json_docs.iter().any(|doc| doc.namespace
-        == "procedural_feedback_application_ledgers"
-        && doc.value["applied_owner_bindings"]
+    assert!(snapshot
+        .json
+        .get("procedural_feedback_application_ledgers")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .any(|value| value["applied_owner_bindings"]
             .as_array()
             .is_some_and(|bindings| bindings
                 .iter()
@@ -575,14 +576,13 @@ fn inferred_tool_execution_is_rejected_but_model_method_provenance_is_preserved(
     let snapshot = store.export_replay_snapshot().unwrap();
     let evidence: PostTurnLearningEvidenceV3 = serde_json::from_value(
         snapshot
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace == "conversation_transcript_turn"
-                    && doc.value["turn_id"] == "model-method"
+            .json
+            .get("conversation_transcript_turn")
+            .and_then(|docs| {
+                docs.values()
+                    .find(|value| value["turn_id"] == "model-method")
             })
-            .unwrap()
-            .value["learning_evidence"]
+            .unwrap()["learning_evidence"]
             .clone(),
     )
     .unwrap();
@@ -626,11 +626,11 @@ fn shared_program_usage_records_evidence_without_subject_owner_mutation() {
     let before = store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| {
+        .filter(|(namespace, _)| {
             matches!(
-                doc.namespace.as_str(),
+                namespace.as_str(),
                 "runtime_skill_records" | "runtime_skill_scope_manifests"
             )
         })
@@ -673,11 +673,11 @@ fn shared_program_usage_records_evidence_without_subject_owner_mutation() {
     let after = store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| {
+        .filter(|(namespace, _)| {
             matches!(
-                doc.namespace.as_str(),
+                namespace.as_str(),
                 "runtime_skill_records" | "runtime_skill_scope_manifests"
             )
         })
@@ -845,14 +845,10 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
     let snapshot = store.export_replay_snapshot().unwrap();
     let typed: PostTurnLearningEvidenceV3 = serde_json::from_value(
         snapshot
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace == "conversation_transcript_turn"
-                    && doc.value["turn_id"] == "real-human"
-            })
-            .unwrap()
-            .value["learning_evidence"]
+            .json
+            .get("conversation_transcript_turn")
+            .and_then(|docs| docs.values().find(|value| value["turn_id"] == "real-human"))
+            .unwrap()["learning_evidence"]
             .clone(),
     )
     .unwrap();
@@ -872,14 +868,10 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
     let snapshot = store.export_replay_snapshot().unwrap();
     let ordinary: PostTurnLearningEvidenceV3 = serde_json::from_value(
         snapshot
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace == "conversation_transcript_turn"
-                    && doc.value["turn_id"] == "note-only"
-            })
-            .unwrap()
-            .value["learning_evidence"]
+            .json
+            .get("conversation_transcript_turn")
+            .and_then(|docs| docs.values().find(|value| value["turn_id"] == "note-only"))
+            .unwrap()["learning_evidence"]
             .clone(),
     )
     .unwrap();
@@ -1168,17 +1160,15 @@ fn production_receipt_binds_final_delivery_and_survives_runtime_reopen() {
         Some(job.as_str())
     );
     let after = store.export_replay_snapshot().unwrap();
-    assert_eq!(before.json_docs, after.json_docs);
+    assert_eq!(before.json, after.json);
     assert_eq!(before.events, after.events);
     let transcript = after
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == "conversation_transcript_turn" && doc.value["turn_id"] == "use"
-        })
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| docs.values().find(|value| value["turn_id"] == "use"))
         .unwrap();
     assert_eq!(
-        transcript.value["learning_evidence"]["selection_receipt"],
+        transcript["learning_evidence"]["selection_receipt"],
         serde_json::to_value(receipt).unwrap()
     );
 }
@@ -1295,7 +1285,7 @@ fn forged_scope_tamper_and_expired_first_intake_are_atomic_zero_write() {
     time.0.store(receipt.expires_at, Ordering::SeqCst);
     assert!(a.submit(request(&a, "guard", Some(receipt))).is_err());
     let after = store.export_replay_snapshot().unwrap();
-    assert_eq!(before.json_docs, after.json_docs);
+    assert_eq!(before.json, after.json);
     assert_eq!(before.events, after.events);
 }
 
@@ -1310,11 +1300,10 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
     let skill = current_skill(&desktop, false);
     let snapshot = desktop_store.export_replay_snapshot().unwrap();
     let skill_digest = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "runtime_skill_records")
-        .expect("real persisted runtime owner")
-        .value["content_digest"]
+        .json
+        .get("runtime_skill_records")
+        .and_then(|docs| docs.values().next())
+        .expect("real persisted runtime owner")["content_digest"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1374,7 +1363,7 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
         .expect("typed SDK error");
     assert_eq!(typed.key, ProceduralLearningErrorKeyV1::ReceiptInvalid);
     let after_foreign = store.export_replay_snapshot().unwrap();
-    assert_eq!(after_foreign.json_docs, before.json_docs);
+    assert_eq!(after_foreign.json, before.json);
     assert_eq!(after_foreign.events, before.events);
 
     receipt_only.learning.selection_receipt = None;
@@ -1426,7 +1415,7 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
             ProceduralLearningErrorKeyV1::CapabilityUnavailable
         );
         let after = store.export_replay_snapshot().unwrap();
-        assert_eq!(after.json_docs, before.json_docs);
+        assert_eq!(after.json, before.json);
         assert_eq!(after.events, before.events);
     }
     let report = esp
@@ -1467,14 +1456,12 @@ fn persistent_reopen(config: StoreBackendConfig) {
     let store = support::open_memory_store(config).unwrap();
     let snapshot = store.export_replay_snapshot().unwrap();
     let transcript = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == "conversation_transcript_turn" && doc.value["turn_id"] == "reopen-use"
-        })
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| docs.values().find(|value| value["turn_id"] == "reopen-use"))
         .unwrap();
     assert_eq!(
-        transcript.value["learning_evidence"]["selection_receipt"],
+        transcript["learning_evidence"]["selection_receipt"],
         serde_json::to_value(receipt).unwrap()
     );
 }

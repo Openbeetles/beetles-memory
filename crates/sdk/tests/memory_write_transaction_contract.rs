@@ -178,9 +178,9 @@ fn maintenance_long_term_write_keeps_owner_and_facet_in_one_governed_path() {
         .expect("snapshot seeded task learning");
     assert!(
         seeded
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == "task_learning_by_chat_indexes"),
+            .json
+            .get("task_learning_by_chat_indexes")
+            .is_some_and(|docs| !docs.is_empty()),
         "task learning seed must include its typed chat index"
     );
     let mut http = StaticHttpClient;
@@ -632,9 +632,7 @@ fn store_fingerprints(platform: &MemoryStoreHandle) -> (String, String) {
     (snapshot.state_fingerprint(), snapshot.event_fingerprint())
 }
 
-fn facet_index_docs(
-    platform: &MemoryStoreHandle,
-) -> Vec<bm_sdk::nonproduction_replay_harness::StoreSnapshotJsonDoc> {
+fn facet_index_docs(platform: &MemoryStoreHandle) -> Vec<(String, serde_json::Value)> {
     platform
         .replay_harness()
         .read_json_namespace("memory_facet_indexes")
@@ -646,39 +644,39 @@ fn assert_facet_index_doc_for_owner(
     owner_id: &str,
 ) -> serde_json::Value {
     let docs = facet_index_docs(platform);
-    let doc = docs
+    let (doc_key, doc_value) = docs
         .iter()
-        .find(|doc| doc.value["owner_ref"]["owner_id"] == owner_id)
+        .find(|(_, value)| value["owner_ref"]["owner_id"] == owner_id)
         .unwrap_or_else(|| panic!("missing facet index for owner {owner_id}"));
-    let memory_space_id = doc.value["memory_space_id"]
+    let memory_space_id = doc_value["memory_space_id"]
         .as_str()
         .expect("facet memory space");
-    let subject_id = doc.value["subject_ids"]
+    let subject_id = doc_value["subject_ids"]
         .as_array()
         .and_then(|subjects| subjects.first())
         .and_then(serde_json::Value::as_str)
         .expect("facet mounted subject");
     let owner_ref = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, owner_id);
     assert_eq!(
-        doc.key,
+        doc_key.as_str(),
         scoped_memory_facet_owner_storage_key(memory_space_id, subject_id, &owner_ref)
             .expect("scoped facet owner key")
     );
-    assert_eq!(doc.value["owner_ref"]["owner_plane"], "long_term");
-    assert!(doc.value.get("owner_record_id").is_none());
-    assert!(doc.value.get("owner_plane").is_none());
-    assert_eq!(doc.value["status"], "active");
-    assert!(doc.value["exact_facets"]
+    assert_eq!(doc_value["owner_ref"]["owner_plane"], "long_term");
+    assert!(doc_value.get("owner_record_id").is_none());
+    assert!(doc_value.get("owner_plane").is_none());
+    assert_eq!(doc_value["status"], "active");
+    assert!(doc_value["exact_facets"]
         .as_array()
         .is_some_and(|facets| !facets.is_empty()));
-    doc.value.clone()
+    doc_value.clone()
 }
 
 fn assert_no_facet_index_doc_for_owner(platform: &MemoryStoreHandle, owner_id: &str) {
     assert!(
         !facet_index_docs(platform)
             .iter()
-            .any(|doc| doc.value["owner_ref"]["owner_id"] == owner_id),
+            .any(|(_, value)| value["owner_ref"]["owner_id"] == owner_id),
         "facet index must be deleted with the owner record"
     );
 }
@@ -1751,7 +1749,7 @@ fn long_term_extraction_delete_binds_the_scoped_human_actor_to_the_tombstone() {
         .read_json_namespace(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)
         .expect("read tombstones");
     assert_eq!(tombstones.len(), 1);
-    let tombstone = serde_json::from_value::<LongTermMemoryTombstone>(tombstones[0].value.clone())
+    let tombstone = serde_json::from_value::<LongTermMemoryTombstone>(tombstones[0].1.clone())
         .expect("typed tombstone");
     assert_eq!(
         tombstone.actor_subject_id.as_deref(),
@@ -1765,8 +1763,8 @@ fn long_term_extraction_delete_binds_the_scoped_human_actor_to_the_tombstone() {
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("read transition revisions")
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed transition revision")
         })
         .collect::<Vec<_>>();
@@ -1826,7 +1824,7 @@ fn long_term_extraction_plans_delete_and_upsert_against_one_facet_manifest_state
         .expect("read facet manifest")
         .into_iter()
         .next()
-        .map(|doc| serde_json::from_value::<MemoryFacetIndexManifest>(doc.value))
+        .map(|(_, value)| serde_json::from_value::<MemoryFacetIndexManifest>(value))
         .transpose()
         .expect("decode facet manifest")
         .expect("facet manifest");
@@ -1926,7 +1924,7 @@ fn transcript_mask_atomically_withdraws_facet_source_ref() {
 #[test]
 fn finalize_feedback_event_budget_rejects_without_partial_turn_or_job() {
     use bm_sdk::nonproduction_replay_harness::{
-        MemoryStoreEvent, MemoryStoreEventKind, StoreEventLog, StoreEventScope,
+        MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope,
     };
     let registry = registry();
     let capacity = 32;
@@ -2068,9 +2066,9 @@ fn temporal_memory_graph_write_rejects_missing_backlink_without_partial_graph_st
         .export_store_snapshot()
         .expect("snapshot");
     assert!(!snapshot
-        .json_docs
+        .json
         .iter()
-        .any(|doc| doc.namespace.starts_with("memory_graph_")));
+        .any(|(ns, docs)| ns.starts_with("memory_graph_") && !docs.is_empty()));
 }
 
 #[test]
@@ -2176,9 +2174,9 @@ fn temporal_memory_graph_write_success_reports_transaction_lineage() {
     ] {
         assert!(
             snapshot
-                .json_docs
-                .iter()
-                .any(|doc| doc.namespace == namespace),
+                .json
+                .get(namespace)
+                .is_some_and(|docs| !docs.is_empty()),
             "missing {namespace}"
         );
     }
@@ -2382,7 +2380,7 @@ fn subject_visibility_event_budget_rejects_without_partial_owner_or_indexes() {
         .replay_harness()
         .export_store_snapshot()
         .expect("after snapshot");
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
     let unchanged = runtime
         .replay_harness()
@@ -2723,8 +2721,8 @@ fn restricted_supersede_persists_successor_policy_material_and_facet_exactly() {
         .read_json_namespace("long_term_version_materials")
         .expect("version materials")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .expect("typed version material")
         })
         .find(|material| {
@@ -2808,8 +2806,8 @@ fn long_term_control_change_scope_persists_visibility_with_owner_and_facet_revis
         .read_json_namespace("long_term_version_materials")
         .expect("version materials")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .expect("typed version material")
         })
         .find(|material| material.owner_ref.owner_id == owner_id && material.owner_revision == 2)
@@ -2824,8 +2822,8 @@ fn long_term_control_change_scope_persists_visibility_with_owner_and_facet_revis
         .read_json_namespace("long_term_head_manifests")
         .expect("head manifests")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryHeadManifest>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryHeadManifest>(value)
                 .expect("typed head manifest")
         })
         .find(|head| head.owner_ref.owner_id == owner_id)
@@ -2836,8 +2834,8 @@ fn long_term_control_change_scope_persists_visibility_with_owner_and_facet_revis
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("control revisions")
         .into_iter()
-        .map(|document| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(document.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed control revision")
         })
         .find(|revision| {
@@ -2930,7 +2928,7 @@ fn explicit_privacy_transition_updates_owner_facet_and_postings_atomically() {
         .read_json_namespace("memory_graph_nodes")
         .expect("owner graph nodes before privacy transition")
         .iter()
-        .any(|doc| doc.value["node_id"].as_str() == Some(owner_id.as_str())));
+        .any(|(_, value)| value["node_id"].as_str() == Some(owner_id.as_str())));
 
     let report = runtime
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
@@ -2964,8 +2962,7 @@ fn explicit_privacy_transition_updates_owner_facet_and_postings_atomically() {
         .read_json_namespace("memory_facet_postings")
         .expect("posting docs")
         .into_iter()
-        .all(|doc| doc
-            .value
+        .all(|(_, value)| value
             .get("owner_versions")
             .and_then(serde_json::Value::as_array)
             .is_none_or(|owners| owners.iter().all(|owner| {
@@ -2979,15 +2976,14 @@ fn explicit_privacy_transition_updates_owner_facet_and_postings_atomically() {
         .replay_harness()
         .export_store_snapshot()
         .expect("graph closure snapshot")
-        .json_docs
+        .json
         .into_iter()
-        .filter(|doc| doc.namespace.starts_with("memory_graph_"))
+        .filter(|(namespace, _)| namespace.starts_with("memory_graph_"))
+        .flat_map(|(_, docs)| docs.into_values())
         .collect::<Vec<_>>();
-    assert!(graph_docs
-        .iter()
-        .all(|doc| !serde_json::to_string(&doc.value)
-            .expect("serialize graph doc")
-            .contains(&owner_id)));
+    assert!(graph_docs.iter().all(|value| !serde_json::to_string(value)
+        .expect("serialize graph doc")
+        .contains(&owner_id)));
 
     let recall = runtime
         .recall(MemoryRecallRequest {

@@ -81,13 +81,12 @@ fn private_garden_same_path_isolated_across_spaces_and_recreated_souls() {
     drop((fresh, store));
     let store = open();
     let inspect = || {
-        let snapshot = store.export_replay_snapshot().unwrap();
-        snapshot
-            .json_docs
-            .into_iter()
-            .filter(|d| d.namespace == "private_garden")
-            .map(|d| (d.key, d.value))
-            .collect::<std::collections::BTreeMap<_, _>>()
+        store
+            .export_replay_snapshot()
+            .unwrap()
+            .json
+            .remove("private_garden")
+            .unwrap_or_default()
     };
     let docs = inspect();
     assert_eq!(docs.len(), 3);
@@ -165,11 +164,9 @@ fn private_garden_same_path_isolated_across_spaces_and_recreated_souls() {
     let remaining = reopened
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .into_iter()
-        .filter(|d| d.namespace == "private_garden")
-        .map(|d| (d.key, d.value))
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .json
+        .remove("private_garden")
+        .unwrap_or_default();
     let mut expected = updated;
     expected.remove(&a).unwrap();
     assert_eq!(remaining, expected);

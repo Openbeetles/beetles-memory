@@ -313,6 +313,14 @@ impl TranscriptStore {
                 subject_id,
                 &mut batch,
             )?;
+            super::append_transcript_write_events(
+                snap,
+                key,
+                subject_id,
+                "conversation_transcript_delete_raw",
+                now_secs,
+                &mut batch,
+            )?;
             Ok(Some((batch, deleted_blobs, invalidated)))
         })?;
 

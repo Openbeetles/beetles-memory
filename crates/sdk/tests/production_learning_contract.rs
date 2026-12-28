@@ -609,9 +609,9 @@ fn production_learning_with_active_receipt(
             let erased = reopened_store.export_replay_snapshot().unwrap();
             assert!(
                 erased
-                    .json_docs
-                    .iter()
-                    .all(|doc| doc.namespace != "runtime_skill_records"),
+                    .json
+                    .get("runtime_skill_records")
+                    .is_none_or(std::collections::BTreeMap::is_empty),
                 "erasing the actual semantic creation source must erase its promoted raw copy"
             );
             assert!(!serde_json::to_string(&erased).unwrap().contains(&procedure),

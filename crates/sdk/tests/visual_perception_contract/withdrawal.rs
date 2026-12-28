@@ -27,16 +27,10 @@ fn concurrent_withdrawal_is_one_commit_and_replay_never_evicts_new_capture() {
     assert_eq!(a.receipt, b.receipt);
     assert_eq!(a.redacted_turns, b.redacted_turns);
     let snapshot = store.replay_harness().export_store_snapshot().unwrap();
-    for namespace in ["memory_mutation_audits", "memory_mutation_receipts"] {
-        assert_eq!(
-            snapshot
-                .json_docs
-                .iter()
-                .filter(|d| d.namespace == namespace && d.key == a.receipt.audit_record_id)
-                .count(),
-            1
-        );
-    }
+    assert!(snapshot
+        .json
+        .get("memory_mutation_receipts")
+        .is_some_and(|docs| docs.contains_key(&a.receipt.audit_record_id)));
     // New delivery on another source must survive replay of the old transaction.
     let input = visual_input(
         "fresh-b",
@@ -76,15 +70,19 @@ fn concurrent_withdrawal_is_one_commit_and_replay_never_evicts_new_capture() {
         .forget_visual_memory(&requester, wrong, "concurrent")
         .is_err());
     let mut tampered = snapshot;
-    let row = tampered
-        .json_docs
-        .iter_mut()
-        .find(|d| d.namespace == "memory_mutation_receipts" && d.key == a.receipt.audit_record_id)
+    let row_val = tampered
+        .json
+        .get_mut("memory_mutation_receipts")
+        .and_then(|docs| docs.get_mut(&a.receipt.audit_record_id))
         .unwrap();
-    row.value["business_result"]["VisualWithdrawal"]["redacted_turns"] = serde_json::json!(9876);
+    row_val["business_result"]["VisualWithdrawal"]["redacted_turns"] = serde_json::json!(9876);
     store
         .replay_harness()
-        .tamper_json_document_for_nonproduction_harness(&row.namespace, &row.key, row.value.clone())
+        .tamper_json_document_for_nonproduction_harness(
+            "memory_mutation_receipts",
+            &a.receipt.audit_record_id,
+            row_val.clone(),
+        )
         .unwrap();
     let error = first
         .forget_visual_memory(&requester, source, "concurrent")

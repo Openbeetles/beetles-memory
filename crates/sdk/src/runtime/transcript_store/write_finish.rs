@@ -51,7 +51,10 @@ pub(crate) type TranscriptLearningAdmitter<'a> = &'a mut dyn FnMut(
 
 /// Optional hook for staging perception episode mutations + preconditions during canonical turn append.
 pub(crate) type PerceptionIntakeHook<'a> =
-    &'a mut dyn FnMut(&dyn StorageSnapshot) -> Result<(Vec<Mutation>, Vec<Precondition>)>;
+    &'a mut dyn FnMut(
+        &dyn StorageSnapshot,
+        &bm_core::memory::TranscriptTurnRecord,
+    ) -> Result<(Vec<Mutation>, Vec<Precondition>)>;
 
 pub(super) fn bind_selection_receipt_to_header(
     header: &mut TranscriptTurnHeader,
@@ -359,6 +362,7 @@ impl TranscriptStore {
                 staged_receipt = Some(spec.receipt.clone());
                 batch = batch.with_idempotency(spec);
             }
+            super::append_transcript_write_events(snap, &intent.key, subject_id, "conversation_transcript_finish", now_secs, &mut batch)?;
             let permits_post_turn_learning = header.permits_post_turn_learning();
             let report = TranscriptFinishTurnReport {
                 meta: meta.for_turn_report(&header),
@@ -769,6 +773,7 @@ impl TranscriptStore {
                 subject_id,
                 &mut batch,
             )?;
+            super::append_transcript_write_events(snap, &begin.key, subject_id, "conversation_transcript_finalize", now_secs, &mut batch)?;
             let auto_interrupted = stale_settled
                 .as_ref()
                 .map(|(h, _, _)| (h.turn_id.clone(), h.perception_source_uses.is_empty()));

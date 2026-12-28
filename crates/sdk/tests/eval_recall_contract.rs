@@ -299,9 +299,9 @@ fn production_delivery_rejects_private_owner_records_before_capsule_render() {
         .replay_harness()
         .export_store_snapshot()
         .expect("rejected graph snapshot")
-        .json_docs
+        .json
         .iter()
-        .any(|doc| doc.namespace.starts_with("memory_graph_")));
+        .any(|(ns, docs)| ns.starts_with("memory_graph_") && !docs.is_empty()));
 }
 
 #[test]
@@ -404,9 +404,9 @@ fn persistent_graph_recall_drops_ownerless_private_like_nodes_and_dependents() {
         .export_store_snapshot()
         .expect("rejected graph snapshot");
     assert!(!snapshot
-        .json_docs
+        .json
         .iter()
-        .any(|doc| { doc.namespace.starts_with("memory_graph_") }));
+        .any(|(ns, docs)| ns.starts_with("memory_graph_") && !docs.is_empty()));
 
     let eval = runtime
         .eval_recall(MemoryEvalRecallRequest {
@@ -756,11 +756,11 @@ fn facet_recall_fails_closed_when_manifest_counts_are_corrupt() {
         .export_store_snapshot()
         .expect("snapshot");
     let manifest_doc = snapshot
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == MEMORY_FACET_POSTING_NAMESPACE && doc.key == manifest_key)
+        .json
+        .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+        .and_then(|docs| docs.get_mut(&manifest_key))
         .expect("facet manifest");
-    manifest_doc.value["owner_doc_count"] = serde_json::json!(0);
+    manifest_doc["owner_doc_count"] = serde_json::json!(0);
 
     let platform = empty_store_platform(profile);
     let before = platform
@@ -808,14 +808,14 @@ fn facet_recall_fails_closed_for_independent_owner_and_facet_version_drift() {
             .export_store_snapshot()
             .expect("snapshot");
         let manifest = snapshot
-            .json_docs
-            .iter_mut()
-            .find(|doc| doc.namespace == MEMORY_FACET_POSTING_NAMESPACE && doc.key == manifest_key)
+            .json
+            .get_mut(MEMORY_FACET_POSTING_NAMESPACE)
+            .and_then(|docs| docs.get_mut(&manifest_key))
             .expect("facet manifest");
-        let version = manifest.value["owner_versions"][0][field]
+        let version = manifest["owner_versions"][0][field]
             .as_u64()
             .expect("owner version field");
-        manifest.value["owner_versions"][0][field] = serde_json::json!(version + 1);
+        manifest["owner_versions"][0][field] = serde_json::json!(version + 1);
 
         let platform = empty_store_platform(profile);
         let before = platform
@@ -911,9 +911,9 @@ fn facet_recall_fails_closed_when_manifest_posting_document_is_missing() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    snapshot
-        .json_docs
-        .retain(|doc| doc.namespace != MEMORY_FACET_POSTING_NAMESPACE || doc.key == manifest_key);
+    if let Some(docs) = snapshot.json.get_mut(MEMORY_FACET_POSTING_NAMESPACE) {
+        docs.retain(|key, _| key == &manifest_key);
+    }
 
     let platform = empty_store_platform(profile);
     let before = platform
@@ -4383,19 +4383,23 @@ fn persistent_graph_recall_uses_sdk_owned_production_index_report() {
         .replay_harness()
         .export_store_snapshot()
         .expect("snapshot");
-    assert!(snapshot.json_docs.iter().any(|doc| {
-        doc.namespace == "memory_graph_indexes"
-            && doc.value["owner"] == "bm-sdk::MemoryRuntime"
-            && doc.value["owner_candidate_id"] == anchor_candidate_id
-            && doc.value["source_anchor_node_ids"] == serde_json::json!([anchor_id])
-            && doc.value["schema_version"] == MEMORY_GRAPH_SCHEMA_VERSION
-            && doc.value["owner_revision"] == 1
-            && doc.value["manifest_generation"] == 1
-            && doc.value["node_memberships"]
-                .as_array()
-                .is_some_and(|items| items.len() == 2)
-            && doc.value.get("neighbor_node_ids").is_none()
-    }));
+    assert!(snapshot
+        .json
+        .get("memory_graph_indexes")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .any(|value| {
+            value["owner"] == "bm-sdk::MemoryRuntime"
+                && value["owner_candidate_id"] == anchor_candidate_id
+                && value["source_anchor_node_ids"] == serde_json::json!([anchor_id])
+                && value["schema_version"] == MEMORY_GRAPH_SCHEMA_VERSION
+                && value["owner_revision"] == 1
+                && value["manifest_generation"] == 1
+                && value["node_memberships"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 2)
+                && value.get("neighbor_node_ids").is_none()
+        }));
 
     let recall = runtime
         .recall(MemoryRecallRequest {

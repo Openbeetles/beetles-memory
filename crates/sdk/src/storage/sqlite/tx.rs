@@ -20,6 +20,12 @@ use crate::storage::sqlite::queries::prefix_upper_bound;
 use crate::storage::types::{Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport};
 
 fn tx_err(e: rusqlite::Error) -> Error {
+    if matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        return Error::config("store_transaction_busy", e.to_string());
+    }
     Error::storage(STORAGE_TX_STAGE, e)
 }
 fn tx_cfg(e: impl std::fmt::Display) -> Error {
@@ -110,7 +116,12 @@ pub(crate) fn commit_batch(
     verify_preconditions_in_tx(&tx, &batch.preconditions)?;
 
     // 3. Apply mutations inside SQLite transaction (any error auto-rolls back on drop).
-    let next_gen = current_gen.saturating_add(1);
+    let observational = crate::storage::backend::is_observational_replay_batch(&batch);
+    let next_gen = if observational {
+        current_gen
+    } else {
+        current_gen.saturating_add(1)
+    };
     let mut applied = 0usize;
 
     for mutation in batch.mutations {
@@ -265,11 +276,13 @@ pub(crate) fn commit_batch(
         )));
     }
 
-    tx.execute(
-        "UPDATE bm_meta SET generation = ?1 WHERE id = 1",
-        params![next_gen],
-    )
-    .map_err(tx_err)?;
+    if !observational {
+        tx.execute(
+            "UPDATE bm_meta SET generation = ?1 WHERE id = 1",
+            params![next_gen],
+        )
+        .map_err(tx_err)?;
+    }
     tx.commit().map_err(tx_err)?;
 
     let (main_bytes, wal_bytes) = observe_sqlite_file_sizes(db_path);

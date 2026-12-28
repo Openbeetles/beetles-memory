@@ -468,7 +468,8 @@ impl GovernanceStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let prefix = format!("{memory_space_id}\0{mounted_subject_id}\0");
+        let prefix =
+            PostTurnGovernanceIdentityV2::subject_scope_prefix(memory_space_id, mounted_subject_id);
         self.storage.with_snapshot(|snap| {
             snap.list_json_keys_prefix_window(
                 POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,

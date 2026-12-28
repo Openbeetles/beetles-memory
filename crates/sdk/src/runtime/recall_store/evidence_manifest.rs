@@ -189,7 +189,7 @@ impl GovernedEvidenceOwnerClaimBinding {
         })
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let expected = Self::new(
             self.owner_physical_key.clone(),
             self.claim_physical_key.clone(),
@@ -327,7 +327,7 @@ impl GovernedEvidenceSourceClaimManifest {
         })
     }
 
-    pub(crate) fn validate_exact(
+    pub fn validate_exact(
         &self,
         memory_space_id: &str,
         mounted_subject_id: &str,

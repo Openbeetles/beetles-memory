@@ -126,13 +126,12 @@ fn projection_composer_does_not_mutate_either_subject_soul_or_private_surfaces()
         "subject_soul_relationship_projections",
         "subject_soul_operation_results",
         "memory_mutation_receipts",
-        "memory_mutation_audits",
     ];
     let before_protected_docs = before_store
-        .json_docs
+        .json
         .iter()
-        .filter(|document| protected_namespaces.contains(&document.namespace.as_str()))
-        .cloned()
+        .filter(|(namespace, _)| protected_namespaces.contains(&namespace.as_str()))
+        .map(|(namespace, docs)| (namespace.clone(), docs.clone()))
         .collect::<Vec<_>>();
     let before_events = before_store
         .events
@@ -194,13 +193,13 @@ fn projection_composer_does_not_mutate_either_subject_soul_or_private_surfaces()
         .expect("canonical store after projection");
     assert_eq!(
         after_store
-            .json_docs
+            .json
             .iter()
-            .filter(|document| protected_namespaces.contains(&document.namespace.as_str()))
-            .cloned()
+            .filter(|(namespace, _)| protected_namespaces.contains(&namespace.as_str()))
+            .map(|(namespace, docs)| (namespace.clone(), docs.clone()))
             .collect::<Vec<_>>(),
         before_protected_docs,
-        "projection must not mutate any typed Soul, private layer, receipt, or audit"
+        "projection must not mutate any typed Soul, private layer, or receipt"
     );
     assert_eq!(
         after_store

@@ -192,8 +192,8 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
         );
         let materials = materials
             .into_iter()
-            .map(|doc| {
-                serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+            .map(|(_, value)| {
+                serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                     .expect("decode rev1 material")
             })
             .collect::<Vec<_>>();
@@ -260,8 +260,8 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
             .read_json_namespace("long_term_version_materials")
             .expect("read corrected materials")
             .into_iter()
-            .map(|doc| {
-                serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+            .map(|(_, value)| {
+                serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                     .expect("decode corrected material")
             })
             .filter(|material| material.owner_ref.owner_id == owner_id)
@@ -382,8 +382,8 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
         .read_json_namespace("long_term_version_materials")
         .expect("read persisted hidden materials")
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .expect("decode persisted hidden material")
         })
         .filter(|material| material.owner_ref.owner_id == owner_id)
@@ -515,7 +515,7 @@ fn initial_visibility_unknown_subject_rejects_before_any_write() {
         .replay_harness()
         .export_store_snapshot()
         .expect("after snapshot");
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
 }
 
@@ -568,7 +568,7 @@ fn candidate_visibility_unknown_subject_rejects_before_any_write() {
         .replay_harness()
         .export_store_snapshot()
         .expect("after snapshot");
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
 }
 
@@ -623,7 +623,7 @@ fn candidate_initial_only_subjects_is_revision_one_and_plain_update_cannot_chang
         .expect("read candidate material");
     assert_eq!(material_docs.len(), 1);
     let material =
-        serde_json::from_value::<LongTermMemoryVersionMaterial>(material_docs[0].value.clone())
+        serde_json::from_value::<LongTermMemoryVersionMaterial>(material_docs[0].1.clone())
             .expect("decode candidate material");
     assert_eq!(material.owner_revision, 1);
     assert_eq!(
@@ -874,7 +874,10 @@ fn assert_cross_subject_source_proof(open: impl Fn() -> MemoryStoreHandle) {
             .read_json_namespace("long_term_version_materials")
             .unwrap()
             .into_iter()
-            .map(|doc| serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value).unwrap())
+            .map(
+                |(_, value)| serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
+                    .unwrap()
+            )
             .any(|material| material.owner_ref.owner_id == a_id && material.owner_revision == 2),
         "reopen exercise must create a real successor, not a no-op"
     );

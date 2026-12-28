@@ -21,10 +21,8 @@ mod backend_impl {
         StorageBackend, StorageSnapshot, STORAGE_TX_STAGE,
     };
     use crate::storage::config::{budget_error, StoreBackendConfig, StoreCapacityBudget};
-    use crate::storage::embedded::flash::EmbeddedFlashStore;
-    use crate::storage::embedded::wal::{
-        apply_redo_records, EmbeddedRedoRecord, EmbeddedRedoWal, LiveBlobMap,
-    };
+    use crate::storage::embedded::flash::{EmbeddedFlashStore, FlashDurabilityState};
+    use crate::storage::embedded::wal::{apply_redo_records, EmbeddedRedoRecord, LiveBlobMap};
     use crate::storage::error::{
         read_rwlock, write_rwlock, StoreMountMode, StoreMutationBudgetReport, StoreOpenReport,
         StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
@@ -38,11 +36,22 @@ mod backend_impl {
         MessageIndexWindowHit, MessageIndexWindowQuery,
     };
     use crate::storage::types::{
-        MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport,
+        MemoryStoreEvent, Mutation, StoreSnapshot, WriteBatch, WriteCommitReport,
     };
 
     fn decode_embedded_json(raw: &[u8]) -> Result<Value> {
         serde_json::from_slice(raw).map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))
+    }
+
+    fn collect_prefix_keys<V>(
+        map: &BTreeMap<(String, String), V>,
+        namespace: &str,
+        prefix: &str,
+    ) -> Vec<String> {
+        map.range((namespace.to_string(), prefix.to_string())..)
+            .take_while(|((ns, k), _)| ns == namespace && k.starts_with(prefix))
+            .map(|((_, k), _)| k.clone())
+            .collect()
     }
 
     #[derive(Default)]
@@ -79,6 +88,16 @@ mod backend_impl {
 
         fn receipt_count(&self) -> usize {
             self.count_json_prefix(MEMORY_MUTATION_RECEIPT_NAMESPACE, "")
+        }
+
+        fn budget_report(&self) -> StoreMutationBudgetReport {
+            StoreMutationBudgetReport {
+                kv_entries_after: self.json.len(),
+                blob_bytes_after: self.total_blob_bytes,
+                event_rows_after: self.events.len(),
+                in_memory: None,
+                sqlite: None,
+            }
         }
     }
 
@@ -145,6 +164,16 @@ mod backend_impl {
                 flash,
                 state: RwLock::new(state),
             })
+        }
+
+        fn check_writable(&self) -> Result<()> {
+            if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
+                return Err(Error::config_code(
+                    STORE_MEDIUM_CAPACITY_STAGE,
+                    "store_mounted_read_only_capacity",
+                ));
+            }
+            Ok(())
         }
 
         fn read_blob_locked(
@@ -268,23 +297,18 @@ mod backend_impl {
         }
 
         fn list_blob_keys_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<String>> {
-            let start = (namespace.to_string(), prefix.to_string());
             if self.backend.flash.is_some() {
-                Ok(self
-                    .guard
-                    .live_blobs
-                    .range(start..)
-                    .take_while(|((ns, k), _)| ns == namespace && k.starts_with(prefix))
-                    .map(|((_, k), _)| k.clone())
-                    .collect())
+                Ok(collect_prefix_keys(
+                    &self.guard.live_blobs,
+                    namespace,
+                    prefix,
+                ))
             } else {
-                Ok(self
-                    .guard
-                    .ram_blobs
-                    .range(start..)
-                    .take_while(|((ns, k), _)| ns == namespace && k.starts_with(prefix))
-                    .map(|((_, k), _)| k.clone())
-                    .collect())
+                Ok(collect_prefix_keys(
+                    &self.guard.ram_blobs,
+                    namespace,
+                    prefix,
+                ))
             }
         }
 
@@ -353,12 +377,7 @@ mod backend_impl {
         }
 
         fn commit(&self, batch: WriteBatch) -> Result<WriteCommitReport> {
-            if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-                return Err(Error::config_code(
-                    STORE_MEDIUM_CAPACITY_STAGE,
-                    "store_mounted_read_only_capacity",
-                ));
-            }
+            self.check_writable()?;
             validate_write_batch(&batch, self.capacity)?;
 
             let mut guard = write_rwlock(
@@ -377,19 +396,14 @@ mod backend_impl {
                         applied_mutations: 0,
                         replayed_receipt: Some(replayed),
                         generation: guard.generation,
-                        budget: StoreMutationBudgetReport {
-                            kv_entries_after: guard.json.len(),
-                            blob_bytes_after: guard.total_blob_bytes,
-                            event_rows_after: guard.events.len(),
-                            in_memory: None,
-                            sqlite: None,
-                        },
+                        budget: guard.budget_report(),
                     });
                 }
                 enforce_receipt_quota(guard.receipt_count(), idem)?;
             }
 
             // 1b. Optional generation guard.
+            let observational = crate::storage::backend::is_observational_replay_batch(&batch);
             if let Some(expected_gen) = batch.expected_generation {
                 if guard.generation != expected_gen {
                     return Err(Error::conflict_code(
@@ -407,66 +421,18 @@ mod backend_impl {
                     guard.ram_blobs.get(addr).map(|(b, _)| b.len())
                 }
             };
-            for pre in &batch.preconditions {
-                match pre {
-                    Precondition::JsonAbsent { namespace, key } => {
-                        if guard.json.contains_key(&(namespace.clone(), key.clone())) {
-                            return Err(Error::conflict_code(
-                                STORAGE_TX_STAGE,
-                                "precondition_json_not_absent",
-                            ));
-                        }
-                    }
-                    Precondition::JsonExact {
-                        namespace,
-                        key,
-                        expected,
-                    } => {
-                        let actual = guard.get_json_value(namespace, key)?;
-                        if actual.as_ref() != Some(expected) {
-                            return Err(Error::conflict_code(
-                                STORAGE_TX_STAGE,
-                                "precondition_json_mismatch",
-                            ));
-                        }
-                    }
-                    Precondition::JsonPrefixCount {
-                        namespace,
-                        prefix,
-                        expected_count,
-                    } => {
-                        if guard.count_json_prefix(namespace, prefix) != *expected_count {
-                            return Err(Error::conflict_code(
-                                STORAGE_TX_STAGE,
-                                "precondition_prefix_count_mismatch",
-                            ));
-                        }
-                    }
-                    Precondition::BlobAbsent { namespace, key } => {
-                        if blob_len(&(namespace.clone(), key.clone())).is_some() {
-                            return Err(Error::conflict_code(
-                                STORAGE_TX_STAGE,
-                                "precondition_blob_not_absent",
-                            ));
-                        }
-                    }
-                    Precondition::BlobExactSha256 {
-                        namespace,
-                        key,
-                        expected_sha256,
-                    } => {
-                        let actual = self
-                            .read_blob_locked(&guard, namespace, key)?
-                            .map(|b| sha256_bytes(&b));
-                        if actual.as_ref() != Some(expected_sha256) {
-                            return Err(Error::conflict_code(
-                                STORAGE_TX_STAGE,
-                                "precondition_blob_digest_mismatch",
-                            ));
-                        }
-                    }
-                }
-            }
+            crate::storage::backend::verify_preconditions(
+                &batch.preconditions,
+                |ns, k| guard.json.contains_key(&(ns.to_string(), k.to_string())),
+                |ns, k| guard.get_json_value(ns, k),
+                |ns, p| guard.count_json_prefix(ns, p),
+                |ns, k| blob_len(&(ns.to_string(), k.to_string())).is_some(),
+                |ns, k| {
+                    Ok(self
+                        .read_blob_locked(&guard, ns, k)?
+                        .map(|b| sha256_bytes(&b)))
+                },
+            )?;
 
             // 3. Stage redo records & budget check BEFORE writing any flash blob or WAL.
             let mut next_kv = guard.json.len() as isize;
@@ -475,8 +441,7 @@ mod backend_impl {
             let mut staged_flash_blobs: Vec<(String, String, Vec<u8>)> = Vec::new();
             let mut ram_blob_ops: Vec<(String, String, Option<(Vec<u8>, [u8; 32])>)> = Vec::new();
             let mut new_events: Vec<MemoryStoreEvent> = Vec::new();
-            let mut deleted_event_ids: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
+            let mut deleted_event_ids: BTreeSet<String> = BTreeSet::new();
 
             for mutation in batch.mutations {
                 match mutation {
@@ -527,14 +492,11 @@ mod backend_impl {
                             ram_blob_ops.push((namespace, key, Some((bytes, digest))));
                         }
                     }
-                    Mutation::DeleteBlob { namespace, key } => {
-                        let addr = (namespace.clone(), key.clone());
-                        let Some(old_len) = blob_len(&addr) else {
-                            return Err(Error::config_code(
-                                STORAGE_TX_STAGE,
-                                "delete_blob_target_missing",
-                            ));
-                        };
+                    Mutation::DeleteBlob { namespace, key }
+                    | Mutation::DeleteBlobIfPresent { namespace, key }
+                        if blob_len(&(namespace.clone(), key.clone())).is_some() =>
+                    {
+                        let old_len = blob_len(&(namespace.clone(), key.clone())).unwrap_or(0);
                         next_blob_bytes -= old_len as isize;
                         if self.flash.is_some() {
                             records.push(EmbeddedRedoRecord::DeleteBlob { namespace, key });
@@ -542,17 +504,13 @@ mod backend_impl {
                             ram_blob_ops.push((namespace, key, None));
                         }
                     }
-                    Mutation::DeleteBlobIfPresent { namespace, key } => {
-                        let addr = (namespace.clone(), key.clone());
-                        if let Some(old_len) = blob_len(&addr) {
-                            next_blob_bytes -= old_len as isize;
-                            if self.flash.is_some() {
-                                records.push(EmbeddedRedoRecord::DeleteBlob { namespace, key });
-                            } else {
-                                ram_blob_ops.push((namespace, key, None));
-                            }
-                        }
+                    Mutation::DeleteBlob { .. } => {
+                        return Err(Error::config_code(
+                            STORAGE_TX_STAGE,
+                            "delete_blob_target_missing",
+                        ));
                     }
+                    Mutation::DeleteBlobIfPresent { .. } => {}
                     Mutation::AppendEvent(ev) => new_events.push(ev),
                     Mutation::DeleteEventIfPresent { event_id } => {
                         deleted_event_ids.insert(event_id);
@@ -590,21 +548,8 @@ mod backend_impl {
                 )));
             }
 
-            // All validation and budgets passed: now write flash blobs safely.
-            if let Some(flash) = &self.flash {
-                for (namespace, key, bytes) in staged_flash_blobs {
-                    let byte_len = bytes.len();
-                    let (rel_path, _) = flash.write_blob(&namespace, &key, &bytes)?;
-                    records.push(EmbeddedRedoRecord::PutBlob {
-                        namespace,
-                        key,
-                        rel_path,
-                        byte_len,
-                    });
-                }
-            }
-
-            let mut applied = records.len() + ram_blob_ops.len() + new_events.len();
+            let mut applied =
+                records.len() + staged_flash_blobs.len() + ram_blob_ops.len() + new_events.len();
             if !deleted_event_ids.is_empty() {
                 let mut next_events: Vec<MemoryStoreEvent> = guard
                     .events
@@ -631,25 +576,34 @@ mod backend_impl {
                 });
             }
 
-            // 4. Persist WAL frame durably BEFORE mutating in-RAM state.
-            if let Some(flash) = &self.flash {
-                let wal = EmbeddedRedoWal {
-                    transaction_id: batch.transaction_id.clone(),
-                    records: records.clone(),
-                };
-                let frame_bytes = flash.append_wal(guard.snapshot_epoch, &wal)?;
-                guard.wal_frames += 1;
-                guard.wal_bytes += frame_bytes;
-            }
-
-            // 5. Apply to RAM state.
+            // 4-5. Persist durably (flash state machine) and apply to RAM state.
             let EmbeddedState {
+                ref mut snapshot_epoch,
+                ref mut wal_frames,
+                ref mut wal_bytes,
                 ref mut json,
                 ref mut live_blobs,
                 ref mut events,
                 ..
             } = *guard;
-            apply_redo_records(json, live_blobs, events, &records);
+            if let Some(flash) = &self.flash {
+                let mut fstate = FlashDurabilityState {
+                    snapshot_epoch,
+                    wal_frames,
+                    wal_bytes,
+                    json,
+                    live_blobs,
+                    events,
+                };
+                flash.persist_and_apply_commit(
+                    &batch.transaction_id,
+                    &staged_flash_blobs,
+                    &mut records,
+                    &mut fstate,
+                )?;
+            } else {
+                apply_redo_records(json, live_blobs, events, &records);
+            }
             for (ns, key, entry) in ram_blob_ops {
                 match entry {
                     Some(v) => {
@@ -662,30 +616,8 @@ mod backend_impl {
             }
             guard.event_ids = guard.events.iter().map(|e| e.event_id.clone()).collect();
             guard.total_blob_bytes = next_blob_bytes.max(0) as usize;
-            guard.generation = guard.generation.saturating_add(1);
-
-            // 6. Optional auto-checkpoint when WAL exceeds threshold.
-            // Because step 4 already persisted WAL and step 5 already applied RAM state,
-            // never fail `commit()` if optional checkpointing hits a transient error,
-            // and ALWAYS advance `snapshot_epoch` immediately once `snap.b` is replaced.
-            if let Some(flash) = &self.flash {
-                if EmbeddedFlashStore::should_checkpoint(guard.wal_frames, guard.wal_bytes) {
-                    let next_epoch = guard.snapshot_epoch.saturating_add(1);
-                    if flash
-                        .write_snapshot_atomic(
-                            next_epoch,
-                            &guard.json,
-                            &guard.live_blobs,
-                            &guard.events,
-                        )
-                        .is_ok()
-                    {
-                        guard.snapshot_epoch = next_epoch;
-                        guard.wal_frames = 0;
-                        guard.wal_bytes = 0;
-                        let _ = flash.cleanup_after_snapshot(&guard.live_blobs);
-                    }
-                }
+            if !observational {
+                guard.generation = guard.generation.saturating_add(1);
             }
 
             Ok(WriteCommitReport {
@@ -693,23 +625,12 @@ mod backend_impl {
                 applied_mutations: applied,
                 replayed_receipt: None,
                 generation: guard.generation,
-                budget: StoreMutationBudgetReport {
-                    kv_entries_after: guard.json.len(),
-                    blob_bytes_after: guard.total_blob_bytes,
-                    event_rows_after: guard.events.len(),
-                    in_memory: None,
-                    sqlite: None,
-                },
+                budget: guard.budget_report(),
             })
         }
 
         fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
-            if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-                return Err(Error::config_code(
-                    STORE_MEDIUM_CAPACITY_STAGE,
-                    "store_mounted_read_only_capacity",
-                ));
-            }
+            self.check_writable()?;
             if snapshot.schema_id != STORE_SCHEMA_ID
                 || snapshot.schema_version != STORE_SCHEMA_VERSION
             {
@@ -764,17 +685,20 @@ mod backend_impl {
                 }
             }
             if let Some(flash) = &self.flash {
-                let next_epoch = guard.snapshot_epoch.saturating_add(1);
-                flash.write_snapshot_atomic(
-                    next_epoch,
+                let EmbeddedState {
+                    ref mut snapshot_epoch,
+                    ref mut wal_frames,
+                    ref mut wal_bytes,
+                    ..
+                } = *guard;
+                flash.commit_snapshot_replacement(
+                    snapshot_epoch,
+                    wal_frames,
+                    wal_bytes,
                     &next_json,
                     &next_live_blobs,
                     &snapshot.events,
                 )?;
-                guard.snapshot_epoch = next_epoch;
-                guard.wal_frames = 0;
-                guard.wal_bytes = 0;
-                let _ = flash.cleanup_after_snapshot(&next_live_blobs);
             }
             guard.json = next_json;
             guard.live_blobs = next_live_blobs;

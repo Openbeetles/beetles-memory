@@ -39,12 +39,12 @@ fn public_operations_do_not_address_retired_json_indexes() {
         let (rows, counts) = trace::observe(|| {
             let rows: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM bm_kv_rows WHERE namespace=?1",
+                    "SELECT COUNT(*) FROM bm_kv WHERE namespace=?1",
                     [namespace],
                     |r| r.get(0),
                 )
                 .unwrap();
-            db.execute("DELETE FROM bm_kv_rows WHERE namespace=?1", [namespace])
+            db.execute("DELETE FROM bm_kv WHERE namespace=?1", [namespace])
                 .unwrap();
             rows
         });
@@ -185,7 +185,7 @@ fn public_operations_do_not_address_retired_json_indexes() {
         for namespace in trace::RETIRED_NAMESPACES {
             let rows: i64 = db
                 .query_row(
-                    "SELECT COUNT(*) FROM bm_kv_rows WHERE namespace=?1",
+                    "SELECT COUNT(*) FROM bm_kv WHERE namespace=?1",
                     [namespace],
                     |row| row.get(0),
                 )

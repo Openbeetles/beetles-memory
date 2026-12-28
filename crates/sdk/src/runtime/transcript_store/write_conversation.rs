@@ -151,6 +151,14 @@ impl TranscriptStore {
                 staged_receipt = Some(spec.receipt.clone());
                 batch = batch.with_idempotency(spec);
             }
+            super::append_transcript_write_events(
+                snap,
+                &intent.key,
+                subject_id,
+                "transcript.create_conversation",
+                now_secs,
+                &mut batch,
+            )?;
             Ok(Plan::Create(meta, batch, staged_receipt))
         })?;
         match plan {
@@ -270,6 +278,14 @@ impl TranscriptStore {
                 staged_receipt = Some(spec.receipt.clone());
                 batch = batch.with_idempotency(spec);
             }
+            super::append_transcript_write_events(
+                snap,
+                &intent.key,
+                subject_id,
+                "transcript.update_conversation",
+                now_secs,
+                &mut batch,
+            )?;
             Ok((Some(meta), Some(batch), staged_receipt, false))
         })?;
         if plan.3 {
@@ -320,7 +336,7 @@ impl TranscriptStore {
                 }
                 return Err(Error::conflict(OPS_STAGE, "response_id_already_bound"));
             }
-            let batch = WriteBatch::new(format!("v32-gateway-resp-map:{storage_key}"))
+            let mut batch = WriteBatch::new(format!("v32-gateway-resp-map:{storage_key}"))
                 .with_precondition(Precondition::JsonExact {
                     namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
                     key: turn_key,
@@ -335,6 +351,14 @@ impl TranscriptStore {
                     key: storage_key,
                     value: to_json_value(&record)?,
                 });
+            super::append_transcript_write_events(
+                snap,
+                key,
+                subject_id,
+                "transcript.bind_gateway_response",
+                now_secs.max(1),
+                &mut batch,
+            )?;
             Ok(Some(batch))
         })?;
         if let Some(batch) = plan {
@@ -384,7 +408,7 @@ impl TranscriptStore {
                 },
             };
             next.validate()?;
-            let batch = WriteBatch::new(format!("v32-alias:{meta_key}"))
+            let mut batch = WriteBatch::new(format!("v32-alias:{meta_key}"))
                 .with_precondition(match raw_before {
                     Some(expected) => Precondition::JsonExact {
                         namespace: CONVERSATION_META_NAMESPACE.to_string(),
@@ -401,6 +425,14 @@ impl TranscriptStore {
                     key: meta_key,
                     value: to_json_value(&next)?,
                 });
+            super::append_transcript_write_events(
+                snap,
+                key,
+                subject_id,
+                "transcript.remember_alias",
+                ts,
+                &mut batch,
+            )?;
             Ok(Some(batch))
         })?;
         if let Some(batch) = plan {
@@ -540,6 +572,19 @@ impl TranscriptStore {
                     mounted_subject_id,
                     &mut b,
                 )?;
+                let now_secs = accepted
+                    .iter()
+                    .map(|a| a.updated_at)
+                    .max()
+                    .unwrap_or_else(super::current_unix_secs);
+                super::append_transcript_write_events(
+                    snap,
+                    key,
+                    mounted_subject_id,
+                    "transcript.record_attrs",
+                    now_secs,
+                    &mut b,
+                )?;
                 Some(b)
             };
             Ok((
@@ -607,6 +652,14 @@ impl TranscriptStore {
                 snap,
                 &key.memory_space_id,
                 &subject_id,
+                &mut batch,
+            )?;
+            super::append_transcript_write_events(
+                snap,
+                key,
+                &subject_id,
+                "transcript.append_derived_ref",
+                derived.created_at.max(1),
                 &mut batch,
             )?;
             Ok(batch)

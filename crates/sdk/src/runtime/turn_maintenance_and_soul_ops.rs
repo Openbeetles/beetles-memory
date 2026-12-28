@@ -718,14 +718,16 @@ impl MemoryRuntime {
         )?;
         let max_entries = self.config.store_platform.capacity().kv_max_entries;
         let core_report = plan.commit_with(|intent| {
-            let mut perception_hook = |snap: &dyn crate::storage::backend::StorageSnapshot| {
-                crate::runtime::perception_store::episodes::plan_perception_episode_intake_in_snapshot(
-                    snap,
-                    &intent.transcript.record,
-                    &perception_episodes,
-                    max_entries,
-                )
-            };
+            let mut perception_hook =
+                |snap: &dyn crate::storage::backend::StorageSnapshot,
+                 rec: &bm_core::memory::TranscriptTurnRecord| {
+                    crate::runtime::perception_store::episodes::plan_perception_episode_intake_in_snapshot(
+                        snap,
+                        rec,
+                        &perception_episodes,
+                        max_entries,
+                    )
+                };
             let hook_opt: Option<
                 crate::runtime::transcript_store::write_finish::PerceptionIntakeHook<'_>,
             > = if !perception_episodes.is_empty() || has_visual_source_uses {

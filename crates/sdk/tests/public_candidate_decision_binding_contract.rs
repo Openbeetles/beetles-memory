@@ -56,8 +56,8 @@ fn facet_topic_count(platform: &bm_sdk::MemoryStoreHandle, topic: &str) -> usize
         .read_json_namespace("memory_facet_indexes")
         .expect("facet index namespace")
         .into_iter()
-        .filter(|document| {
-            serde_json::to_string(&document.value)
+        .filter(|(_, value)| {
+            serde_json::to_string(value)
                 .expect("facet index json")
                 .contains(topic)
         })

@@ -372,24 +372,18 @@ fn transcript_lineage_proof_passes_and_fails_closed_on_delete_raw_or_tamper() {
         let affected = match mode {
             "tamper_digest" => conn
                 .execute(
-                    "UPDATE bm_kv_rows \
+                    "UPDATE bm_kv \
                      SET value_json = json_set(value_json, '$.canonical_turn_digest', ?1) \
-                     WHERE rowid IN ( \
-                         SELECT rowid FROM bm_kv \
-                         WHERE namespace = 'conversation_transcript_turn' \
-                           AND json_extract(value_json, '$.turn_id') = ?2 \
-                     )",
+                     WHERE namespace = 'conversation_transcript_turn' \
+                       AND json_extract(value_json, '$.turn_id') = ?2",
                     rusqlite::params!["0".repeat(64), turn_id],
                 )
                 .unwrap(),
             "delete_row" => conn
                 .execute(
-                    "DELETE FROM bm_kv_rows \
-                     WHERE rowid IN ( \
-                         SELECT rowid FROM bm_kv \
-                         WHERE namespace = 'conversation_transcript_turn' \
-                           AND json_extract(value_json, '$.turn_id') = ?1 \
-                     )",
+                    "DELETE FROM bm_kv \
+                     WHERE namespace = 'conversation_transcript_turn' \
+                       AND json_extract(value_json, '$.turn_id') = ?1",
                     rusqlite::params![turn_id],
                 )
                 .unwrap(),

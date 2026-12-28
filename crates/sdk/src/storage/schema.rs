@@ -30,6 +30,9 @@ mod registry {
     pub(crate) const COMPACTION_CHECKPOINT_NAMESPACE: &str = "conversation_compaction_checkpoint";
     pub(crate) const COMPACTION_GOVERNANCE_NAMESPACE: &str =
         "conversation_compaction_governance_source";
+    pub(crate) const CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE: &str = "conversation_transcript_attr";
+    pub(crate) const CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE: &str =
+        "conversation_transcript_derived_ref";
     pub(crate) const TRANSCRIPT_CATALOG_HEAD_NAMESPACE: &str = "conversation_catalog_heads";
     pub(crate) const TRANSCRIPT_CATALOG_STATE_NAMESPACE: &str = "conversation_catalog_states";
     pub(crate) const MESSAGE_INDEX_NAMESPACE: &str = "conversation_message_index";
@@ -108,84 +111,62 @@ mod registry {
     use NamespaceOwnerDomain as Dom;
     use ScopedReplacePreservePolicy as Pres;
 
-    const fn spec(
+    const fn j(
         namespace: &'static str,
         domain: Dom,
         archive_policy: DocPol,
         preserve_policy: Pres,
+        event_private_only: bool,
     ) -> JsonNamespaceSpec {
         JsonNamespaceSpec {
             namespace,
             domain,
             archive_policy,
             preserve_policy,
-            event_private_only: false,
+            event_private_only,
         }
     }
 
-    const fn spec_priv_ev(
-        namespace: &'static str,
-        domain: Dom,
-        archive_policy: DocPol,
-        preserve_policy: Pres,
-    ) -> JsonNamespaceSpec {
-        JsonNamespaceSpec {
-            namespace,
-            domain,
-            archive_policy,
-            preserve_policy,
-            event_private_only: true,
-        }
+    const fn spec(ns: &'static str, d: Dom, a: DocPol, p: Pres) -> JsonNamespaceSpec {
+        j(ns, d, a, p, false)
     }
-
+    const fn spec_priv_ev(ns: &'static str, d: Dom, a: DocPol) -> JsonNamespaceSpec {
+        j(ns, d, a, Pres::FollowProtected, true)
+    }
     const fn soul(ns: &'static str) -> JsonNamespaceSpec {
-        spec(
-            ns,
-            Dom::SubjectGlobalSoul,
-            DocPol::LocalProtected,
-            Pres::FollowProtected,
-        )
+        prot(ns, Dom::SubjectGlobalSoul)
     }
-
     const fn soul_gov(ns: &'static str) -> JsonNamespaceSpec {
-        spec(
-            ns,
-            Dom::SubjectSoulGovernance,
-            DocPol::LocalProtected,
-            Pres::FollowProtected,
-        )
+        prot(ns, Dom::SubjectSoulGovernance)
     }
-
     const fn rel_gov(ns: &'static str) -> JsonNamespaceSpec {
+        prot(ns, Dom::RelationshipSourceGovernance)
+    }
+    const fn prot(ns: &'static str, d: Dom) -> JsonNamespaceSpec {
+        spec(ns, d, DocPol::LocalProtected, Pres::FollowProtected)
+    }
+    const fn prot_sr(ns: &'static str, d: Dom) -> JsonNamespaceSpec {
         spec(
             ns,
-            Dom::RelationshipSourceGovernance,
-            DocPol::LocalProtected,
-            Pres::FollowProtected,
-        )
-    }
-
-    const fn prot(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
-        spec(ns, domain, DocPol::LocalProtected, Pres::FollowProtected)
-    }
-
-    const fn prot_sr(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
-        spec(
-            ns,
-            domain,
+            d,
             DocPol::LocalProtectedScopedRead,
             Pres::FollowProtected,
         )
     }
-
-    const fn priv_arch(ns: &'static str, domain: Dom, preserve: Pres) -> JsonNamespaceSpec {
-        spec(ns, domain, DocPol::PrivateArchiveOnly, preserve)
+    const fn priv_arch(ns: &'static str, d: Dom, p: Pres) -> JsonNamespaceSpec {
+        spec(ns, d, DocPol::PrivateArchiveOnly, p)
     }
-    const fn priv_ns(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
+    const fn priv_ns(ns: &'static str, d: Dom) -> JsonNamespaceSpec {
+        priv_arch(ns, d, Pres::FollowProtected)
+    }
+    const fn pub_ns(ns: &'static str, d: Dom) -> JsonNamespaceSpec {
+        spec(ns, d, DocPol::PublicClosure, Pres::FollowProtected)
+    }
+    const fn per_doc(ns: &'static str, d: Dom) -> JsonNamespaceSpec {
         spec(
             ns,
-            domain,
-            DocPol::PrivateArchiveOnly,
+            d,
+            DocPol::PerDocumentPrivacyClass,
             Pres::FollowProtected,
         )
     }
@@ -204,14 +185,25 @@ mod registry {
     const fn mg_pub(ns: &'static str) -> JsonNamespaceSpec {
         pub_ns(ns, Dom::MemoryGraph)
     }
-
-    const fn pub_ns(ns: &'static str, domain: Dom) -> JsonNamespaceSpec {
-        spec(ns, domain, DocPol::PublicClosure, Pres::FollowProtected)
+    const fn tq_priv(ns: &'static str) -> JsonNamespaceSpec {
+        priv_ns(ns, Dom::TranscriptQueryAndRecall)
     }
-
-    const fn blob(ns: &'static str, domain: Dom, archive_policy: DocPol) -> BlobNamespaceSpec {
+    const fn ut_priv(ns: &'static str) -> JsonNamespaceSpec {
+        priv_ns(ns, Dom::UnifiedTranscript)
+    }
+    const fn ev_pub(ns: &'static str) -> JsonNamespaceSpec {
+        spec_priv_ev(ns, Dom::GovernedEvidence, DocPol::PublicClosure)
+    }
+    const fn rc_blob(ns: &'static str) -> BlobNamespaceSpec {
+        blob(ns, Dom::RuntimeAndContinuity, DocPol::PublicClosure)
+    }
+    const fn blob(
+        namespace: &'static str,
+        domain: Dom,
+        archive_policy: DocPol,
+    ) -> BlobNamespaceSpec {
         BlobNamespaceSpec {
-            namespace: ns,
+            namespace,
             domain,
             archive_policy,
         }
@@ -236,7 +228,6 @@ mod registry {
             "recall_owner_scope_bindings",
             Dom::RuntimeAndContinuity,
             DocPol::PublicClosure,
-            Pres::FollowProtected,
         ),
         // Subject Global Soul (20)
         soul("self_model"),
@@ -276,40 +267,19 @@ mod registry {
         prot(COMPACTION_CHECKPOINT_NAMESPACE, Dom::ConversationCompaction),
         prot(COMPACTION_GOVERNANCE_NAMESPACE, Dom::ConversationCompaction),
         // Transcript Query & Recall (10)
-        priv_ns(
-            "conversation_transcript_attr",
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(
-            "conversation_transcript_derived_ref",
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(
-            TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(
-            TRANSCRIPT_CATALOG_STATE_NAMESPACE,
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(MESSAGE_INDEX_NAMESPACE, Dom::TranscriptQueryAndRecall),
+        tq_priv(CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE),
+        tq_priv(CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE),
+        tq_priv(TRANSCRIPT_CATALOG_HEAD_NAMESPACE),
+        tq_priv(TRANSCRIPT_CATALOG_STATE_NAMESPACE),
+        tq_priv(MESSAGE_INDEX_NAMESPACE),
         priv_arch(
             TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
             Dom::TranscriptQueryAndRecall,
             Pres::PreserveWhenOmitted,
         ),
-        priv_ns(
-            "conversation_recall_manifests",
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(
-            "conversation_transcript_pages",
-            Dom::TranscriptQueryAndRecall,
-        ),
-        priv_ns(
-            "conversation_transcript_aux_manifests",
-            Dom::TranscriptQueryAndRecall,
-        ),
+        tq_priv("conversation_recall_manifests"),
+        tq_priv("conversation_transcript_pages"),
+        tq_priv("conversation_transcript_aux_manifests"),
         pub_ns("archive_recall_addresses", Dom::TranscriptQueryAndRecall),
         // Memory Graph (9)
         mg_pub(MEMORY_GRAPH_NODE_NAMESPACE),
@@ -322,12 +292,7 @@ mod registry {
         mg_pub(MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE),
         mg_pub(MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE),
         // Memory Facet (2)
-        spec(
-            MEMORY_FACET_INDEX_NAMESPACE,
-            Dom::MemoryFacet,
-            DocPol::PerDocumentPrivacyClass,
-            Pres::FollowProtected,
-        ),
+        per_doc(MEMORY_FACET_INDEX_NAMESPACE, Dom::MemoryFacet),
         pub_ns(MEMORY_FACET_POSTING_NAMESPACE, Dom::MemoryFacet),
         // Long-Term Control & Manifest (5)
         pub_ns(LONG_TERM_CONTROL_REVISION_NAMESPACE, Dom::LongTermControl),
@@ -339,12 +304,7 @@ mod registry {
             Dom::LongTermControlManifest,
         ),
         // Long-Term Version (3)
-        spec(
-            "long_term_version_materials",
-            Dom::LongTermVersion,
-            DocPol::PerDocumentPrivacyClass,
-            Pres::FollowProtected,
-        ),
+        per_doc("long_term_version_materials", Dom::LongTermVersion),
         pub_ns("long_term_head_manifests", Dom::LongTermVersion),
         pub_ns("long_term_version_scope_manifests", Dom::LongTermVersion),
         // Governed Evidence (3)
@@ -352,20 +312,9 @@ mod registry {
             "governed_evidence_documents",
             Dom::GovernedEvidence,
             DocPol::PerDocumentPrivacyClass,
-            Pres::FollowProtected,
         ),
-        spec_priv_ev(
-            "governed_evidence_source_refs",
-            Dom::GovernedEvidence,
-            DocPol::PublicClosure,
-            Pres::FollowProtected,
-        ),
-        spec_priv_ev(
-            "governed_evidence_source_claim_manifests",
-            Dom::GovernedEvidence,
-            DocPol::PublicClosure,
-            Pres::FollowProtected,
-        ),
+        ev_pub("governed_evidence_source_refs"),
+        ev_pub("governed_evidence_source_claim_manifests"),
         // Runtime Skill (2)
         prot("runtime_skill_records", Dom::RuntimeSkill),
         prot("runtime_skill_scope_manifests", Dom::RuntimeSkill),
@@ -418,28 +367,18 @@ mod registry {
             Dom::SubjectWorkingContinuity,
         ),
         // Unified Transcript (4)
-        priv_ns(CONVERSATION_META_NAMESPACE, Dom::UnifiedTranscript),
-        priv_ns(
-            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-            Dom::UnifiedTranscript,
-        ),
-        priv_ns(
-            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
-            Dom::UnifiedTranscript,
-        ),
+        ut_priv(CONVERSATION_META_NAMESPACE),
+        ut_priv(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE),
+        ut_priv(CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE),
         prot(GATEWAY_RESPONSE_TURN_MAP_NAMESPACE, Dom::UnifiedTranscript),
     ];
 
     /// Complete registry of all 6 Store v37 Blob namespaces.
     pub(crate) const BLOB_NAMESPACES: &[BlobNamespaceSpec] = &[
-        blob("state_fs", Dom::RuntimeAndContinuity, DocPol::PublicClosure),
-        blob(
-            GENERIC_SKILL_BLOB_NAMESPACE,
-            Dom::RuntimeAndContinuity,
-            DocPol::PublicClosure,
-        ),
-        blob("memory", Dom::RuntimeAndContinuity, DocPol::PublicClosure),
-        blob("daily", Dom::RuntimeAndContinuity, DocPol::PublicClosure),
+        rc_blob("state_fs"),
+        rc_blob(GENERIC_SKILL_BLOB_NAMESPACE),
+        rc_blob("memory"),
+        rc_blob("daily"),
         blob(
             PERCEPTION_MEDIA_NAMESPACE,
             Dom::Perception,

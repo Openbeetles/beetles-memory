@@ -843,7 +843,7 @@ fn tampered_graph_index_still_fails_closed_when_join_budget_is_tight() {
     doc["dependency_digest"] = serde_json::json!(format!("sha256:{}", "0".repeat(64)));
     let updated = conn
         .execute(
-            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3 AND removed = 0",
+            "UPDATE bm_kv SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
             rusqlite::params![
                 serde_json::to_string(&doc).expect("serialize tampered doc"),
                 MEMORY_GRAPH_INDEX_NAMESPACE,

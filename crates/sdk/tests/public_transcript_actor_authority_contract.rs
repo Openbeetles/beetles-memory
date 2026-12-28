@@ -56,7 +56,7 @@ fn public_turn_intake_rejects_forged_actor_and_mount_before_any_write() {
         })
         .expect("matching runtime attribution is accepted");
     let before = store.export_replay_snapshot().unwrap();
-    assert!(!before.json_docs.is_empty());
+    assert!(!before.json.is_empty());
     for use_finalize in [false, true] {
         for field in ["subject", "actor", "mounted"] {
             let mut delta = turn(&runtime, &format!("forged-{use_finalize}-{field}"));
@@ -114,10 +114,9 @@ fn an_unpinned_scope_accepts_an_explicit_conversation_without_forging_a_receipt(
     assert!(store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .iter()
-        .any(|document| {
-            document.namespace == "conversation_transcript_turn"
-                && document.value["key"]["conversation_id"] == "explicit-window"
-        }));
+        .json
+        .get("conversation_transcript_turn")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .any(|value| { value["key"]["conversation_id"] == "explicit-window" }));
 }

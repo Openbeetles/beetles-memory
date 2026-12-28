@@ -202,8 +202,12 @@ impl SubjectSoulStoreMutationPlan {
                 "visual withdrawal requires a perception_episode_tombstones PutJson",
             ));
         }
-        let digest =
-            visual_owner_effect_digest(&self.receipt.transaction_id, Some(&self.durable_result));
+        let digest = visual_owner_effect_digest(
+            &self.receipt.transaction_id,
+            true,
+            redacted_turns,
+            Some(&self.durable_result),
+        );
         let mut candidate = self.receipt.clone();
         candidate.changed_count = 1;
         candidate.business_result = Some(MemoryMutationBusinessResult::VisualWithdrawal {

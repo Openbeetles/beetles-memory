@@ -208,8 +208,8 @@ fn historical_as_of_time_before_termination(
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("historical control revision")
         .into_iter()
-        .map(|entry| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(entry.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed control revision")
         })
         .find(|revision| {
@@ -440,10 +440,10 @@ fn runtime_invalidate_retains_operator_only_version_closure_without_tombstone() 
         .expect("terminal head");
     assert_eq!(heads.len(), 1);
     let head =
-        serde_json::from_value::<LongTermMemoryHeadManifest>(heads[0].value.clone()).expect("head");
+        serde_json::from_value::<LongTermMemoryHeadManifest>(heads[0].1.clone()).expect("head");
     assert!(head.terminal_transition_ref.is_some());
     let retained =
-        serde_json::from_value::<LongTermMemoryVersionMaterial>(after_materials[0].value.clone())
+        serde_json::from_value::<LongTermMemoryVersionMaterial>(after_materials[0].1.clone())
             .expect("retained operator material");
     assert_eq!(retained.owner_ref.owner_id, record_id);
     let control_store = runtime
@@ -1586,8 +1586,8 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
         .read_json_namespace("long_term_version_materials")
         .expect("retained supersede materials")
         .into_iter()
-        .map(|entry| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(entry.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .expect("typed retained material")
         })
         .find(|material| material.owner_ref.owner_id == predecessor.id)
@@ -1597,8 +1597,8 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("supersede control")
         .into_iter()
-        .map(|entry| {
-            serde_json::from_value::<LongTermMemoryControlRevision>(entry.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryControlRevision>(value)
                 .expect("typed control revision")
         })
         .find(|revision| {
@@ -1972,7 +1972,7 @@ fn operation_aware_long_term_correct_delete_and_noop_are_terminal_and_replay_saf
     let after_correct = (
         namespace_count(LONG_TERM_CONTROL_REVISION_NAMESPACE),
         namespace_count(LONG_TERM_CONTROL_AUDIT_NAMESPACE),
-        namespace_count("memory_mutation_audits"),
+        namespace_count("memory_mutation_receipts"),
     );
     assert!(matches!(
         runtime
@@ -1984,10 +1984,10 @@ fn operation_aware_long_term_correct_delete_and_noop_are_terminal_and_replay_saf
         (
             namespace_count(LONG_TERM_CONTROL_REVISION_NAMESPACE),
             namespace_count(LONG_TERM_CONTROL_AUDIT_NAMESPACE),
-            namespace_count("memory_mutation_audits"),
+            namespace_count("memory_mutation_receipts"),
         ),
         after_correct,
-        "correct replay must not append revision or either audit"
+        "correct replay must not append revision, audit, or receipt"
     );
     let collision = runtime
         .mutate_long_term_memory_operation(
@@ -2052,7 +2052,7 @@ fn operation_aware_long_term_correct_delete_and_noop_are_terminal_and_replay_saf
         namespace_count(LONG_TERM_CONTROL_REVISION_NAMESPACE),
         namespace_count(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE),
         namespace_count(LONG_TERM_CONTROL_AUDIT_NAMESPACE),
-        namespace_count("memory_mutation_audits"),
+        namespace_count("memory_mutation_receipts"),
     );
     assert!(matches!(
         runtime
@@ -2065,10 +2065,10 @@ fn operation_aware_long_term_correct_delete_and_noop_are_terminal_and_replay_saf
             namespace_count(LONG_TERM_CONTROL_REVISION_NAMESPACE),
             namespace_count(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE),
             namespace_count(LONG_TERM_CONTROL_AUDIT_NAMESPACE),
-            namespace_count("memory_mutation_audits"),
+            namespace_count("memory_mutation_receipts"),
         ),
         after_delete,
-        "delete replay must not append revision, tombstone, or either audit"
+        "delete replay must not append revision, tombstone, audit, or receipt"
     );
 }
 

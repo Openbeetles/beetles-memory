@@ -32,7 +32,7 @@ fn private_stream_validates_two_authorities_and_rejects_a_missing_source_claim_b
     assert_eq!(source.len(), 2);
     assert_eq!(documents(&target), source);
     let db = Connection::open(fixture.db()).unwrap();
-    assert_eq!(db.execute("DELETE FROM bm_kv_rows WHERE namespace='governed_evidence_source_refs' AND key=(SELECT max(key) FROM bm_kv WHERE namespace='governed_evidence_source_refs')",[]).unwrap(),1);
+    assert_eq!(db.execute("DELETE FROM bm_kv WHERE namespace='governed_evidence_source_refs' AND key=(SELECT max(key) FROM bm_kv WHERE namespace='governed_evidence_source_refs')",[]).unwrap(),1);
     let rejected = fixture.root.join("rejected.bm");
     assert!(runtime
         .export_memory_space_stream(request, &rejected, |_| ControlFlow::Continue(()))

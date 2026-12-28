@@ -137,15 +137,15 @@ fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_
         assert!(!retired.enabled);
         let before = store.export_replay_snapshot().unwrap();
         let owner_docs = before
-            .json_docs
+            .json
             .iter()
-            .filter(|doc| {
+            .filter(|(namespace, _)| {
                 matches!(
-                    doc.namespace.as_str(),
+                    namespace.as_str(),
                     "runtime_skill_records" | "runtime_skill_scope_manifests"
                 )
             })
-            .cloned()
+            .map(|(namespace, docs)| (namespace.clone(), docs.clone()))
             .collect::<Vec<_>>();
         let owner_events = before
             .events
@@ -160,7 +160,9 @@ fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_
             .collect::<Vec<_>>();
         for namespace in ["runtime_skill_records", "runtime_skill_scope_manifests"] {
             assert!(
-                owner_docs.iter().any(|doc| doc.namespace == namespace),
+                owner_docs
+                    .iter()
+                    .any(|(ns, docs)| ns == namespace && !docs.is_empty()),
                 "real owner closure positive: {namespace}"
             );
         }
@@ -179,13 +181,13 @@ fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_
             let after = store.export_replay_snapshot().unwrap();
             assert_eq!(
                 after
-                    .json_docs
+                    .json
                     .iter()
-                    .filter(|doc| matches!(
-                        doc.namespace.as_str(),
+                    .filter(|(namespace, _)| matches!(
+                        namespace.as_str(),
                         "runtime_skill_records" | "runtime_skill_scope_manifests"
                     ))
-                    .cloned()
+                    .map(|(namespace, docs)| (namespace.clone(), docs.clone()))
                     .collect::<Vec<_>>(),
                 owner_docs
             );
@@ -254,13 +256,13 @@ fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_
             let reopened_snapshot = reopened.export_replay_snapshot().unwrap();
             assert_eq!(
                 reopened_snapshot
-                    .json_docs
+                    .json
                     .iter()
-                    .filter(|doc| matches!(
-                        doc.namespace.as_str(),
+                    .filter(|(namespace, _)| matches!(
+                        namespace.as_str(),
                         "runtime_skill_records" | "runtime_skill_scope_manifests"
                     ))
-                    .cloned()
+                    .map(|(namespace, docs)| (namespace.clone(), docs.clone()))
                     .collect::<Vec<_>>(),
                 owner_docs
             );

@@ -111,15 +111,19 @@ fn governed_graph_cursor_pages_are_complete_opaque_and_version_bound() {
         .contains("/tmp/secret"));
 
     let mut snapshot = platform.replay_harness().export_store_snapshot().unwrap();
-    let row = snapshot
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == "memory_graph_nodes")
+    let (row_key, row_value) = snapshot
+        .json
+        .get_mut("memory_graph_nodes")
+        .and_then(|docs| docs.iter_mut().next())
         .unwrap();
-    row.value["label"] = serde_json::json!("/tmp/corrupted-label");
+    row_value["label"] = serde_json::json!("/tmp/corrupted-label");
     platform
         .replay_harness()
-        .tamper_json_document_for_nonproduction_harness(&row.namespace, &row.key, row.value.clone())
+        .tamper_json_document_for_nonproduction_harness(
+            "memory_graph_nodes",
+            row_key,
+            row_value.clone(),
+        )
         .unwrap();
     let failure = runtime.list_memory_graph(request(1, None)).unwrap();
     assert!(matches!(
@@ -134,16 +138,15 @@ fn governed_graph_cursor_pages_are_complete_opaque_and_version_bound() {
             && failure.next_cursor.is_none()
     );
     assert!(!serde_json::to_string(&failure).unwrap().contains("/tmp/"));
-    for row in snapshot.json_docs.iter().filter(|d| {
-        matches!(
-            d.namespace.as_str(),
-            "memory_graph_manifests" | "memory_graph_revisions"
-        )
-    }) {
-        platform
-            .replay_harness()
-            .delete_json_document_for_nonproduction_harness(&row.namespace, &row.key)
-            .unwrap();
+    for ns in ["memory_graph_manifests", "memory_graph_revisions"] {
+        if let Some(docs) = snapshot.json.get(ns) {
+            for key in docs.keys() {
+                platform
+                    .replay_harness()
+                    .delete_json_document_for_nonproduction_harness(ns, key)
+                    .unwrap();
+            }
+        }
     }
     let orphan = runtime.list_memory_graph(request(1, None)).unwrap();
     assert!(matches!(
@@ -439,17 +442,22 @@ fn graph_with_timed_evidence() -> (MemoryStoreHandle, bm_sdk::MemoryRuntime) {
 #[test]
 fn graph_rejects_lost_evidence_claim_manifest_in_its_snapshot() {
     let (store, runtime) = graph_with_timed_evidence();
-    let manifest = store
+    let (manifest_key, _) = store
         .replay_harness()
         .export_store_snapshot()
         .unwrap()
-        .json_docs
+        .json
+        .remove("governed_evidence_source_claim_manifests")
+        .unwrap()
         .into_iter()
-        .find(|d| d.namespace == "governed_evidence_source_claim_manifests")
+        .next()
         .unwrap();
     store
         .replay_harness()
-        .delete_json_document_for_nonproduction_harness(&manifest.namespace, &manifest.key)
+        .delete_json_document_for_nonproduction_harness(
+            "governed_evidence_source_claim_manifests",
+            &manifest_key,
+        )
         .unwrap();
     let report = runtime.list_memory_graph(request(1, None)).unwrap();
     assert!(
@@ -514,18 +522,24 @@ fn graph_malformed_head_never_exposes_the_physical_key_or_raw_enum_value() {
     );
     let (left, right) = owner_ids(&entries, "graph left", "graph right");
     assert!(write_shared_graph(&rt, &left, &right).accepted);
-    let mut head = store
+    let (head_key, mut head_value) = store
         .replay_harness()
         .export_store_snapshot()
         .unwrap()
-        .json_docs
+        .json
+        .remove("long_term_head_manifests")
+        .unwrap()
         .into_iter()
-        .find(|d| d.namespace == "long_term_head_manifests")
+        .next()
         .unwrap();
-    head.value["owner_ref"]["owner_plane"] = serde_json::json!("/private/forbidden/variant");
+    head_value["owner_ref"]["owner_plane"] = serde_json::json!("/private/forbidden/variant");
     store
         .replay_harness()
-        .tamper_json_document_for_nonproduction_harness(&head.namespace, &head.key, head.value)
+        .tamper_json_document_for_nonproduction_harness(
+            "long_term_head_manifests",
+            &head_key,
+            head_value,
+        )
         .unwrap();
     let damaged = rt.list_memory_graph(request(1, None)).unwrap();
     assert!(matches!(
@@ -533,7 +547,7 @@ fn graph_malformed_head_never_exposes_the_physical_key_or_raw_enum_value() {
         MemoryGraphReadState::MaintenanceRequired { .. }
     ));
     let wire = serde_json::to_string(&damaged).unwrap();
-    assert!(!wire.contains(&head.key) && !wire.contains("/private/"));
+    assert!(!wire.contains(&head_key) && !wire.contains("/private/"));
 }
 
 #[test]

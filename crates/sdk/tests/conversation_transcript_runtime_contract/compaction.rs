@@ -234,11 +234,11 @@ fn model_can_append_a_suffix_but_withdrawal_during_generation_rejects_the_entire
     assert_eq!(error.stage(), "conversation_compaction");
     assert_eq!(model.calls, 1);
     let stored = store.export_replay_snapshot().unwrap();
+    let op_key = second.operation.storage_key();
     assert!(!stored
-        .json_docs
-        .iter()
-        .any(|row| row.namespace == "conversation_compaction_checkpoint"
-            || row.key == second.operation.storage_key()));
+        .json
+        .contains_key("conversation_compaction_checkpoint"));
+    assert!(!stored.json.values().any(|docs| docs.contains_key(&op_key)));
     let report = runtime.compact_conversation(second).unwrap();
     assert!(!report.replayed);
     assert!(!runtime

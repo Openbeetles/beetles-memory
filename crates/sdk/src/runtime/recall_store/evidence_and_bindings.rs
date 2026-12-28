@@ -153,137 +153,118 @@ pub(crate) fn read_governed_evidence_exact_in_snapshot(
         })
         .transpose()?;
 
-    if let Some(m) = manifest.as_ref() {
-        m.validate_exact(
-            &request.memory_space_id,
-            &request.mounted_subject_id,
-            m.owner_claim_bindings.clone(),
-            capacity.kv_max_entries.max(1),
-        )?;
-    } else if !request.allow_missing_manifest_for_empty_scope {
+    let Some(manifest) = manifest else {
+        if request.allow_missing_manifest_for_empty_scope {
+            return Ok(GovernedEvidenceExactReadResult {
+                manifest: None,
+                reads: requested_owner_keys
+                    .into_iter()
+                    .map(|owner_key| GovernedEvidenceOwnerClaimRead {
+                        owner_key,
+                        owner: None,
+                        claim_key: None,
+                        claim: None,
+                    })
+                    .collect(),
+                scope_index: GovernedEvidenceScopeIndexReceipt::default(),
+                metrics,
+            });
+        }
         return Err(Error::config(
             stage,
             "governed evidence source claim manifest is missing",
         ));
-    }
+    };
 
-    let mut target_owners = BTreeSet::new();
-    for key in requested_owner_keys {
-        target_owners.insert(key);
-    }
+    manifest.validate_exact(
+        &request.memory_space_id,
+        &request.mounted_subject_id,
+        manifest.owner_claim_bindings.clone(),
+        capacity.kv_max_entries.max(1),
+    )?;
+    let scope_index = GovernedEvidenceScopeIndexReceipt {
+        owner_count: manifest.owner_count,
+        claim_count: manifest.claim_count,
+        owner_keys_digest: manifest.owner_keys_digest.clone(),
+        claim_keys_digest: manifest.claim_keys_digest.clone(),
+    };
     if request.include_all_manifest_bindings {
-        if let Some(m) = manifest.as_ref() {
-            for binding in &m.owner_claim_bindings {
-                target_owners.insert(binding.owner_physical_key.clone());
-            }
-        }
+        requested_owner_keys = manifest.owner_keys.clone();
     }
 
-    let owner_keys_vec: Vec<String> = target_owners.iter().cloned().collect();
-    let owner_map = snap.get_json_batch(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, &owner_keys_vec)?;
-    let mut claim_keys_to_read = Vec::new();
-    let mut expected_claims: BTreeMap<String, Option<String>> = BTreeMap::new();
-
-    for owner_key in &owner_keys_vec {
-        let owner_val = owner_map.get(owner_key);
-        charge_read_metric(&mut metrics, capacity, owner_val)?;
-        let binding = manifest
-            .as_ref()
-            .and_then(|m| m.binding_for_owner(owner_key));
-        match (owner_val, binding) {
-            (Some(v), Some(b)) => {
-                let doc: GovernedEvidenceDocument =
-                    bm_core::compact_runtime::json::from_value_ref(v).map_err(|e| {
-                        Error::config(stage, format!("invalid evidence document {owner_key}: {e}"))
-                    })?;
-                validate_governed_evidence_document(&doc)
-                    .map_err(|e| Error::config(stage, format!("invalid evidence owner: {e:?}")))?;
-                let expected_ref = governed_evidence_source_ref_from_document(&doc)?;
-                if expected_ref.physical_key != b.claim_physical_key {
-                    return Err(Error::config(
-                        stage,
-                        "evidence document claim key differs from manifest binding",
-                    ));
-                }
-                claim_keys_to_read.push(b.claim_physical_key.clone());
-                expected_claims.insert(owner_key.clone(), Some(b.claim_physical_key.clone()));
-            }
-            (Some(_), None) => {
-                return Err(Error::config(
-                    stage,
-                    "present evidence owner is unbound by its scope manifest",
-                ));
-            }
-            (None, Some(_)) => {
-                return Err(Error::config(
-                    stage,
-                    "manifest binding references a missing evidence owner",
-                ));
-            }
-            (None, None) => {
-                expected_claims.insert(owner_key.clone(), None);
-            }
-        }
-    }
-
+    let manifested_owner_keys: Vec<String> = requested_owner_keys
+        .iter()
+        .filter(|owner_key| manifest.binding_for_owner(owner_key).is_some())
+        .cloned()
+        .collect();
+    let owner_map =
+        snap.get_json_batch(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, &manifested_owner_keys)?;
+    let claim_keys_to_read: Vec<String> = manifested_owner_keys
+        .iter()
+        .filter_map(|owner_key| manifest.binding_for_owner(owner_key))
+        .map(|binding| binding.claim_physical_key.clone())
+        .collect();
     let claim_map =
         snap.get_json_batch(GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE, &claim_keys_to_read)?;
-    let mut reads = Vec::with_capacity(owner_keys_vec.len());
-    for owner_key in owner_keys_vec {
-        let owner = owner_map.get(&owner_key).cloned();
-        let claim_key = expected_claims.get(&owner_key).cloned().flatten();
-        let claim = match claim_key.as_deref() {
-            Some(ck) => {
-                let cval = claim_map.get(ck);
-                charge_read_metric(&mut metrics, capacity, cval)?;
-                let cval = cval.ok_or_else(|| {
-                    Error::config(stage, "manifest evidence source claim is missing")
-                })?;
-                let doc: GovernedEvidenceDocument = bm_core::compact_runtime::json::from_value_ref(
-                    owner.as_ref().expect("owner present when claim present"),
-                )
-                .map_err(|e| Error::config(stage, e.to_string()))?;
-                let claim_doc: GovernedEvidenceSourceRef =
-                    bm_core::compact_runtime::json::from_value_ref(cval)
-                        .map_err(|e| Error::config(stage, e.to_string()))?;
-                validate_governed_evidence_source_ref(&doc, &claim_doc)
-                    .map_err(|e| Error::config(stage, format!("{e:?}")))?;
-                if let Some(m) = manifest.as_ref() {
-                    let expected =
-                        GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc, &claim_doc)?;
-                    if m.binding_for_owner(&owner_key) != Some(&expected) {
-                        return Err(Error::config(
-                            stage,
-                            "manifest evidence binding differs from committed owner claim",
-                        ));
-                    }
-                }
-                Some(cval.clone())
-            }
-            None => None,
+
+    let mut reads = Vec::with_capacity(requested_owner_keys.len());
+    for owner_key in requested_owner_keys {
+        let Some(binding) = manifest.binding_for_owner(&owner_key) else {
+            reads.push(GovernedEvidenceOwnerClaimRead {
+                owner_key,
+                owner: None,
+                claim_key: None,
+                claim: None,
+            });
+            continue;
         };
+        let owner_val = owner_map.get(&owner_key);
+        charge_read_metric(&mut metrics, capacity, owner_val)?;
+        let owner_val = owner_val.ok_or_else(|| {
+            Error::config(
+                stage,
+                "manifest binding references a missing evidence owner",
+            )
+        })?;
+        let claim_val = claim_map.get(&binding.claim_physical_key);
+        charge_read_metric(&mut metrics, capacity, claim_val)?;
+        let claim_val = claim_val
+            .ok_or_else(|| Error::config(stage, "manifest evidence source claim is missing"))?;
+        let doc: GovernedEvidenceDocument =
+            bm_core::compact_runtime::json::from_value_ref(owner_val).map_err(|e| {
+                Error::config(stage, format!("invalid evidence document {owner_key}: {e}"))
+            })?;
+        let claim_doc: GovernedEvidenceSourceRef =
+            bm_core::compact_runtime::json::from_value_ref(claim_val)
+                .map_err(|e| Error::config(stage, format!("invalid evidence claim: {e}")))?;
+        validate_governed_evidence_document(&doc)
+            .map_err(|e| Error::config(stage, format!("invalid evidence owner: {e:?}")))?;
+        validate_governed_evidence_source_ref(&doc, &claim_doc)
+            .map_err(|e| Error::config(stage, format!("invalid evidence claim: {e:?}")))?;
+        let actual_binding =
+            GovernedEvidenceOwnerClaimBinding::from_document_claim(&doc, &claim_doc)?;
+        if &actual_binding != binding
+            || doc.memory_space_id != manifest.memory_space_id
+            || doc.mounted_subject_id != manifest.mounted_subject_id
+            || doc.physical_key != owner_key
+            || governed_evidence_source_ref_from_document(&doc)?.physical_key
+                != binding.claim_physical_key
+        {
+            return Err(Error::config(
+                stage,
+                "manifest evidence binding differs from committed owner claim",
+            ));
+        }
         reads.push(GovernedEvidenceOwnerClaimRead {
             owner_key,
-            owner,
-            claim_key,
-            claim,
+            owner: Some(owner_val.clone()),
+            claim_key: Some(binding.claim_physical_key.clone()),
+            claim: Some(claim_val.clone()),
         });
     }
 
-    let scope_index =
-        manifest
-            .as_ref()
-            .map_or_else(GovernedEvidenceScopeIndexReceipt::default, |m| {
-                GovernedEvidenceScopeIndexReceipt {
-                    owner_count: m.owner_count,
-                    claim_count: m.claim_count,
-                    owner_keys_digest: m.owner_keys_digest.clone(),
-                    claim_keys_digest: m.claim_keys_digest.clone(),
-                }
-            });
-
     Ok(GovernedEvidenceExactReadResult {
-        manifest,
+        manifest: Some(manifest),
         reads,
         scope_index,
         metrics,

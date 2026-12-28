@@ -14,8 +14,8 @@ use crate::storage::backend::STORAGE_TX_STAGE;
 use crate::storage::config::{budget_error, StoreCapacityBudget};
 use crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE;
 use crate::storage::schema::{
-    ArchiveDocumentPolicy, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION, SUBJECT_AUTHORITY_NAMESPACE,
-    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
+    ArchiveDocumentPolicy, ScopedReplacePreservePolicy, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+    SUBJECT_AUTHORITY_NAMESPACE, TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 use crate::storage::sqlite::capacity::volume_growth_allowance;
 use crate::storage::sqlite::tx::read_counts;
@@ -89,6 +89,7 @@ fn with_staged_attach_tx<T>(
     capacity: StoreCapacityBudget,
     staged_db_path: &Path,
     expected_generation: u64,
+    before_publish: impl FnOnce() -> Result<()>,
     apply: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,
 ) -> Result<(T, u64)> {
     if volume_growth_allowance(main_db_path)? == 0 {
@@ -152,6 +153,7 @@ fn with_staged_attach_tx<T>(
             params![next_gen],
         )
         .map_err(serr)?;
+        before_publish()?;
         tx.commit().map_err(serr)?;
         Ok((out, next_gen.max(0) as u64))
     })();
@@ -199,6 +201,7 @@ fn query_distinct_namespaces(tx: &Transaction<'_>, table: &str) -> Result<Vec<St
 /// Exact-address streaming scope replacement from a pre-validated staged SQLite database.
 /// Uses plain `INSERT` (never `OR REPLACE`) so surviving sibling or protected rows cannot be
 /// overwritten even if the caller's delete set had a bug.
+#[cfg(test)]
 pub(crate) fn replace_exact_scope_via_attach(
     conn: &mut Connection,
     main_db_path: &Path,
@@ -206,12 +209,31 @@ pub(crate) fn replace_exact_scope_via_attach(
     staged_db_path: &Path,
     spec: &ExactScopeSwapSpec<'_>,
 ) -> Result<ExactScopeSwapReport> {
+    replace_exact_scope_via_attach_with_guard(
+        conn,
+        main_db_path,
+        capacity,
+        staged_db_path,
+        spec,
+        || Ok(()),
+    )
+}
+
+pub(crate) fn replace_exact_scope_via_attach_with_guard(
+    conn: &mut Connection,
+    main_db_path: &Path,
+    capacity: StoreCapacityBudget,
+    staged_db_path: &Path,
+    spec: &ExactScopeSwapSpec<'_>,
+    before_publish: impl FnOnce() -> Result<()>,
+) -> Result<ExactScopeSwapReport> {
     let (mut report, generation) = with_staged_attach_tx(
         conn,
         main_db_path,
         capacity,
         staged_db_path,
         spec.expected_generation,
+        before_publish,
         |tx, next_gen| {
             if let Some((auth_key, expected_val)) = &spec.expected_subject_authority {
                 let live_val = tx
@@ -234,6 +256,12 @@ pub(crate) fn replace_exact_scope_via_attach(
             let mut deleted_json = 0usize;
             for (ns, key) in spec.delete_json {
                 let ns_spec = validate_archive_json_namespace(ns, spec.include_private)?;
+                if ns_spec.preserve_policy == ScopedReplacePreservePolicy::AlwaysPreserveLocal {
+                    return Err(Error::config(
+                        STORAGE_TX_STAGE,
+                        format!("cannot delete always-preserved local namespace {ns}/{key}"),
+                    ));
+                }
                 if ns_spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind
                     || (ns_spec.archive_policy.is_per_document_privacy() && !spec.include_private)
                 {

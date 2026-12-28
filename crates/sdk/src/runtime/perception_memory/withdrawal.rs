@@ -661,7 +661,8 @@ impl MemoryRuntime {
                 return Ok(outcome.report.replayed);
             }
         }
-        let owner_effect_digest = visual_owner_effect_digest(&transaction_id, None);
+        let owner_effect_digest =
+            visual_owner_effect_digest(&transaction_id, true, redacted_turns_u64, None);
         let quota = runtime_budget
             .retention_quota_report()
             .mutation_operation_receipts;

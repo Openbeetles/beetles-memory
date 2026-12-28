@@ -160,13 +160,20 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         check_streams(archive_source, &root);
         let path = root.join("isolated.sqlite3");
         // The SDK has finished its only write on this connection and the
-        // fixture has no other writer. Corrupt only the isolated copy.
+        // fixture has no other writer. Copy the main DB plus any active WAL
+        // sidecar so the isolated copy contains all committed rows.
         assert!(!root.join("source.sqlite3-journal").exists());
         std::fs::copy(&source_path, &path).unwrap();
+        let source_wal = std::path::PathBuf::from(format!("{}-wal", source_path.display()));
+        if source_wal.exists() {
+            let isolated_wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+            std::fs::copy(&source_wal, &isolated_wal).unwrap();
+        }
         let config = StoreBackendConfig::sqlite(&path, profile).unwrap();
         let db = Connection::open(&path).unwrap();
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
-            INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),'null' FROM n",[rows]).unwrap();
+            INSERT INTO bm_kv(namespace,key,value_json,updated_seq) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),'null',0 FROM n",[rows]).unwrap();
         let report = MemoryStoreHandle::verify_sqlite(&config).unwrap();
         assert!(
             report.is_valid() && report.checked_json > rows as u64 && report.checked_blobs == 1,
@@ -174,7 +181,7 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         );
         let (media_row, key, bytes): (i64, String, Vec<u8>) = db
             .query_row(
-                "SELECT rowid,key,value_blob FROM bm_blob
+                "SELECT rowid,key,value_blob FROM bm_blobs
             WHERE namespace='perception_media_evidence'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -185,7 +192,7 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         let update = |bytes: &[u8]| {
             assert_eq!(
                 db.execute(
-                    "UPDATE bm_blob_rows SET value_blob=?1
+                    "UPDATE bm_blobs SET value_blob=?1
             WHERE namespace='perception_media_evidence' AND key=?2",
                     rusqlite::params![bytes, key]
                 )
@@ -217,8 +224,9 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         expect_preserved(
             Some("perception_media_evidence"),
             Some(media_row),
-            "perception_episode",
+            "corrupt_blob_checksum",
         );
+        expect_preserved(Some("perception_episodes"), None, "perception_episode");
         update(&bytes);
         assert!(MemoryStoreHandle::verify_sqlite(&config)
             .unwrap()
@@ -232,25 +240,21 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
             .unwrap();
         assert_eq!(
             db.execute(
-                "DELETE FROM bm_kv_rows WHERE namespace='memory_facet_indexes' AND key=?1",
+                "DELETE FROM bm_kv WHERE namespace='memory_facet_indexes' AND key=?1",
                 [&key]
             )
             .unwrap(),
             1
         );
-        expect_preserved(
-            None,
-            None,
-            "memory_write_transaction_owner_facet_post_image_invalid",
-        );
+        expect_preserved(Some("memory_facet_indexes"), None, "facet_owner_missing");
         db.execute(
-            "INSERT INTO bm_kv(namespace,key,value_json) VALUES ('memory_facet_indexes',?1,?2)",
+            "INSERT INTO bm_kv(namespace,key,value_json,updated_seq) VALUES ('memory_facet_indexes',?1,?2,0)",
             rusqlite::params![key, facet],
         )
         .unwrap();
         assert!(
             db.execute(
-                "DELETE FROM bm_kv_rows WHERE namespace='perception_source_dependents'",
+                "DELETE FROM bm_kv WHERE namespace='perception_source_dependents'",
                 []
             )
             .unwrap()
@@ -259,7 +263,7 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         expect_preserved(Some("perception_episodes"), None, "perception_episode");
         assert_eq!(
             db.execute(
-                "DELETE FROM bm_kv_rows WHERE namespace='perception_episodes'",
+                "DELETE FROM bm_kv WHERE namespace='perception_episodes'",
                 []
             )
             .unwrap(),
@@ -267,7 +271,7 @@ fn large_sqlite_visual_authority_detects_corrupt_media_and_missing_reverse_links
         );
         expect_preserved(
             Some("perception_media_evidence"),
-            Some(media_row),
+            None,
             "perception_episode",
         );
     });
@@ -368,7 +372,7 @@ fn independent_visual_sources_restore_and_reject_a_missing_reverse_link() {
     let restored = Connection::open(target).unwrap();
     let media = |db: &Connection| {
         let mut rows = db
-            .prepare("SELECT key,value_blob FROM bm_blob WHERE namespace='perception_media_evidence' ORDER BY key")
+            .prepare("SELECT key,value_blob FROM bm_blobs WHERE namespace='perception_media_evidence' ORDER BY key")
             .unwrap();
         rows.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
@@ -380,7 +384,7 @@ fn independent_visual_sources_restore_and_reject_a_missing_reverse_link() {
     let source_media = media(&db);
     assert_eq!(source_media.len() as i64, episodes);
     assert_eq!(media(&restored), source_media);
-    assert_eq!(db.execute("DELETE FROM bm_kv_rows WHERE namespace='perception_source_dependents' AND key=(SELECT max(key) FROM bm_kv WHERE namespace='perception_source_dependents')",[]).unwrap(),1);
+    assert_eq!(db.execute("DELETE FROM bm_kv WHERE namespace='perception_source_dependents' AND key=(SELECT max(key) FROM bm_kv WHERE namespace='perception_source_dependents')",[]).unwrap(),1);
     let rejected = root.join("rejected.bm");
     runtime.refresh_runtime_resource_snapshot().unwrap();
     assert!(runtime

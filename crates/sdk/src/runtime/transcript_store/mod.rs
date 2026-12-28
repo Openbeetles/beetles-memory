@@ -168,6 +168,34 @@ mod facade {
             .map_err(|e| Error::config(OPS_STAGE, e.to_string()))
     }
 
+    pub(crate) fn append_transcript_write_events(
+        snap: &dyn crate::storage::backend::StorageSnapshot,
+        key: &bm_core::memory::ConversationKey,
+        subject_id: &str,
+        operation: &str,
+        now_secs: u64,
+        batch: &mut crate::storage::types::WriteBatch,
+    ) -> Result<()> {
+        let scope = crate::storage::types::StoreEventScope::new(
+            "runtime",
+            &key.memory_space_id,
+            &key.channel_id,
+            &key.conversation_id,
+        )
+        .with_memory_space(key.memory_space_id.clone())
+        .with_subject(subject_id.to_string())
+        .with_conversation(key.conversation_id.clone());
+        let tx_id = batch.transaction_id.clone();
+        crate::runtime::scoped_adapters::commit_validators::append_governed_write_events_for_mutations(
+            snap,
+            &scope,
+            operation,
+            &tx_id,
+            now_secs.max(1),
+            batch,
+        )
+    }
+
     pub(crate) fn count_batch_changes(
         mutations: &[crate::storage::types::Mutation],
     ) -> (usize, usize, usize, Vec<String>) {

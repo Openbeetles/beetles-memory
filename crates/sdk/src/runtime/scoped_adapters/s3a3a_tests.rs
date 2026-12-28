@@ -591,7 +591,8 @@ fn gap2_write_intake_and_finish_enforce_visual_inventory_including_atomic_hook()
 
     // 2. Positive: write_intake WITH atomic perception_hook staging the episode commits cleanly.
     let good_rec = make_vis_rec("turn-gap2-vis", ep_ref);
-    let mut hook = |_snap: &dyn crate::storage::backend::StorageSnapshot| {
+    let mut hook = |_snap: &dyn crate::storage::backend::StorageSnapshot,
+                    _rec: &bm_core::memory::TranscriptTurnRecord| {
         Ok((
             vec![Mutation::PutJson {
                 namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
@@ -1644,7 +1645,8 @@ fn visual_turn_without_intake_authority_enforces_observed_turn_count_cas() {
         observed_turn_count: 0,
     };
     let mut noop_hook =
-        |_snap: &dyn crate::storage::backend::StorageSnapshot| Ok((Vec::new(), Vec::new()));
+        |_snap: &dyn crate::storage::backend::StorageSnapshot,
+         _rec: &bm_core::memory::TranscriptTurnRecord| { Ok((Vec::new(), Vec::new())) };
     p.append_authorized_canonical_turn_with_proof_and_perception(
         &intent1,
         None,
@@ -1662,7 +1664,8 @@ fn visual_turn_without_intake_authority_enforces_observed_turn_count_cas() {
         observed_turn_count: 0,
     };
     let mut stale_hook =
-        |_snap: &dyn crate::storage::backend::StorageSnapshot| Ok((Vec::new(), Vec::new()));
+        |_snap: &dyn crate::storage::backend::StorageSnapshot,
+         _rec: &bm_core::memory::TranscriptTurnRecord| { Ok((Vec::new(), Vec::new())) };
     let err = p
         .append_authorized_canonical_turn_with_proof_and_perception(
             &stale_intent,

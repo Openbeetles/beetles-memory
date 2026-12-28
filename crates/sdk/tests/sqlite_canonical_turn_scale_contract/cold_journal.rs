@@ -64,8 +64,16 @@ unsafe extern "C" fn attach(
     }
 }
 
+fn open_strict(path: &Path, conversation: Option<&str>) -> MemoryRuntime {
+    let cfg = StoreBackendConfig::sqlite(path, PROFILE)
+        .unwrap()
+        .with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict);
+    let store = MemoryStoreHandle::open(cfg).unwrap();
+    mount(store, CHAT, conversation)
+}
+
 fn seed(path: &Path) {
-    let runtime = open(path, Some(CONVERSATION));
+    let runtime = open_strict(path, Some(CONVERSATION));
     let report = finalize(&runtime, turn(&runtime, CONVERSATION, 1));
     assert!(report.transcript_commit.unwrap().committed);
 }
@@ -105,7 +113,9 @@ fn assert_history(runtime: &MemoryRuntime, ordinals: &[usize]) {
 
 fn resume_and_reopen(path: &Path) {
     let committed_bytes = fs::metadata(path).unwrap().len();
-    let cfg = StoreBackendConfig::sqlite(path, PROFILE).unwrap();
+    let cfg = StoreBackendConfig::sqlite(path, PROFILE)
+        .unwrap()
+        .with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict);
     let store = MemoryStoreHandle::open(cfg.clone()).expect("mount the committed store");
     assert!(!store.open_report().sqlite.unwrap().created);
     assert_eq!(
@@ -145,7 +155,7 @@ fn interrupted_public_finalize_resumes_from_a_nonempty_cold_journal() {
             },
             ffi::SQLITE_OK
         );
-        let runtime = open(Path::new(&path), Some(CONVERSATION));
+        let runtime = open_strict(Path::new(&path), Some(CONVERSATION));
         let mut pending = turn(&runtime, CONVERSATION, 2);
         pending.input_messages[0].content = INTERRUPTED_BODY.into();
         finalize(&runtime, pending);

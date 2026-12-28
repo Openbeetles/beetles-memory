@@ -378,9 +378,14 @@ impl MemoryStoreHandle {
                             RuntimeLifecycleModeInput::default(),
                         )
                         .finish_success(now, true, STAGE);
+                    let event_operation = if entry.soul.is_some() {
+                        mor.identity.operation_kind().canonical_key()
+                    } else {
+                        STAGE.to_string()
+                    };
                     let event = governor.planned_lifecycle_store_event(
                         &tx,
-                        STAGE,
+                        &event_operation,
                         RuntimeLifecycleEventKind::RuntimeLifecycle,
                         RuntimeLifecycleEffect::RunMaintenance,
                         &report,

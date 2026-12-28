@@ -364,9 +364,7 @@ pub(crate) fn resume_reconciliation_capacity(
             after_job,
             receipt,
         } => {
-            let report = storage
-                .commit(batch)
-                .map_err(super::map_sqlite_busy_error)?;
+            let report = storage.commit(batch)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 return storage.with_snapshot(|snap| read_committed(snap, replayed_receipt));
             }

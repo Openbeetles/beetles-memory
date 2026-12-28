@@ -512,6 +512,7 @@ impl MemoryRuntime {
             "recall_completed",
             &telemetry_payload,
         )?;
+        self.config.store_platform.check_mounted_authority()?;
         if let Some(selection) = shared_selection {
             recall_closure.report.shared_facts =
                 selection.disclose(store_platform, store_platform.mounted_share_root()?, self)?;

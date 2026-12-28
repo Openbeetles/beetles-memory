@@ -548,37 +548,35 @@ fn source_withdrawal_integrity(
     recall_views(&a, false);
     // A valid source transition without its derived effects must be rejected atomically.
     let before_withdrawal = store.replay_harness().export_store_snapshot().unwrap();
-    let source_doc = before_withdrawal
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == "conversation_transcript_turn" && doc.value["mounted_subject_id"] == sa
+    let (source_key, source_val) = before_withdrawal
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| {
+            docs.iter()
+                .find(|(_, value)| value["mounted_subject_id"] == sa)
         })
         .unwrap();
     let mut forged_source: bm_core::memory::TranscriptTurnHeader =
-        serde_json::from_value(source_doc.value.clone()).unwrap();
+        serde_json::from_value(source_val.clone()).unwrap();
     forged_source.apply_lifecycle_transition(transition, 1_800_000_001);
     use bm_sdk::nonproduction_replay_harness::{
-        MemoryStoreEventKind, StoreEventScope, StoreMutation, StoreMutationBatch,
+        ReplayGovernedBatch, ReplayGovernedMutation, StoreEventScope,
     };
-    let incomplete = StoreMutationBatch {
+    let incomplete = ReplayGovernedBatch {
         transaction_id: "synthetic-incomplete-withdrawal".into(),
         operation: "transcript.lifecycle".into(),
         scope: StoreEventScope::system("synthetic-incomplete-withdrawal")
             .with_memory_space(a.memory_space_id())
             .with_subject(&sa),
-        mutations: vec![StoreMutation::PutJson {
-            namespace: source_doc.namespace.clone(),
-            key: source_doc.key.clone(),
+        mutations: vec![ReplayGovernedMutation::PutJson {
+            namespace: "conversation_transcript_turn".into(),
+            key: source_key.clone(),
             value: serde_json::to_value(forged_source).unwrap(),
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "conversation_transcript_turn".into(),
-            record_key: source_doc.key.clone(),
         }],
     };
     assert!(store
         .replay_harness()
-        .commit_governed_memory_transaction(incomplete)
+        .commit_governed_batch_for_nonproduction_harness(incomplete, &[])
         .is_err());
     assert_eq!(
         store.replay_harness().export_store_snapshot().unwrap(),
@@ -611,7 +609,7 @@ fn source_withdrawal_integrity(
         let rename = |from: &str, to: &str| {
             assert_eq!(
                 db.execute(
-                    "UPDATE bm_kv_rows SET key=?1 WHERE namespace=?2 AND key=?3 AND removed=0",
+                    "UPDATE bm_kv SET key=?1 WHERE namespace=?2 AND key=?3",
                     rusqlite::params![to, MEMORY_GRAPH_INDEX_NAMESPACE, from]
                 )
                 .unwrap(),
@@ -649,19 +647,24 @@ fn source_withdrawal_integrity(
     assert_views(&a, &b);
     let snapshot = store.replay_harness().export_store_snapshot().unwrap();
     assert!(!snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "memory_graph_nodes" && doc.value["node_id"] == "node-a"));
+        .json
+        .get("memory_graph_nodes")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .any(|value| value["node_id"] == "node-a"));
     assert!(snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "memory_graph_nodes" && doc.value["node_id"] == "node-b"));
+        .json
+        .get("memory_graph_nodes")
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .any(|value| value["node_id"] == "node-b"));
     assert!(
         snapshot
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == "memory_graph_nodes"
-                && doc.value["node_id"] == "independent-node"),
+            .json
+            .get("memory_graph_nodes")
+            .into_iter()
+            .flat_map(|docs| docs.values())
+            .any(|value| value["node_id"] == "independent-node"),
         "independent relation survives withdrawal"
     );
     assert!(

@@ -710,3 +710,442 @@ fn embedded_backend_satisfies_invariants_and_truncated_wal_tail_recovery() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn embedded_flash_auto_checkpoints_and_reopens_past_wal_replay_cap() {
+    let dir = temp_dir("embedded_auto_ckpt");
+    let cfg =
+        StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap();
+    let storage = MemoryStorage::open(cfg.clone()).unwrap();
+
+    // Commit repeated updates whose cumulative WAL payload exceeds 2 * 256 KiB (512 KiB)
+    // and replace a blob multiple times to prove auto-checkpoint bounds WAL growth and GCs blobs.
+    let payload = "x".repeat(12 * 1024);
+    for round in 0..56usize {
+        storage
+            .commit(
+                WriteBatch::new(format!("tx-ckpt-{round}"))
+                    .with_mutation(Mutation::PutJson {
+                        namespace: "world_sense".to_string(),
+                        key: "rolling".to_string(),
+                        value: json!({ "round": round, "pad": payload }),
+                    })
+                    .with_mutation(Mutation::PutBlob {
+                        namespace: "state_fs".to_string(),
+                        key: "rolling.bin".to_string(),
+                        bytes: format!("blob-round-{round}").into_bytes(),
+                    }),
+            )
+            .unwrap();
+    }
+    drop(storage);
+
+    // Must have checkpointed into snap.b and kept wal.log bounded (or removed).
+    assert!(dir.join("snap.b").is_file());
+    let live_blob_files: Vec<_> = fs::read_dir(dir.join("b"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(
+        live_blob_files.len() <= 24,
+        "orphan blobs should be GC'd across checkpoints, found {}",
+        live_blob_files.len()
+    );
+
+    let reopened = MemoryStorage::open(cfg).unwrap();
+    assert_eq!(
+        reopened
+            .get_json("world_sense", "rolling")
+            .unwrap()
+            .and_then(|v| v.get("round").and_then(|r| r.as_u64())),
+        Some(55)
+    );
+    assert_eq!(
+        reopened.get_blob("state_fs", "rolling.bin").unwrap(),
+        Some(b"blob-round-55".to_vec())
+    );
+    drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn embedded_flash_pre_checkpoint_preserves_inflight_put_blob_before_and_after_reopen() {
+    use crate::storage::config::StoreCapacityBudget;
+    use crate::storage::embedded::flash::{EmbeddedFlashStore, FlashDurabilityState};
+    use crate::storage::embedded::storage_io::DefaultVfsStorageIo;
+    use crate::storage::embedded::wal::EmbeddedRedoRecord;
+    use std::sync::Arc;
+
+    let dir = temp_dir("embedded_pre_ckpt_blob");
+    let cfg =
+        StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap();
+    let cap = StoreCapacityBudget::from_runtime_budget(
+        MemoryStorage::open(cfg.clone())
+            .unwrap()
+            .runtime_budget(1_800_000_000)
+            .store_budget,
+    );
+    let io: Arc<dyn crate::storage::embedded::storage_io::EmbeddedStorageIo + Send + Sync> =
+        Arc::new(DefaultVfsStorageIo::new(dir.clone()));
+    let (flash, mut loaded) = EmbeddedFlashStore::open(Arc::clone(&io), false, cap).unwrap();
+
+    // EspStandaloneMemory has snap_limit = 512 KiB, wal_read_limit = 1024 KiB.
+    // Commit 1: ~800 KiB single WAL frame (<= 1024 KiB, wal_frames == 1 -> no auto-checkpoint),
+    // while live snapshot remains ~400 KiB (<= 512 KiB snap_limit).
+    let pad1 = "a".repeat(400 * 1024);
+    let raw1 = serde_json::to_vec(&json!({ "pad": pad1 })).unwrap();
+    let mut rec1 = vec![
+        EmbeddedRedoRecord::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "k1".to_string(),
+            raw_json: raw1.clone(),
+        },
+        EmbeddedRedoRecord::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "k2".to_string(),
+            raw_json: raw1,
+        },
+        EmbeddedRedoRecord::DeleteJson {
+            namespace: "world_sense".to_string(),
+            key: "k2".to_string(),
+        },
+    ];
+    let staged1 = vec![(
+        "state_fs".to_string(),
+        "dead.bin".to_string(),
+        b"obsolete-blob".to_vec(),
+    )];
+    {
+        let mut fstate = FlashDurabilityState {
+            snapshot_epoch: &mut loaded.snapshot_epoch,
+            wal_frames: &mut loaded.wal_frames,
+            wal_bytes: &mut loaded.wal_bytes,
+            json: &mut loaded.json,
+            live_blobs: &mut loaded.live_blobs,
+            events: &mut loaded.events,
+        };
+        flash
+            .persist_and_apply_commit("tx-pre-1", &staged1, &mut rec1, &mut fstate)
+            .unwrap();
+    }
+    let dead_rel = loaded
+        .live_blobs
+        .get(&("state_fs".to_string(), "dead.bin".to_string()))
+        .expect("dead blob must be live after tx-pre-1")
+        .0
+        .clone();
+    assert_eq!(loaded.snapshot_epoch, 0);
+    assert_eq!(loaded.wal_frames, 1);
+    assert!(loaded.wal_bytes > 750 * 1024);
+    assert!(dir.join(WAL_LOG_FILE).is_file());
+
+    // Commit 2: ~350 KiB JSON + DeleteBlob(dead.bin) + PutBlob(inflight.bin) ->
+    // 800 KiB + 350 KiB > 1024 KiB wal_read_limit, deterministically triggering
+    // FlashCommitMode::SnapshotCommit while keeping live snapshot <= 512 KiB.
+    // Orphan GC MUST delete dead.bin and preserve inflight.bin before and after reopen.
+    let pad2 = "b".repeat(350 * 1024);
+    let raw2 = serde_json::to_vec(&json!({ "pad": pad2 })).unwrap();
+    let mut rec2 = vec![
+        EmbeddedRedoRecord::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "k1".to_string(),
+            raw_json: raw2,
+        },
+        EmbeddedRedoRecord::DeleteBlob {
+            namespace: "state_fs".to_string(),
+            key: "dead.bin".to_string(),
+        },
+    ];
+    let staged = vec![(
+        "state_fs".to_string(),
+        "inflight.bin".to_string(),
+        b"must-survive-pre-ckpt".to_vec(),
+    )];
+    {
+        let mut fstate = FlashDurabilityState {
+            snapshot_epoch: &mut loaded.snapshot_epoch,
+            wal_frames: &mut loaded.wal_frames,
+            wal_bytes: &mut loaded.wal_bytes,
+            json: &mut loaded.json,
+            live_blobs: &mut loaded.live_blobs,
+            events: &mut loaded.events,
+        };
+        flash
+            .persist_and_apply_commit("tx-pre-2", &staged, &mut rec2, &mut fstate)
+            .unwrap();
+    }
+    assert_eq!(loaded.snapshot_epoch, 1);
+    assert_eq!(loaded.wal_frames, 0);
+    assert!(!dir.join(WAL_LOG_FILE).exists());
+    assert!(!dir.join(&dead_rel).exists());
+    let (rel, _) = loaded
+        .live_blobs
+        .get(&("state_fs".to_string(), "inflight.bin".to_string()))
+        .expect("inflight blob must be live");
+    assert_eq!(
+        flash.read_blob("state_fs", "inflight.bin", rel).unwrap(),
+        Some(b"must-survive-pre-ckpt".to_vec())
+    );
+    drop(flash);
+
+    let reopened = MemoryStorage::open(cfg).unwrap();
+    assert_eq!(reopened.get_blob("state_fs", "dead.bin").unwrap(), None);
+    assert_eq!(
+        reopened.get_blob("state_fs", "inflight.bin").unwrap(),
+        Some(b"must-survive-pre-ckpt".to_vec())
+    );
+    assert_eq!(
+        reopened.get_json("world_sense", "k1").unwrap(),
+        Some(json!({ "pad": pad2 }))
+    );
+    drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn embedded_flash_oversized_single_frame_uses_direct_snapshot_or_fails_closed_cleanly() {
+    use crate::storage::config::StoreCapacityBudget;
+    use crate::storage::embedded::flash::{EmbeddedFlashStore, FlashDurabilityState};
+    use crate::storage::embedded::storage_io::DefaultVfsStorageIo;
+    use crate::storage::embedded::wal::EmbeddedRedoRecord;
+    use std::sync::Arc;
+
+    // (a) Single batch whose WAL frame exceeds wal_read_limit (1024 KiB) AND whose resulting
+    // snapshot exceeds snap_limit (512 KiB) must fail closed without corrupting wal.log.
+    let dir_a = temp_dir("embedded_oversized_fail");
+    let cfg_a =
+        StoreBackendConfig::embedded_persistent(&dir_a, ProfileId::EspStandaloneMemory).unwrap();
+    let storage = MemoryStorage::open(cfg_a.clone()).unwrap();
+    storage
+        .commit(WriteBatch::new("tx-seed").with_mutation(Mutation::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "seed".to_string(),
+            value: json!({ "ok": 1 }),
+        }))
+        .unwrap();
+    let big = "z".repeat(400 * 1024);
+    let err = storage
+        .commit(
+            WriteBatch::new("tx-too-big")
+                .with_mutation(Mutation::PutJson {
+                    namespace: "world_sense".to_string(),
+                    key: "b1".to_string(),
+                    value: json!({ "p": big }),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: "world_sense".to_string(),
+                    key: "b2".to_string(),
+                    value: json!({ "p": big }),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: "world_sense".to_string(),
+                    key: "b3".to_string(),
+                    value: json!({ "p": big }),
+                }),
+        )
+        .unwrap_err();
+    assert_eq!(err.stage(), "store_budget_exceeded");
+    drop(storage);
+    let reopened_a = MemoryStorage::open(cfg_a).unwrap();
+    assert_eq!(
+        reopened_a.get_json("world_sense", "seed").unwrap(),
+        Some(json!({ "ok": 1 }))
+    );
+    assert_eq!(reopened_a.get_json("world_sense", "b1").unwrap(), None);
+    drop(reopened_a);
+    let _ = fs::remove_dir_all(&dir_a);
+
+    // (b) Single commit whose WAL frame exceeds wal_read_limit (1024 KiB) while the post-image
+    // snapshot fits in snap_limit (512 KiB) takes FlashCommitMode::DirectSnapshot, preserves
+    // staged blobs, clears wal.log, and reopens cleanly.
+    let dir_b = temp_dir("embedded_direct_snap");
+    let cap = StoreCapacityBudget::from_runtime_budget(
+        MemoryStorage::open(
+            StoreBackendConfig::embedded_persistent(&dir_b, ProfileId::EspStandaloneMemory)
+                .unwrap(),
+        )
+        .unwrap()
+        .runtime_budget(1_800_000_000)
+        .store_budget,
+    );
+    let io: Arc<dyn crate::storage::embedded::storage_io::EmbeddedStorageIo + Send + Sync> =
+        Arc::new(DefaultVfsStorageIo::new(dir_b.clone()));
+    let (flash, mut loaded) = EmbeddedFlashStore::open(Arc::clone(&io), false, cap).unwrap();
+    let mut records = vec![
+        EmbeddedRedoRecord::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "ephemeral".to_string(),
+            raw_json: vec![b'q'; 1100 * 1024],
+        },
+        EmbeddedRedoRecord::DeleteJson {
+            namespace: "world_sense".to_string(),
+            key: "ephemeral".to_string(),
+        },
+        EmbeddedRedoRecord::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "survivor".to_string(),
+            raw_json: br#"{"direct":true}"#.to_vec(),
+        },
+    ];
+    let staged = vec![(
+        "state_fs".to_string(),
+        "direct.bin".to_string(),
+        b"direct-snap-blob".to_vec(),
+    )];
+    let mut fstate = FlashDurabilityState {
+        snapshot_epoch: &mut loaded.snapshot_epoch,
+        wal_frames: &mut loaded.wal_frames,
+        wal_bytes: &mut loaded.wal_bytes,
+        json: &mut loaded.json,
+        live_blobs: &mut loaded.live_blobs,
+        events: &mut loaded.events,
+    };
+    flash
+        .persist_and_apply_commit("tx-direct-snap", &staged, &mut records, &mut fstate)
+        .unwrap();
+    assert_eq!(loaded.wal_frames, 0);
+    assert!(!dir_b.join(WAL_LOG_FILE).exists());
+    assert!(dir_b.join("snap.b").is_file());
+
+    let reopened_b = MemoryStorage::open(
+        StoreBackendConfig::embedded_persistent(&dir_b, ProfileId::EspStandaloneMemory).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        reopened_b.get_json("world_sense", "survivor").unwrap(),
+        Some(json!({ "direct": true }))
+    );
+    assert_eq!(
+        reopened_b.get_blob("state_fs", "direct.bin").unwrap(),
+        Some(b"direct-snap-blob".to_vec())
+    );
+    drop(reopened_b);
+    let _ = fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn embedded_flash_multi_commit_enforces_snap_limit_and_keeps_recovery_and_deletes_live() {
+    use std::io::Write as _;
+
+    let dir = temp_dir("embedded_multi_snap_limit");
+    let cfg =
+        StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap();
+    let storage = MemoryStorage::open(cfg.clone()).unwrap();
+
+    // Commit 1: 300 KiB fits in both wal_read_limit (1024 KiB) and snap_limit (512 KiB).
+    let pad1 = "m".repeat(300 * 1024);
+    storage
+        .commit(WriteBatch::new("tx-m1").with_mutation(Mutation::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "k1".to_string(),
+            value: json!({ "pad": pad1 }),
+        }))
+        .unwrap();
+    assert!(dir.join(WAL_LOG_FILE).is_file());
+
+    // Commit 2: second 300 KiB key keeps WAL <= 1024 KiB but pushes projected live snapshot to
+    // ~600 KiB > 512 KiB snap_limit. Must fail closed BEFORE touching WAL or RAM.
+    let pad2 = "n".repeat(300 * 1024);
+    let err = storage
+        .commit(WriteBatch::new("tx-m2").with_mutation(Mutation::PutJson {
+            namespace: "world_sense".to_string(),
+            key: "k2".to_string(),
+            value: json!({ "pad": pad2 }),
+        }))
+        .unwrap_err();
+    assert_eq!(err.stage(), "store_budget_exceeded");
+    assert_eq!(storage.get_json("world_sense", "k2").unwrap(), None);
+    assert_eq!(
+        storage.get_json("world_sense", "k1").unwrap(),
+        Some(json!({ "pad": pad1 }))
+    );
+
+    // Simulate power loss leaving a truncated WAL frame tail after Commit 1, then reopen.
+    let mut wal = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(WAL_LOG_FILE))
+        .unwrap();
+    wal.write_all(b"BMWF\x00\x00").unwrap();
+    drop(wal);
+    drop(storage);
+
+    let reopened = MemoryStorage::open(cfg).unwrap();
+    assert!(reopened.open_report().repair.repaired);
+    assert_eq!(
+        reopened.get_json("world_sense", "k1").unwrap(),
+        Some(json!({ "pad": pad1 }))
+    );
+    assert_eq!(reopened.get_json("world_sense", "k2").unwrap(), None);
+
+    // Deletes must remain live and reclaim space cleanly after recovery.
+    reopened
+        .commit(
+            WriteBatch::new("tx-m3-del").with_mutation(Mutation::DeleteJson {
+                namespace: "world_sense".to_string(),
+                key: "k1".to_string(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(reopened.get_json("world_sense", "k1").unwrap(), None);
+    drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn embedded_flash_wal_append_clears_stale_wal_file_when_wal_frames_zero() {
+    use crate::storage::config::StoreCapacityBudget;
+    use crate::storage::embedded::flash::{EmbeddedFlashStore, FlashDurabilityState};
+    use crate::storage::embedded::storage_io::DefaultVfsStorageIo;
+    use crate::storage::embedded::wal::EmbeddedRedoRecord;
+    use std::sync::Arc;
+
+    let dir = temp_dir("embedded_stale_wal_clear");
+    let cfg =
+        StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspStandaloneMemory).unwrap();
+    let cap = StoreCapacityBudget::from_runtime_budget(
+        MemoryStorage::open(cfg.clone())
+            .unwrap()
+            .runtime_budget(1_800_000_000)
+            .store_budget,
+    );
+    let io: Arc<dyn crate::storage::embedded::storage_io::EmbeddedStorageIo + Send + Sync> =
+        Arc::new(DefaultVfsStorageIo::new(dir.clone()));
+    let (flash, mut loaded) = EmbeddedFlashStore::open(Arc::clone(&io), false, cap).unwrap();
+    assert_eq!(loaded.wal_frames, 0);
+
+    // Simulate a prior best-effort cleanup leaving 100 KiB of stale bytes in wal.log.
+    fs::write(dir.join(WAL_LOG_FILE), vec![0xAA; 100 * 1024]).unwrap();
+
+    let mut rec = vec![EmbeddedRedoRecord::PutJson {
+        namespace: "world_sense".to_string(),
+        key: "fresh".to_string(),
+        raw_json: br#"{"ok":true}"#.to_vec(),
+    }];
+    {
+        let mut fstate = FlashDurabilityState {
+            snapshot_epoch: &mut loaded.snapshot_epoch,
+            wal_frames: &mut loaded.wal_frames,
+            wal_bytes: &mut loaded.wal_bytes,
+            json: &mut loaded.json,
+            live_blobs: &mut loaded.live_blobs,
+            events: &mut loaded.events,
+        };
+        flash
+            .persist_and_apply_commit("tx-fresh", &[], &mut rec, &mut fstate)
+            .unwrap();
+    }
+    assert_eq!(loaded.wal_frames, 1);
+    assert_eq!(
+        fs::metadata(dir.join(WAL_LOG_FILE)).unwrap().len() as usize,
+        loaded.wal_bytes
+    );
+    drop(flash);
+
+    let reopened = MemoryStorage::open(cfg).unwrap();
+    assert_eq!(
+        reopened.get_json("world_sense", "fresh").unwrap(),
+        Some(json!({ "ok": true }))
+    );
+    drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}

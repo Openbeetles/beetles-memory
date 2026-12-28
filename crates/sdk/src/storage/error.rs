@@ -221,6 +221,7 @@ pub struct SqliteRepairOutcome {
     pub verification: SqliteVerificationReport,
 }
 
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SqliteCompactionReport {
     pub physical_store_id: [u8; 16],

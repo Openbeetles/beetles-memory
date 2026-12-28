@@ -17,53 +17,10 @@ fn import(
 
 fn generation(path: &Path) -> i64 {
     read_only(path)
-        .query_row(
-            "SELECT logical_revision FROM bm_archive_clock WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
+        .query_row("SELECT generation FROM bm_meta WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .unwrap()
-}
-
-fn staged_events(path: &Path) -> i64 {
-    read_only(path)
-        .query_row(
-            "SELECT coalesce(max(g.event_count),0) FROM bm_archive_owners h
-         JOIN bm_archive_generations g ON g.id=h.pending",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-fn retired_events(path: &Path) -> i64 {
-    read_only(path)
-        .query_row(
-            "SELECT count(*) FROM bm_event_rows e
-           JOIN bm_archive_retired r ON r.address=e.address AND r.generation=e.generation
-           JOIN bm_archive_owners h ON h.address=r.address WHERE h.generation!=r.generation",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-fn maintain(runtime: &MemoryRuntime) {
-    runtime
-        .maintain(
-            &mut LocalModel,
-            &LocalModel,
-            MemoryMaintenanceRequest {
-                ingress: IngressKind::User,
-                user_content: String::new(),
-                reply_content: String::new(),
-                tool_calls: 0,
-                external_content_used: false,
-                pressure: PressureLevel::Normal,
-                mode_input: RuntimeLifecycleModeInput::default(),
-            },
-        )
-        .unwrap();
 }
 
 fn assert_conflict(error: bm_sdk::Error, expected: MemorySpaceImportConflict) {
@@ -112,7 +69,6 @@ fn replaces_the_mounted_subject_atomically_and_preserves_sibling_queries() {
     let other = other_subject(&path);
     commit(&other, 1, FOREIGN);
     let sibling_before = whole(&other);
-    let target_manifest = whole(&target)["snapshot"]["schema_manifest"].clone();
     assert_eq!(replay(&target), [RAW]);
     assert_eq!(replay(&other), [FOREIGN]);
 
@@ -120,11 +76,7 @@ fn replaces_the_mounted_subject_atomically_and_preserves_sibling_queries() {
     update_source_review(&source, 1);
     let incoming = fixture.root.join("incoming.bm");
     let report = exported(&source, &incoming);
-    let mut expected = whole(&source);
-    // A scoped import preserves the destination database's own creation and open times.
-    for field in ["created_at_unix_secs", "last_opened_at_unix_secs"] {
-        expected["snapshot"]["schema_manifest"][field] = target_manifest[field].clone();
-    }
+    let expected = whole(&source);
     assert_eq!(import(&target, &incoming).unwrap(), report);
     assert_eq!(replay(&continuing_reader), [RAW, INCOMING]);
     assert_eq!(whole(&target)["snapshot"], expected["snapshot"]);
@@ -301,9 +253,7 @@ fn another_connection_can_commit_during_input_and_prevents_publication() {
         let failure = target
             .import_memory_space_stream(scope(&target), PRIVATE, &incoming, |events| {
                 let ready = match change {
-                    ConcurrentWrite::ReviseSharedFact => {
-                        events == report.events && staged_events(&path) > 0
-                    }
+                    ConcurrentWrite::ReviseSharedFact => events == report.events,
                     _ => events > 0 && events < report.events,
                 };
                 if ready && after_write.is_none() {
@@ -402,9 +352,9 @@ fn a_valid_event_stream_above_one_transaction_publishes_to_existing_readers() {
             between_batches = true;
             assert_eq!(generation(&path), revision);
             let observer = read_only(&path);
-            let prior: i64 = observer.query_row("SELECT max(sequence) FROM bm_event_log", [], |r| r.get(0)).unwrap();
+            let prior: i64 = observer.query_row("SELECT max(seq) FROM bm_events", [], |r| r.get(0)).unwrap();
             assert_eq!(replay(&reader), [RAW]);
-            let mut event_types = observer.prepare("SELECT json_extract(event_json,'$.plane'), json_extract(event_json,'$.payload.operation'), json_extract(event_json,'$.reason') FROM bm_event_log WHERE sequence>?1 ORDER BY sequence").unwrap();
+            let mut event_types = observer.prepare("SELECT json_extract(payload_json,'$.plane'), json_extract(payload_json,'$.payload.operation'), json_extract(payload_json,'$.reason') FROM bm_events WHERE seq>?1 ORDER BY seq").unwrap();
             let observations = event_types.query_map([prior], |r| Ok((r.get::<_, Option<String>>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
             eprintln!("mounted concurrent HostUi read: revision={revision}->{} events={observations:?}", generation(&path));
         }
@@ -417,24 +367,10 @@ fn a_valid_event_stream_above_one_transaction_publishes_to_existing_readers() {
     let restored = fixture.root.join("restored.bm");
     assert_eq!(exported(&reader, &restored).events, sent.events);
 
-    // Replacing the published archive once more retires a complete real
-    // 8,195-event generation. Each ordinary maintenance call gets one batch.
+    // Replacing the published archive once more atomically swaps the complete
+    // 8,195-event scope with zero retired MVCC backlog.
+    let gen_before_second = generation(&path);
     assert_eq!(import(&target, &archive).unwrap(), sent);
-    let mut previous = retired_events(&path);
-    assert!(previous >= sent.events as i64);
-    let mut steps = 0;
-    for _ in 0..8 {
-        maintain(&target);
-        let next = retired_events(&path);
-        assert!((0..=128).contains(&(previous - next)));
-        if previous > next {
-            steps += 1;
-        }
-        previous = next;
-        if steps == 2 {
-            break;
-        }
-    }
-    assert_eq!(steps, 2);
+    assert!(generation(&path) > gen_before_second);
     assert_eq!(replay(&reader), [RAW]);
 }

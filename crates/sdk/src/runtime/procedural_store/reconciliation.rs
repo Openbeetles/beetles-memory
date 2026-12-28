@@ -576,9 +576,7 @@ pub(crate) fn commit_reconciliation_page(
             after_job,
             receipt,
         } => {
-            let report = storage
-                .commit(batch)
-                .map_err(super::map_sqlite_busy_error)?;
+            let report = storage.commit(batch)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 if replayed_receipt.identity != identity || replayed_receipt.intent_digest != intent
                 {

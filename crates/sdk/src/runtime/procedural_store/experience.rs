@@ -492,10 +492,7 @@ impl ProceduralStore {
             });
         }
 
-        let commit_report = self
-            .storage()
-            .commit(batch)
-            .map_err(super::map_sqlite_busy_error)?;
+        let commit_report = self.storage().commit(batch)?;
         if let Some(replayed_receipt) = commit_report.replayed_receipt {
             return Ok(AgentToolExperienceStoreMutationOutcomeV1::Replayed {
                 receipt: replayed_receipt,

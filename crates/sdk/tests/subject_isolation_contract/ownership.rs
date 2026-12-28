@@ -361,11 +361,12 @@ fn private_fact_binds_exact_turn_version_and_rejects_partial_support() {
         store
             .export_replay_snapshot()
             .unwrap()
-            .json_docs
-            .into_iter()
-            .find(|doc| doc.namespace == "conversation_transcript_turn")
+            .json
+            .remove("conversation_transcript_turn")
             .unwrap()
-            .value,
+            .into_values()
+            .next()
+            .unwrap(),
     )
     .unwrap();
     let scope = fact.subject_visibility.private_scope();

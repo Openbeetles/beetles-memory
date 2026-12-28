@@ -25,7 +25,7 @@ use crate::storage::transcript_index::{
     MessageIndexWindowQuery,
 };
 use crate::storage::types::{
-    MemoryStoreEvent, Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport,
+    MemoryStoreEvent, Mutation, StoreSnapshot, WriteBatch, WriteCommitReport,
 };
 
 #[derive(Default)]
@@ -51,6 +51,20 @@ impl InMemoryState {
             .take_while(|((ns, k), _)| ns == namespace && k.starts_with(prefix))
             .count()
     }
+
+    fn budget_report(&self, bytes_before: u64) -> StoreMutationBudgetReport {
+        StoreMutationBudgetReport {
+            kv_entries_after: self.json.len(),
+            blob_bytes_after: self.total_blob_bytes,
+            event_rows_after: self.events.len(),
+            in_memory: Some(InMemoryMutationCapacity {
+                serialized_bytes_before: bytes_before,
+                serialized_bytes_after: self.total_json_bytes as u64,
+                blob_bytes_after: self.total_blob_bytes as u64,
+            }),
+            sqlite: None,
+        }
+    }
 }
 
 pub(crate) struct InMemoryBackend {
@@ -60,6 +74,15 @@ pub(crate) struct InMemoryBackend {
 }
 
 impl InMemoryBackend {
+    fn check_writable(&self) -> Result<()> {
+        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
+            return Err(Error::config_code(
+                STORE_MEDIUM_CAPACITY_STAGE,
+                "store_mounted_read_only_capacity",
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn open(
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
@@ -258,12 +281,7 @@ impl StorageBackend for InMemoryBackend {
     }
 
     fn commit(&self, batch: WriteBatch) -> Result<WriteCommitReport> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
+        self.check_writable()?;
         validate_write_batch(&batch, self.capacity)?;
 
         let mut guard = write_rwlock(
@@ -288,23 +306,14 @@ impl StorageBackend for InMemoryBackend {
                     applied_mutations: 0,
                     replayed_receipt: Some(replayed),
                     generation: guard.generation,
-                    budget: StoreMutationBudgetReport {
-                        kv_entries_after: guard.json.len(),
-                        blob_bytes_after: guard.total_blob_bytes,
-                        event_rows_after: guard.events.len(),
-                        in_memory: Some(InMemoryMutationCapacity {
-                            serialized_bytes_before: bytes_before,
-                            serialized_bytes_after: bytes_before,
-                            blob_bytes_after: guard.total_blob_bytes as u64,
-                        }),
-                        sqlite: None,
-                    },
+                    budget: guard.budget_report(bytes_before),
                 });
             }
             enforce_receipt_quota(guard.receipt_count(), idem)?;
         }
 
         // 1b. Verify optional generation guard (prevents TOCTOU races).
+        let observational = crate::storage::backend::is_observational_replay_batch(&batch);
         if let Some(expected_gen) = batch.expected_generation {
             if guard.generation != expected_gen {
                 return Err(Error::conflict_code(
@@ -315,70 +324,24 @@ impl StorageBackend for InMemoryBackend {
         }
 
         // 2. Verify OCC preconditions.
-        for pre in &batch.preconditions {
-            match pre {
-                Precondition::JsonAbsent { namespace, key } => {
-                    if guard.json.contains_key(&(namespace.clone(), key.clone())) {
-                        return Err(Error::conflict_code(
-                            STORAGE_TX_STAGE,
-                            "precondition_json_not_absent",
-                        ));
-                    }
-                }
-                Precondition::JsonExact {
-                    namespace,
-                    key,
-                    expected,
-                } => {
-                    let actual = guard
-                        .json
-                        .get(&(namespace.clone(), key.clone()))
-                        .map(|(v, _)| v);
-                    if actual != Some(expected) {
-                        return Err(Error::conflict_code(
-                            STORAGE_TX_STAGE,
-                            "precondition_json_mismatch",
-                        ));
-                    }
-                }
-                Precondition::JsonPrefixCount {
-                    namespace,
-                    prefix,
-                    expected_count,
-                } => {
-                    if guard.count_json_prefix(namespace, prefix) != *expected_count {
-                        return Err(Error::conflict_code(
-                            STORAGE_TX_STAGE,
-                            "precondition_prefix_count_mismatch",
-                        ));
-                    }
-                }
-                Precondition::BlobAbsent { namespace, key } => {
-                    if guard.blobs.contains_key(&(namespace.clone(), key.clone())) {
-                        return Err(Error::conflict_code(
-                            STORAGE_TX_STAGE,
-                            "precondition_blob_not_absent",
-                        ));
-                    }
-                }
-                Precondition::BlobExactSha256 {
-                    namespace,
-                    key,
-                    expected_sha256,
-                } => {
-                    let actual = guard
-                        .blobs
-                        .get(&(namespace.clone(), key.clone()))
-                        .map(|(_, digest)| digest);
-                    if actual != Some(expected_sha256) {
-                        return Err(Error::conflict_code(
-                            STORAGE_TX_STAGE,
-                            "precondition_blob_digest_mismatch",
-                        ));
-                    }
-                }
-            }
-        }
+        crate::storage::backend::verify_preconditions(
+            &batch.preconditions,
+            |ns, k| guard.json.contains_key(&(ns.to_string(), k.to_string())),
+            |ns, k| {
+                Ok(guard
+                    .json
+                    .get(&(ns.to_string(), k.to_string()))
+                    .map(|(v, _)| v.clone()))
+            },
+            |ns, p| guard.count_json_prefix(ns, p),
+            |ns, k| guard.blobs.contains_key(&(ns.to_string(), k.to_string())),
+            |ns, k| {
+                Ok(guard
+                    .blobs
+                    .get(&(ns.to_string(), k.to_string()))
+                    .map(|(_, d)| *d))
+            },
+        )?;
 
         // 3. Dry-run budget & event uniqueness checks before mutating state (zero partial commits).
         let mut next_kv_count = guard.json.len() as isize;
@@ -386,8 +349,7 @@ impl StorageBackend for InMemoryBackend {
         let mut prepared_json: Vec<(String, String, Option<(Value, usize)>)> = Vec::new();
         let mut prepared_blobs: Vec<(String, String, Option<(Vec<u8>, [u8; 32])>)> = Vec::new();
         let mut prepared_events: Vec<MemoryStoreEvent> = Vec::new();
-        let mut deleted_event_ids: std::collections::BTreeSet<String> =
-            std::collections::BTreeSet::new();
+        let mut deleted_event_ids: BTreeSet<String> = BTreeSet::new();
 
         for mutation in batch.mutations {
             match mutation {
@@ -432,25 +394,23 @@ impl StorageBackend for InMemoryBackend {
                     let digest = sha256_bytes(&bytes);
                     prepared_blobs.push((namespace, key, Some((bytes, digest))));
                 }
-                Mutation::DeleteBlob { namespace, key } => {
-                    let Some((old, _)) = guard.blobs.get(&(namespace.clone(), key.clone())) else {
-                        return Err(Error::config_code(
-                            STORAGE_TX_STAGE,
-                            "delete_blob_target_missing",
-                        ));
-                    };
-                    next_blob_bytes -= old.len() as isize;
-                    prepared_blobs.push((namespace, key, None));
-                }
-                Mutation::DeleteBlobIfPresent { namespace, key } => {
+                Mutation::DeleteBlob { namespace, key }
+                | Mutation::DeleteBlobIfPresent { namespace, key }
+                    if guard.blobs.contains_key(&(namespace.clone(), key.clone())) =>
+                {
                     if let Some((old, _)) = guard.blobs.get(&(namespace.clone(), key.clone())) {
                         next_blob_bytes -= old.len() as isize;
-                        prepared_blobs.push((namespace, key, None));
                     }
+                    prepared_blobs.push((namespace, key, None));
                 }
-                Mutation::AppendEvent(ev) => {
-                    prepared_events.push(ev);
+                Mutation::DeleteBlob { .. } => {
+                    return Err(Error::config_code(
+                        STORAGE_TX_STAGE,
+                        "delete_blob_target_missing",
+                    ));
                 }
+                Mutation::DeleteBlobIfPresent { .. } => {}
+                Mutation::AppendEvent(ev) => prepared_events.push(ev),
                 Mutation::DeleteEventIfPresent { event_id } => {
                     deleted_event_ids.insert(event_id);
                 }
@@ -487,6 +447,28 @@ impl StorageBackend for InMemoryBackend {
             return Err(budget_error(format!(
                 "total blob bytes {} exceed {}",
                 next_blob_bytes, self.capacity.blob_max_bytes
+            )));
+        }
+        let removed_events = if deleted_event_ids.is_empty() {
+            0
+        } else {
+            guard
+                .events
+                .iter()
+                .filter(|ev| deleted_event_ids.contains(&ev.event_id))
+                .count()
+        };
+        let next_event_count = guard
+            .events
+            .len()
+            .saturating_sub(removed_events)
+            .saturating_add(prepared_events.len());
+        if self.capacity.event_log_max_items > 0
+            && next_event_count > self.capacity.event_log_max_items
+        {
+            return Err(budget_error(format!(
+                "event log items {} exceed {}",
+                next_event_count, self.capacity.event_log_max_items
             )));
         }
 
@@ -538,43 +520,21 @@ impl StorageBackend for InMemoryBackend {
             guard.event_ids.insert(ev.event_id.clone());
             guard.events.push(ev);
         }
-        if self.capacity.event_log_max_items > 0
-            && guard.events.len() > self.capacity.event_log_max_items
-        {
-            let overflow = guard.events.len() - self.capacity.event_log_max_items;
-            let state = &mut *guard;
-            for dropped in state.events.drain(..overflow) {
-                state.event_ids.remove(&dropped.event_id);
-            }
+        if !observational {
+            guard.generation = guard.generation.saturating_add(1);
         }
-        guard.generation = guard.generation.saturating_add(1);
 
         Ok(WriteCommitReport {
             transaction_id: batch.transaction_id,
             applied_mutations: applied,
             replayed_receipt: None,
             generation: guard.generation,
-            budget: StoreMutationBudgetReport {
-                kv_entries_after: guard.json.len(),
-                blob_bytes_after: guard.total_blob_bytes,
-                event_rows_after: guard.events.len(),
-                in_memory: Some(InMemoryMutationCapacity {
-                    serialized_bytes_before: bytes_before,
-                    serialized_bytes_after: guard.total_json_bytes as u64,
-                    blob_bytes_after: guard.total_blob_bytes as u64,
-                }),
-                sqlite: None,
-            },
+            budget: guard.budget_report(bytes_before),
         })
     }
 
     fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
-            return Err(Error::config_code(
-                STORE_MEDIUM_CAPACITY_STAGE,
-                "store_mounted_read_only_capacity",
-            ));
-        }
+        self.check_writable()?;
         if snapshot.schema_id != STORE_SCHEMA_ID || snapshot.schema_version != STORE_SCHEMA_VERSION
         {
             return Err(Error::config_code(

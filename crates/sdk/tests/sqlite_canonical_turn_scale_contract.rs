@@ -391,7 +391,7 @@ fn production_pinned_archive_window_reads_cross_chat_sources_and_reports_a_damag
     assert!(hits.iter().all(|hit| !hit.excerpt.contains("forbidden")));
     let connection = Connection::open(&path).unwrap();
     let changed = connection.execute(
-        "UPDATE bm_kv_rows SET value_json=json_set(value_json,
+        "UPDATE bm_kv SET value_json=json_set(value_json,
            '$.active_or_archived_count', json_extract(value_json,'$.active_or_archived_count')+1,
            '$.owner_active_or_archived_count', json_extract(value_json,'$.owner_active_or_archived_count')+1,
            '$.entry_count', json_extract(value_json,'$.entry_count')+1)

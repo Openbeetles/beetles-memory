@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(not(feature = "target-esp"))]
 use bm_core::budget::MutationOperationReceiptQuota;
 use bm_core::compact_runtime::digest::DeterministicSha256;
 use bm_core::memory::authorization::SubjectAuthorityRoot;
+#[cfg(not(feature = "target-esp"))]
 use bm_core::memory::MemoryMutationReceipt;
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -215,6 +217,7 @@ impl MemoryStoreEvent {
 }
 
 /// Single crate-internal write privilege enum replacing intra-crate capability tokens.
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum WritePrivilege {
     /// Ordinary memory, transcript, recall, governance, and perception writes.
@@ -231,6 +234,7 @@ pub(crate) enum WritePrivilege {
     Retirement,
 }
 
+#[cfg(not(feature = "target-esp"))]
 impl WritePrivilege {
     pub(crate) const fn allows_soul_protected(self) -> bool {
         matches!(self, Self::SoulGovernance | Self::Retirement)
@@ -255,6 +259,7 @@ impl WritePrivilege {
 }
 
 /// Optimistic concurrency control precondition verified atomically inside the write fence.
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Precondition {
     JsonAbsent {
@@ -283,6 +288,7 @@ pub(crate) enum Precondition {
 }
 
 /// Atomic storage mutation primitive.
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mutation {
     PutJson {
@@ -318,6 +324,7 @@ pub(crate) enum Mutation {
 }
 
 /// Single-record atomic idempotency specification stored in `memory_mutation_receipts`.
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IdempotencySpec {
     pub receipt_storage_key: String,
@@ -328,6 +335,7 @@ pub(crate) struct IdempotencySpec {
 }
 
 /// Atomic write unit submitted to [`crate::storage::StorageBackend`].
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WriteBatch {
     pub transaction_id: String,
@@ -338,6 +346,7 @@ pub(crate) struct WriteBatch {
     pub idempotency: Option<IdempotencySpec>,
 }
 
+#[cfg(not(feature = "target-esp"))]
 impl WriteBatch {
     pub(crate) fn new(transaction_id: impl Into<String>) -> Self {
         Self {
@@ -376,6 +385,7 @@ impl WriteBatch {
     }
 }
 
+#[cfg(not(feature = "target-esp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WriteCommitReport {
     pub transaction_id: String,

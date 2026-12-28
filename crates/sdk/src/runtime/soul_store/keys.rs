@@ -631,11 +631,15 @@ impl RelationshipSourceDurableOperationResultV1 {
 /// Opaque visual withdrawal effect digest concealing private Soul addresses on replay.
 pub(crate) fn visual_owner_effect_digest(
     transaction_id: &str,
+    deleted: bool,
+    redacted_turns: u64,
     result: Option<&SubjectSoulDurableOperationResultV1>,
 ) -> String {
     let mut hash = Sha256::new();
     hash.update(b"bm.visual-owner-effect.v1");
     hash.update(transaction_id.as_bytes());
+    hash.update([u8::from(deleted)]);
+    hash.update(redacted_turns.to_be_bytes());
     if let Some(result) = result {
         hash.update(result.content_digest.as_bytes());
     }
@@ -672,11 +676,17 @@ pub(crate) fn validate_composite_result(
         (
             Some(MemoryMutationBusinessResult::VisualWithdrawal {
                 owner_effect_digest,
-                ..
+                deleted,
+                redacted_turns,
             }),
             MemoryMutationOperationKind::VisualMemoryWithdrawal,
         ) if owner_effect_digest
-            == &visual_owner_effect_digest(&receipt.transaction_id, result) =>
+            == &visual_owner_effect_digest(
+                &receipt.transaction_id,
+                *deleted,
+                *redacted_turns,
+                result,
+            ) =>
         {
             Ok(())
         }

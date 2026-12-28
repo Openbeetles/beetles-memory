@@ -953,10 +953,19 @@ impl MemoryRuntime {
         gplan.runtime_budget = Some(runtime_budget);
         gplan.timestamp_unix_secs = Some(transaction_timestamp);
         let outcome = if graph_repair_authorized {
-            store_platform.commit_governed_graph_repair_plan(gplan)?
+            store_platform.commit_governed_graph_repair_plan(gplan)
         } else {
-            store_platform.commit_governed_mutation_plan(gplan)?
-        };
+            store_platform.commit_governed_mutation_plan(gplan)
+        }
+        .map_err(|err| match err.stage() {
+            "store_budget_exceeded" | "store_event_log" => {
+                Error::storage("memory_write_transaction_preflight_failed", err)
+            }
+            "long_term_source_graph" => {
+                Error::storage("memory_write_transaction_commit_failed", err)
+            }
+            _ => err,
+        })?;
         let (store_report, mutation_receipt, mutation_replayed) = match outcome {
             GovernedCommitOutcome::Committed {
                 receipt,

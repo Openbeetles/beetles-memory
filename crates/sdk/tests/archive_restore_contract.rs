@@ -618,16 +618,17 @@ fn public_archive_redacts_private_owner_and_keeps_v6_public_closure() {
         .export_store_snapshot()
         .expect("inspect imported projection");
     let material = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE)
-        .collect::<Vec<_>>();
+        .json
+        .get(LONG_TERM_VERSION_MATERIAL_NAMESPACE)
+        .map(|docs| docs.values().collect::<Vec<_>>())
+        .unwrap_or_default();
     assert_eq!(material.len(), 1);
-    assert!(material[0].value.to_string().contains("public-project"));
+    assert!(material[0].to_string().contains("public-project"));
     assert!(!snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.value.to_string().contains("private-project")));
+        .json
+        .values()
+        .flat_map(|docs| docs.values())
+        .any(|value| value.to_string().contains("private-project")));
 }
 
 fn governed_evidence_draft(scope: &MemoryArchiveScope) -> Box<GovernedEvidenceDocumentDraft> {
@@ -681,29 +682,32 @@ fn assert_governed_evidence_closure(
     max_scope_entries: usize,
 ) {
     let owners = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == EVIDENCE_DOCUMENT_NAMESPACE)
-        .map(|doc| {
-            serde_json::from_value::<GovernedEvidenceDocument>(doc.value.clone())
+        .json
+        .get(EVIDENCE_DOCUMENT_NAMESPACE)
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
+            serde_json::from_value::<GovernedEvidenceDocument>(value.clone())
                 .expect("decode governed evidence owner")
         })
         .collect::<Vec<_>>();
     let claims = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == EVIDENCE_SOURCE_REF_NAMESPACE)
-        .map(|doc| {
-            serde_json::from_value::<GovernedEvidenceSourceRef>(doc.value.clone())
+        .json
+        .get(EVIDENCE_SOURCE_REF_NAMESPACE)
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
+            serde_json::from_value::<GovernedEvidenceSourceRef>(value.clone())
                 .expect("decode governed evidence source claim")
         })
         .collect::<Vec<_>>();
     let manifests = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)
-        .map(|doc| {
-            serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(doc.value.clone())
+        .json
+        .get(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)
+        .into_iter()
+        .flat_map(|docs| docs.values())
+        .map(|value| {
+            serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(value.clone())
                 .expect("decode governed evidence claim manifest")
         })
         .collect::<Vec<_>>();

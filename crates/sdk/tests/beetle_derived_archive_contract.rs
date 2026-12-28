@@ -36,7 +36,10 @@ fn generic_and_beetle_derived_fixtures_restore_same_scope_and_reject_cross_ident
 
     assert_eq!(generic_report.helper_path, beetle_report.helper_path);
     assert!(generic_report.exported_json_docs > 0);
-    assert!(beetle_report.exported_json_docs >= generic_report.exported_json_docs);
+    assert!(beetle_report.exported_json_docs > 0);
+    assert_eq!(generic_report.exported_long_term_owners, 1);
+    assert_eq!(beetle_report.exported_long_term_owners, 2);
+    assert!(beetle_report.exported_long_term_owners > generic_report.exported_long_term_owners);
     assert!(beetle_report.soul_handoffs >= 1);
     assert!(beetle_report.deferred_candidates >= 1);
     assert!(generic_report.facet_index_present);
@@ -51,6 +54,7 @@ fn generic_and_beetle_derived_fixtures_restore_same_scope_and_reject_cross_ident
 struct FixtureExerciseReport {
     helper_path: &'static str,
     exported_json_docs: usize,
+    exported_long_term_owners: usize,
     soul_handoffs: usize,
     deferred_candidates: usize,
     facet_index_present: bool,
@@ -123,6 +127,24 @@ fn exercise_fixture_through_public_sdk(fixture: &SdkHostMigrationFixture) -> Fix
         .archive
         .contains_json_namespace("memory_facet_indexes");
     let exported_json_docs = exported.archive.root().json_doc_count as usize;
+    let envelope: serde_json::Value = serde_json::from_slice(
+        &exported
+            .archive
+            .to_verified_bytes()
+            .expect("verified archive bytes"),
+    )
+    .expect("archive envelope");
+    let ns_count = |ns: &str| {
+        envelope["snapshot"]["json"][ns]
+            .as_object()
+            .map_or(0, serde_json::Map::len)
+    };
+    let exported_long_term_owners = ns_count("long_term_version_materials");
+    assert_eq!(
+        exported_long_term_owners,
+        ns_count("long_term_head_manifests")
+    );
+    assert_eq!(exported_long_term_owners, ns_count("memory_facet_indexes"));
 
     let cross_identity_target = empty_store_platform(profile);
     let import_error = import_memory_space(
@@ -157,6 +179,7 @@ fn exercise_fixture_through_public_sdk(fixture: &SdkHostMigrationFixture) -> Fix
     FixtureExerciseReport {
         helper_path: "public-sdk-write-export-import-same-scope",
         exported_json_docs,
+        exported_long_term_owners,
         soul_handoffs,
         deferred_candidates,
         facet_index_present,
