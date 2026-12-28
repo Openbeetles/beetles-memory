@@ -1,6 +1,6 @@
 use super::*;
-use crate::store_internal::perception::{
-    perception_episode_storage_key, PERCEPTION_EPISODE_NAMESPACE,
+use crate::runtime::perception_store::{
+    decode_episode_source_identity, perception_episode_storage_key, PERCEPTION_EPISODE_NAMESPACE,
     PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
 };
 #[allow(unused_imports)]
@@ -36,7 +36,7 @@ pub(crate) fn project_long_term_evidence(
             }
             None => reader
                 .read_known_json_docs(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                    crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                     &[physical_key],
                 )?
                 .into_iter()
@@ -84,212 +84,11 @@ pub(crate) fn project_long_term_evidence(
             .read_known_json_docs(PERCEPTION_EPISODE_NAMESPACE, std::slice::from_ref(&key))?
             .into_iter()
             .next()
-            .map(|document| {
-                crate::store_internal::perception::decode_episode_source_identity(&document.value)
-                    .map(|(r, _, _)| r)
-            })
+            .map(|document| decode_episode_source_identity(&document.value).map(|(r, _, _)| r))
             .transpose()?;
         if episode_ref.as_ref() != Some(source) {
             return Ok(projected.redact_perception_derived());
         }
     }
     Ok(projected)
-}
-
-/// Composes factual evidence indexes into the existing Transcript lifecycle transaction.
-/// The accepted factual material is deliberately not rewritten.
-pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
-    store: &StorePlatform,
-    space: &str,
-    changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
-    budget: &RuntimeBudgetReport,
-    purged_owner_ids: &BTreeSet<String>,
-) -> Result<MemoryStoreMutationPlan> {
-    let withdrawn = changed
-        .iter()
-        .filter(|(before, after)| {
-            before.redaction_state == bm_core::memory::TranscriptRedactionState::RawAvailable
-                && after.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable
-        })
-        .map(|(before, _)| {
-            bm_core::memory::TranscriptTurnHeader::storage_key_for(
-                &before.key,
-                &before.subject,
-                &before.turn_id,
-            )
-        })
-        .collect_btree_set();
-    if withdrawn.is_empty() {
-        return Ok(MemoryStoreMutationPlan::default());
-    }
-    let mut preconditions = Vec::new();
-    let entries = store.withdrawal_facts(
-        space,
-        &withdrawn,
-        purged_owner_ids,
-        budget.governed_state_budget.max_validity_joins,
-        &mut preconditions,
-    )?;
-    let mut changes = BTreeMap::new();
-    let mut rejected_by_owner = BTreeMap::new();
-    for entry in entries {
-        let projected = project_long_term_evidence(store, &entry, changed)?;
-        let rejected = entry
-            .transcript_sources
-            .iter()
-            .filter(|source| !projected.transcript_sources.contains(source))
-            .map(TranscriptEvidenceRef::display_citation)
-            .collect_btree_set();
-        rejected_by_owner.insert(
-            GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone()),
-            rejected,
-        );
-        let facet = if projected.content.is_empty() {
-            None
-        } else {
-            Some(Box::new(
-                build_long_term_memory_facet_index_doc(
-                    &projected,
-                    space.to_string(),
-                    vec![space.to_string()],
-                    1,
-                )
-                .map_err(|error| {
-                    Error::config("transcript_factual_source_facet", error.to_string())
-                })?,
-            ))
-        };
-        changes.insert(
-            GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id),
-            facet,
-        );
-    }
-    let mut plan = plan_governed_owner_facet_index_changes(store, space, changes, space)?;
-    plan.preconditions.extend(preconditions);
-    if rejected_by_owner.is_empty() {
-        return Ok(plan);
-    }
-    let manifests = store.withdrawal_graph_manifests(
-        space,
-        rejected_by_owner.keys(),
-        budget.governed_state_budget.max_validity_joins,
-    )?;
-    for manifest in manifests {
-        let closure = load_memory_graph_closure(
-            store,
-            &manifest,
-            &manifest.recall_indexes,
-            Some(GraphClosureLoadLimits {
-                max_nodes: budget.graph_expansion_budget.max_graph_nodes_loaded,
-                max_edges: budget.graph_expansion_budget.max_graph_edges_loaded,
-                max_backlinks: budget.graph_expansion_budget.max_backlinks_loaded,
-            }),
-        )
-        .map_err(|failures| Error::config("transcript_factual_source_graph", failures.join(",")))?;
-        let mut nodes = closure.nodes.clone();
-        let rejected_by_node = closure
-            .node_memberships
-            .iter()
-            .filter_map(|membership| {
-                rejected_by_owner
-                    .get(&membership.owner_ref)
-                    .map(|denied| (membership.node_id.clone(), denied))
-            })
-            .collect_btree_map();
-        for node in &mut nodes {
-            if let Some(denied) = rejected_by_node.get(&node.node_id) {
-                node.evidence_refs
-                    .retain(|reference| !denied.contains(reference));
-            }
-        }
-        nodes.retain(|node| !node.evidence_refs.is_empty());
-        let ids = nodes
-            .iter()
-            .map(|node| node.node_id.as_str())
-            .collect_btree_set();
-        let mut edges = closure.edges.clone();
-        for edge in &mut edges {
-            edge.evidence_refs.retain(|reference| {
-                ![&edge.from_node_id, &edge.to_node_id].iter().any(|node| {
-                    rejected_by_node
-                        .get(*node)
-                        .is_some_and(|denied| denied.contains(reference))
-                })
-            });
-        }
-        edges.retain(|edge| {
-            !edge.evidence_refs.is_empty()
-                && ids.contains(edge.from_node_id.as_str())
-                && ids.contains(edge.to_node_id.as_str())
-        });
-        let evidence = nodes
-            .iter()
-            .flat_map(|node| &node.evidence_refs)
-            .chain(edges.iter().flat_map(|edge| &edge.evidence_refs))
-            .collect_btree_set();
-        let backlinks = closure
-            .backlinks
-            .iter()
-            .filter(|backlink| evidence.contains(&backlink.source_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        if nodes == closure.nodes && edges == closure.edges && backlinks == closure.backlinks {
-            continue;
-        }
-        merge_json_preconditions(
-            &mut plan.preconditions,
-            memory_graph_closure_preconditions(
-                Some(&closure),
-                space,
-                &manifest.mounted_subject_id,
-            )?,
-        )?;
-        if nodes.is_empty() {
-            plan.mutations
-                .extend(memory_graph_closure_delete_mutations(&closure));
-            continue;
-        }
-        let bindings = closure
-            .node_memberships
-            .iter()
-            .filter(|member| ids.contains(member.node_id.as_str()))
-            .map(|member| MemoryGraphOwnerBinding {
-                node_id: member.node_id.clone(),
-                owner_ref: member.owner_ref.clone(),
-                owner_revision: member.owner_revision,
-                visible: true,
-            })
-            .collect();
-        let graph = plan_temporal_memory_graph_write(
-            "transcript.source_withdrawal",
-            nodes,
-            edges,
-            backlinks,
-        );
-        if !graph.accepted {
-            return Err(Error::config(
-                "transcript_factual_source_graph",
-                graph.gate_failures.join(","),
-            ));
-        }
-        let persistence = build_memory_graph_persistence_plan(
-            space.to_string(),
-            manifest.mounted_subject_id.clone(),
-            checked_next_persisted_revision(manifest.manifest_generation, "graph_generation")?,
-            graph.nodes.clone(),
-            graph.edges.clone(),
-            graph.backlinks.clone(),
-            bindings,
-        );
-        if !persistence.accepted {
-            return Err(Error::config(
-                "transcript_factual_source_graph",
-                persistence.failures.join(","),
-            ));
-        }
-        plan.mutations.extend(
-            temporal_memory_graph_plan_mutations(&graph, &persistence, Some(&closure))?.mutations,
-        );
-    }
-    Ok(plan)
 }

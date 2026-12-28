@@ -38,6 +38,49 @@ impl ReplayRunnerConfig {
     }
 }
 
+struct ReplayEspFirmwareProbe;
+
+impl bm_core::resource::RuntimeResourceProbe for ReplayEspFirmwareProbe {
+    fn probe(
+        &self,
+        now_secs: u64,
+    ) -> bm_core::Result<bm_core::resource::RuntimeResourceObservation> {
+        Ok(bm_core::resource::RuntimeResourceObservation {
+            observed_at_unix_secs: now_secs,
+            ttl_ms: 30_000,
+            stale: false,
+            pressure: PressureLevel::Normal,
+            available_parallelism: Some(2),
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            internal_heap_free_bytes: Some(2 * 1024 * 1024),
+            internal_heap_minimum_free_bytes: Some(1536 * 1024),
+            internal_heap_largest_block_bytes: Some(1024 * 1024),
+            psram_total_bytes: Some(16 * 1024 * 1024),
+            psram_free_bytes: Some(12 * 1024 * 1024),
+            psram_largest_block_bytes: Some(4 * 1024 * 1024),
+            storage_total_bytes: Some(8 * 1024 * 1024),
+            storage_available_bytes: Some(7 * 1024 * 1024),
+            unavailable_reason: None,
+            unavailable_detail: None,
+        })
+    }
+
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) fn open_replay_store(config: StoreBackendConfig) -> bm_core::Result<MemoryStoreHandle> {
+    if config.profile().target() == bm_sdk::TargetFeature::Esp {
+        return MemoryStoreHandle::open_with_firmware_resource_probe(
+            config,
+            Arc::new(ReplayEspFirmwareProbe),
+        );
+    }
+    MemoryStoreHandle::open(config)
+}
+
 pub fn run_replay_fixture(
     fixture: &ReplayFixture,
     config: ReplayRunnerConfig,
@@ -61,7 +104,7 @@ pub fn run_replay_fixture(
         });
     }
 
-    let platform = MemoryStoreHandle::open(config.backend.clone())?;
+    let platform = open_replay_store(config.backend.clone())?;
     // The replay host establishes its own authority before importing content.
     // Remount afterwards to consume the restored state with a fresh snapshot.
     drop(build_replay_runtime(&platform, &config)?);

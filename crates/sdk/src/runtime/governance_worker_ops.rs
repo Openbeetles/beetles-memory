@@ -254,53 +254,57 @@ impl MemoryRuntime {
         let scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
         };
-        let outcome = store.with_recall_immutable_read_session(&budget, |context| {
-            context.materialize_agent_tool_experience_scope(
-                &self.config.memory_space_id,
-                &scope,
-                budget
-                    .governed_state_budget
-                    .max_agent_tool_experience_owners_per_subject,
-                budget
-                    .governed_state_budget
-                    .max_agent_tool_experience_revisions_per_owner,
-                None,
-            )?;
-            let view = context.take_materialized_view();
-            let closure = view
-                .agent_tool_experience_scope(&self.config.memory_space_id, &scope)
-                .ok_or_else(|| {
-                    Error::config(
-                        "agent_tool_registry_report",
-                        "exact scope was not materialized",
-                    )
-                })?;
-            report.read_availability = closure.read_availability();
-            if !report.read_availability.is_ready() {
-                report.governed_experiences = None;
-                report.stale_experiences = None;
-                return Ok(report);
-            }
-            let mut governed = 0;
-            let mut stale = 0;
-            for material in closure.owners().iter().filter_map(|owner| owner.material()) {
-                governed += 1;
-                if !registries.iter().any(|registry| {
-                    registry.registry_id == material.registry_id
-                        && registry.scope == material.registry_scope
-                        && registry.tools.iter().any(|tool| {
-                            tool.tool_id == material.tool_id
-                                && tool.schema_fingerprint == material.schema_fingerprint
-                        })
-                }) {
-                    stale += 1;
+        let outcome = store.recall_store().with_read_session(
+            &budget,
+            store.subject_authority().map(Arc::as_ref),
+            |context| {
+                context.materialize_agent_tool_experience_scope(
+                    &self.config.memory_space_id,
+                    &scope,
+                    budget
+                        .governed_state_budget
+                        .max_agent_tool_experience_owners_per_subject,
+                    budget
+                        .governed_state_budget
+                        .max_agent_tool_experience_revisions_per_owner,
+                    None,
+                )?;
+                let view = context.take_materialized_view();
+                let closure = view
+                    .agent_tool_experience_scope(&self.config.memory_space_id, &scope)
+                    .ok_or_else(|| {
+                        Error::config(
+                            "agent_tool_registry_report",
+                            "exact scope was not materialized",
+                        )
+                    })?;
+                report.read_availability = closure.read_availability();
+                if !report.read_availability.is_ready() {
+                    report.governed_experiences = None;
+                    report.stale_experiences = None;
+                    return Ok(report);
                 }
-            }
-            report.governed_experiences = Some(governed);
-            report.stale_experiences = Some(stale);
-            Ok(report)
-        })?;
-        Ok(outcome.output)
+                let mut governed = 0;
+                let mut stale = 0;
+                for material in closure.owners().iter().filter_map(|owner| owner.material()) {
+                    governed += 1;
+                    if !registries.iter().any(|registry| {
+                        registry.registry_id == material.registry_id
+                            && registry.scope == material.registry_scope
+                            && registry.tools.iter().any(|tool| {
+                                tool.tool_id == material.tool_id
+                                    && tool.schema_fingerprint == material.schema_fingerprint
+                            })
+                    }) {
+                        stale += 1;
+                    }
+                }
+                report.governed_experiences = Some(governed);
+                report.stale_experiences = Some(stale);
+                Ok(report)
+            },
+        )?;
+        Ok(outcome.value)
     }
 
     pub(super) fn procedural_subject_active(&self) -> bool {
@@ -518,7 +522,7 @@ impl MemoryRuntime {
         view: TranscriptReplayView,
         session_window: Option<(
             StorePlatform,
-            crate::store_internal::compaction::SessionWindow,
+            crate::runtime::transcript_store::compaction::SessionWindow,
         )>,
     ) -> Arc<dyn SessionStore> {
         let planned = (|| -> Result<TranscriptBackedSessionStore> {
@@ -611,10 +615,7 @@ impl MemoryRuntime {
     ) -> Result<Option<MemoryMutationReceipt>> {
         self.ensure_subject_authority()?;
         let store_platform = &self.config.store_platform;
-        store_platform.preflight_memory_mutation_operation(&StoreMutationOperationPreflight::new(
-            context.identity.clone(),
-            context.intent_digest.clone(),
-        )?)
+        store_platform.preflight_governed_operation(&context.identity, Some(&context.intent_digest))
     }
 
     pub fn write(&self, request: MemoryWriteRequest) -> Result<MemoryWriteReport> {
@@ -825,7 +826,6 @@ impl MemoryRuntime {
                     plan: MemoryStoreMutationPlan {
                         mutations: extraction_plan.mutations,
                         preconditions: extraction_plan.preconditions,
-                        blob_preconditions: Vec::new(),
                     },
                     changed_count: changed,
                 };
@@ -909,7 +909,7 @@ impl MemoryRuntime {
         )?;
         let mut planned_batch =
             self.plan_evidence_document_mutations(&prepared, &loaded, mutations, now_secs)?;
-        merge_json_preconditions(&mut planned_batch.preconditions, guards)?;
+        merge_all_preconditions(&mut planned_batch.preconditions, guards)?;
         let changed = planned_batch
             .summary
             .created
@@ -942,7 +942,7 @@ impl MemoryRuntime {
                     plan: planned,
                     changed_count: changed,
                 },
-                None,
+                false,
                 Some(
                     self.memory_write_transaction_scope()
                         .with_subject(prepared.target_subject_id),
@@ -994,7 +994,7 @@ impl MemoryRuntime {
                         plan: MemoryStoreMutationPlan::default(),
                         changed_count: 0,
                     },
-                    None,
+                    false,
                     Some(
                         self.memory_write_transaction_scope()
                             .with_subject(target_subject_id),
@@ -1217,9 +1217,9 @@ impl MemoryRuntime {
         prepared: &PreparedEvidenceDocumentBatch,
         mutations: &[MemoryEvidenceDocumentMutation],
     ) -> Result<LoadedEvidenceDocumentScope> {
-        let exact_scope = store.read_governed_evidence_exact(
+        let exact_scope = store.recall_store().read_governed_evidence_exact(
             runtime_budget,
-            StoreGovernedEvidenceExactReadRequest {
+            &crate::runtime::recall_store::evidence_and_bindings::GovernedEvidenceExactReadRequest {
                 memory_space_id: self.config.memory_space_id.clone(),
                 mounted_subject_id: prepared.target_subject_id.clone(),
                 owner_keys: prepared.physical_keys.clone(),
@@ -1253,8 +1253,9 @@ impl MemoryRuntime {
             .cloned()
             .collect::<Vec<_>>();
         if !missing_owner_keys.is_empty() {
-            let existing_other =
-                store.read_governed_evidence_owners_by_keys(runtime_budget, &missing_owner_keys)?;
+            let existing_other = store
+                .recall_store()
+                .read_governed_evidence_owners_by_keys(runtime_budget, &missing_owner_keys)?;
             if !existing_other.is_empty() {
                 return Err(Error::config(
                     "evidence_document_write_scope",
@@ -1266,15 +1267,9 @@ impl MemoryRuntime {
         let manifest_raw = existing_manifest
             .as_ref()
             .map(|manifest| {
-                serde_json::to_value(manifest)
-                    .map(|value| crate::StoreSnapshotJsonDoc {
-                        namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-                        key: prepared.manifest_key.clone(),
-                        value,
-                    })
-                    .map_err(|error| {
-                        Error::config("evidence_document_write_manifest", error.to_string())
-                    })
+                serde_json::to_value(manifest).map_err(|error| {
+                    Error::config("evidence_document_write_manifest", error.to_string())
+                })
             })
             .transpose()?;
         let mut raw_by_key = BTreeMap::new();
@@ -1452,7 +1447,7 @@ impl MemoryRuntime {
             preconditions: vec![json_precondition(
                 GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
                 &prepared.manifest_key,
-                loaded.manifest_raw.as_ref().map(|raw| raw.value.clone()),
+                loaded.manifest_raw.clone(),
             )],
             next_bindings,
             facet_changes: BTreeMap::new(),
@@ -1567,11 +1562,11 @@ fn plan_evidence_document_upsert_mutation(
                 ));
             }
             planned.summary.created = planned.summary.created.saturating_add(1);
-            planned.preconditions.push(StoreJsonPrecondition::Absent {
+            planned.preconditions.push(Precondition::JsonAbsent {
                 namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
                 key: physical_key.to_string(),
             });
-            planned.preconditions.push(StoreJsonPrecondition::Absent {
+            planned.preconditions.push(Precondition::JsonAbsent {
                 namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
                 key: new_source_ref.physical_key.clone(),
             });
@@ -1614,10 +1609,10 @@ fn plan_evidence_document_upsert_mutation(
                         "evidence_document_update_precondition_missing",
                     )
                 })?;
-            planned.preconditions.push(StoreJsonPrecondition::Exact {
+            planned.preconditions.push(Precondition::JsonExact {
                 namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
                 key: physical_key.to_string(),
-                value: observed,
+                expected: observed,
             });
             let observed_source_ref = loaded
                 .raw_source_ref_by_key
@@ -1629,21 +1624,20 @@ fn plan_evidence_document_upsert_mutation(
                         "evidence_source_ref_update_precondition_missing",
                     )
                 })?;
-            planned.preconditions.push(StoreJsonPrecondition::Exact {
+            planned.preconditions.push(Precondition::JsonExact {
                 namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
                 key: old_source_ref_key.clone(),
-                value: observed_source_ref,
+                expected: observed_source_ref,
             });
             if new_source_ref.physical_key != old_source_ref_key {
-                planned.preconditions.push(StoreJsonPrecondition::Absent {
+                planned.preconditions.push(Precondition::JsonAbsent {
                     namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
                     key: new_source_ref.physical_key.clone(),
                 });
-                planned.owner_mutations.push(StoreMutation::delete_json(
-                    GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-                    old_source_ref_key,
-                    MemoryStoreEventKind::MemoryDelete,
-                ));
+                planned.owner_mutations.push(Mutation::DeleteJson {
+                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    key: old_source_ref_key,
+                });
             }
             record_upserted_evidence_document(
                 planned,
@@ -1700,10 +1694,10 @@ fn plan_evidence_document_delete_mutation(
                         "evidence_document_delete_precondition_missing",
                     )
                 })?;
-            planned.preconditions.push(StoreJsonPrecondition::Exact {
+            planned.preconditions.push(Precondition::JsonExact {
                 namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
                 key: physical_key.to_string(),
-                value: observed,
+                expected: observed,
             });
             let observed_source_ref = loaded
                 .raw_source_ref_by_key
@@ -1715,21 +1709,19 @@ fn plan_evidence_document_delete_mutation(
                         "evidence_source_ref_delete_precondition_missing",
                     )
                 })?;
-            planned.preconditions.push(StoreJsonPrecondition::Exact {
+            planned.preconditions.push(Precondition::JsonExact {
                 namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
                 key: old_source_ref_key.clone(),
-                value: observed_source_ref,
+                expected: observed_source_ref,
             });
-            planned.owner_mutations.push(StoreMutation::delete_json(
-                GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-                physical_key,
-                MemoryStoreEventKind::MemoryDelete,
-            ));
-            planned.owner_mutations.push(StoreMutation::delete_json(
-                GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-                old_source_ref_key,
-                MemoryStoreEventKind::MemoryDelete,
-            ));
+            planned.owner_mutations.push(Mutation::DeleteJson {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: physical_key.to_string(),
+            });
+            planned.owner_mutations.push(Mutation::DeleteJson {
+                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                key: old_source_ref_key,
+            });
             planned.next_bindings.remove(physical_key);
             planned.facet_changes.insert(owner_ref.clone(), None);
             planned.owner_changes.insert(owner_ref, None);
@@ -1754,7 +1746,7 @@ struct PreparedEvidenceDocumentBatch {
 
 struct LoadedEvidenceDocumentScope {
     existing_manifest: Option<GovernedEvidenceSourceClaimManifest>,
-    manifest_raw: Option<crate::StoreSnapshotJsonDoc>,
+    manifest_raw: Option<serde_json::Value>,
     raw_by_key: BTreeMap<String, serde_json::Value>,
     raw_source_ref_by_key: BTreeMap<String, serde_json::Value>,
     existing_by_id: BTreeMap<String, GovernedEvidenceDocument>,
@@ -1763,8 +1755,8 @@ struct LoadedEvidenceDocumentScope {
 }
 
 struct PlannedEvidenceDocumentMutations {
-    owner_mutations: Vec<StoreMutation>,
-    preconditions: Vec<StoreJsonPrecondition>,
+    owner_mutations: Vec<Mutation>,
+    preconditions: Vec<Precondition>,
     next_bindings: BTreeMap<String, GovernedEvidenceOwnerClaimBinding>,
     facet_changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<MemoryFacetIndexDoc>>>,
     owner_changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<GovernedEvidenceDocument>>>,

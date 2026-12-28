@@ -540,7 +540,7 @@ impl MemoryRuntime {
         self.ensure_subject_authority()?;
         self.config
             .store_platform
-            .commit_subject_soul_mutation_with_runtime_budget(plan, &self.runtime_budget())
+            .commit_subject_soul_mutation_governed(plan, &self.runtime_budget())
             .map_err(|_| {
                 if driver.is_some() {
                     Error::conflict("subject_cognition_commit", "commit not confirmed")

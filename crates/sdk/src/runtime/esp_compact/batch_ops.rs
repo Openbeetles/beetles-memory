@@ -14,7 +14,7 @@ use super::governance_maint::NS_GOV_JOB;
 use super::store::CompactEspStore;
 use super::store::CompactMutation;
 use super::MemoryRuntime;
-use crate::store_internal::event::MemoryStoreEventKind;
+use crate::storage::types::MemoryStoreEventKind;
 use crate::{
     MemoryConsolidationReport, MemoryConsolidationState, MemoryProceduralLearningIntentReport,
     MemoryTurnBatchFinalizeReport, MemoryTurnBatchFinalizeRequest, MemoryTurnFinalizeRequest,
@@ -208,7 +208,7 @@ struct EspBatchAccumulator {
     head: Box<super::transcript_head::Head>,
     now: u64,
     redo_records: Vec<CompactMutation>,
-    events: Vec<crate::store_internal::event::MemoryStoreEvent>,
+    events: Vec<crate::storage::types::MemoryStoreEvent>,
     pulses: Vec<EpisodicContinuityPulseV1>,
     turn_reports: Vec<TranscriptCommitReport>,
     committed_count: usize,

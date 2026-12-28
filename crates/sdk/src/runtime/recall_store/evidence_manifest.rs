@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::manifests::require_scope_component;
 
 pub(crate) const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_SCHEMA_VERSION: u32 = 4;
-pub(crate) const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE: &str =
+pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE: &str =
     "governed_evidence_source_claim_manifests";
 pub(crate) const GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE: &str = "governed_evidence_documents";
 pub(crate) const GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE: &str = "governed_evidence_source_refs";

@@ -73,8 +73,10 @@ impl MemoryRuntime {
             })
             .transpose()?;
         let mut shared_selection = None;
-        let session_outcome =
-            store_platform.with_recall_immutable_read_session(&runtime_budget, |context| {
+        let session_outcome = store_platform.recall_store().with_read_session(
+            &runtime_budget,
+            store_platform.subject_authority().map(Arc::as_ref),
+            |context| {
                 let (read_view, runtime_skill_materializer, conversation_key) = match self
                     .materialize_production_recall_read_view(
                         context,
@@ -296,7 +298,10 @@ impl MemoryRuntime {
                     let checkpoint = if self.procedural_subject_active()
                         && self.config.privacy_policy.prompt_projection_allowed
                     {
-                        crate::store_internal::compaction::visible_compaction_with_reader(
+                        let kv_max_entries = store_platform.capacity().kv_max_entries;
+                        let op_time = authority.operation_time;
+                        let mut read_json = |ns: &str, key: &str| context.read_json_value(ns, key);
+                        crate::runtime::transcript_store::compaction::visible_compaction_with_reader(
                             &conversation_key,
                             &self.compaction_source_scope()?,
                             &self.config.scope.chat_id,
@@ -304,9 +309,16 @@ impl MemoryRuntime {
                             &self.current_privacy_digest(),
                             self.visual_sdk_profile_supported(),
                             as_of,
-                            store_platform.capacity().kv_max_entries,
-                            authority.operation_time,
-                            &mut |ns, key| context.read_json_value(ns, key),
+                            &mut read_json,
+                            |reader, source| {
+                                crate::runtime::perception_store::compaction_visual_authority_with_reader(
+                                    source,
+                                    kv_max_entries,
+                                    op_time,
+                                    &mut Vec::new(),
+                                    reader,
+                                )
+                            },
                         )?
                     } else {
                         None
@@ -403,24 +415,29 @@ impl MemoryRuntime {
                     manifest_closure: ValidatedRecallManifestClosure,
                 })
             })?;
-        let materialized_recall = session_outcome.output;
+        let materialized_recall = session_outcome.value;
+        let session_receipt = RecallSessionReceipt::from_metrics(
+            session_outcome.metrics,
+            session_outcome.state_digest,
+            session_outcome.event_count,
+        );
         let runtime_skill_materializer_dispatch = materialized_recall
             .runtime_skill_materializer
             .map(|observation| {
                 self.runtime_skill_materializer_resolver.finish_dispatch(
                     observation,
                     &authority,
-                    &session_outcome.receipt,
-                    session_outcome.read_set.read_set_exact,
+                    &session_receipt,
+                    session_outcome.read_set_exact,
                 )
             })
             .transpose()?;
         let immutable_session = RecallImmutableSessionBinding::new(
             temporal_operation,
-            session_outcome.receipt,
-            session_outcome.read_set,
-            session_outcome.session_open_count,
-            session_outcome.receipt_count,
+            session_receipt,
+            session_outcome.read_set_exact,
+            1,
+            1,
             &materialized_recall.manifest_closure,
         )?;
         let MaterializedProductionRecall {
@@ -1373,7 +1390,6 @@ impl MemoryRuntime {
                     .map(memory_graph_closure_delete_mutations)
                     .unwrap_or_default(),
                 preconditions: graph_preconditions,
-                blob_preconditions: Vec::new(),
             });
         }
 
@@ -1492,7 +1508,6 @@ impl MemoryRuntime {
         Ok(MemoryStoreMutationPlan {
             mutations: planned.mutations,
             preconditions: graph_preconditions,
-            blob_preconditions: Vec::new(),
         })
     }
 
@@ -1516,9 +1531,9 @@ impl MemoryRuntime {
             )?
             .into_iter()
             .next()
-            .map(|raw| {
-                serde_json::from_value::<GovernedEvidenceDocument>(raw.value)
-                    .map(|document| (raw.key, document))
+            .map(|(doc_key, doc_value)| {
+                serde_json::from_value::<GovernedEvidenceDocument>(doc_value)
+                    .map(|document| (doc_key, document))
                     .map_err(|error| Error::config("evidence_document_read", error.to_string()))
             })
             .transpose()?;
@@ -1532,9 +1547,9 @@ impl MemoryRuntime {
             .read_json_docs_by_keys(GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE, &source_ref_keys)?
             .into_iter()
             .next()
-            .map(|raw| {
-                serde_json::from_value::<GovernedEvidenceSourceRef>(raw.value)
-                    .map(|source_ref| (raw.key, source_ref))
+            .map(|(doc_key, doc_value)| {
+                serde_json::from_value::<GovernedEvidenceSourceRef>(doc_value)
+                    .map(|source_ref| (doc_key, source_ref))
                     .map_err(|error| Error::config("evidence_document_read", error.to_string()))
             })
             .transpose()?;

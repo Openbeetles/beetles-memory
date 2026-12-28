@@ -109,8 +109,8 @@ fn open_sqlite_with_mode(
     (MemoryStorage::open(cfg).unwrap(), dir)
 }
 
-fn budget_for(storage: &MemoryStorage, now: u64) -> RuntimeBudgetReport {
-    storage.runtime_budget(now)
+fn budget_for(storage: &MemoryStorage, _now: u64) -> RuntimeBudgetReport {
+    storage.runtime_budget(super::current_unix_secs())
 }
 
 fn scope_for(space: &str, subject: &str, channel: &str, chat: &str) -> StoreEventScope {

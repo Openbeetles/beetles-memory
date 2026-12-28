@@ -167,7 +167,7 @@ pub(crate) fn ensure_post_turn_learning_intents(
     Option<ProceduralIntentEnsureOutcome>,
 )> {
     let stage = "post_turn_learning_intents";
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     semantic_job.validate()?;
     if let Some(job) = procedural_job {
         job.validate()?;
@@ -342,7 +342,7 @@ pub(crate) fn ensure_post_turn_learning_intents(
             batch,
             semantic_outcome,
             procedural_outcome,
-        } => match storage.commit(batch) {
+        } => match storage.commit(batch).map_err(super::map_sqlite_busy_error) {
             Ok(_) => Ok((semantic_outcome, procedural_outcome)),
             Err(conflict @ Error::Conflict { .. }) => {
                 let both_present = storage.with_snapshot(|snap| {
@@ -387,7 +387,7 @@ pub(crate) fn reconcile_procedural_feedback_intents(
     now_secs: u64,
 ) -> Result<usize> {
     let stage = "procedural_feedback_reconcile";
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     identity.validate()?;
     if scope.memory_space_id != identity.memory_space_id
         || scope.subject_id != identity.mounted_subject_id
@@ -522,7 +522,9 @@ pub(crate) fn reconcile_procedural_feedback_intents(
         Ok((batch, created))
     })?;
 
-    storage.commit(batch)?;
+    storage
+        .commit(batch)
+        .map_err(super::map_sqlite_busy_error)?;
     Ok(created)
 }
 
@@ -537,7 +539,7 @@ pub(crate) fn claim_procedural_feedback_job(
     now_secs: u64,
 ) -> Result<ProceduralFeedbackJobV2> {
     let stage = "procedural_feedback_claim";
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     if lease_owner.trim().is_empty() || lease_owner.trim() != lease_owner || lease_until <= now_secs
     {
         return Err(Error::invalid_input(
@@ -559,7 +561,9 @@ pub(crate) fn claim_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage.commit(batch)?;
+    storage
+        .commit(batch)
+        .map_err(super::map_sqlite_busy_error)?;
     Ok(after_job)
 }
 
@@ -575,7 +579,7 @@ pub(crate) fn retry_procedural_feedback_job(
     now_secs: u64,
 ) -> Result<ProceduralFeedbackJobV2> {
     let stage = "procedural_feedback_retry";
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     if !error_class.retryable() {
         return Err(Error::invalid_input(
             stage,
@@ -597,7 +601,9 @@ pub(crate) fn retry_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage.commit(batch)?;
+    storage
+        .commit(batch)
+        .map_err(super::map_sqlite_busy_error)?;
     Ok(after_job)
 }
 
@@ -613,7 +619,7 @@ pub(crate) fn terminate_procedural_feedback_job(
     now_secs: u64,
 ) -> Result<ProceduralFeedbackJobV2> {
     let stage = "procedural_feedback_repair_required";
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     let (batch, after_job) = storage.with_snapshot(|snap| {
         let before_job = read_job_in_snapshot(snap, job_id)?
             .ok_or_else(|| Error::not_found(stage, "procedural feedback job not found"))?;
@@ -634,7 +640,9 @@ pub(crate) fn terminate_procedural_feedback_job(
         )?;
         Ok((batch, after_job))
     })?;
-    storage.commit(batch)?;
+    storage
+        .commit(batch)
+        .map_err(super::map_sqlite_busy_error)?;
     Ok(after_job)
 }
 

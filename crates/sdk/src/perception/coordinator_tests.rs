@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::*;
 #[cfg(feature = "nonproduction-replay-harness")]
-use crate::store_internal::perception::{
+use crate::runtime::perception_store::{
     perception_source_fence_key, perception_turn_taint_key,
     PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE, PERCEPTION_SOURCE_FENCE_NAMESPACE,
     PERCEPTION_TURN_TAINT_NAMESPACE,
@@ -391,11 +391,15 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     )
     .unwrap();
     platform
-        .engine_for_test()
-        .put_json_value(
-            PERCEPTION_TURN_TAINT_NAMESPACE,
-            &bad_taint_key,
-            serde_json::json!({ "corrupted": true }),
+        .storage()
+        .commit(
+            crate::storage::types::WriteBatch::new("corrupt-bad-taint")
+                .with_privilege(crate::storage::types::WritePrivilege::Standard)
+                .with_mutation(crate::storage::types::Mutation::PutJson {
+                    namespace: PERCEPTION_TURN_TAINT_NAMESPACE.to_string(),
+                    key: bad_taint_key,
+                    value: serde_json::json!({ "corrupted": true }),
+                }),
         )
         .unwrap();
 
@@ -414,11 +418,15 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     )
     .unwrap();
     platform
-        .engine_for_test()
-        .put_json_value(
-            PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE,
-            &bad_auth_key,
-            serde_json::json!({ "corrupted": true }),
+        .storage()
+        .commit(
+            crate::storage::types::WriteBatch::new("corrupt-bad-auth")
+                .with_privilege(crate::storage::types::WritePrivilege::Standard)
+                .with_mutation(crate::storage::types::Mutation::PutJson {
+                    namespace: PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.to_string(),
+                    key: bad_auth_key,
+                    value: serde_json::json!({ "corrupted": true }),
+                }),
         )
         .unwrap();
     let snapshot_ram = |rt: &MemoryRuntime| {
@@ -494,11 +502,15 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
     )
     .unwrap();
     platform
-        .engine_for_test()
-        .put_json_value(
-            PERCEPTION_SOURCE_FENCE_NAMESPACE,
-            &bad_fence_key,
-            serde_json::json!({ "corrupted": true }),
+        .storage()
+        .commit(
+            crate::storage::types::WriteBatch::new("corrupt-bad-fence")
+                .with_privilege(crate::storage::types::WritePrivilege::Standard)
+                .with_mutation(crate::storage::types::Mutation::PutJson {
+                    namespace: PERCEPTION_SOURCE_FENCE_NAMESPACE.to_string(),
+                    key: bad_fence_key,
+                    value: serde_json::json!({ "corrupted": true }),
+                }),
         )
         .unwrap();
 

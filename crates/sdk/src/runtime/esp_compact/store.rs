@@ -17,21 +17,19 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::paged_store::{PageGate, Pages, ReadLimits, WritePurpose};
-use crate::store_internal::config::{
-    enforce_event_key_budget, enforce_logical_key_budget, open_runtime_budget_authority,
-    resolve_store_capacity, store_budget_error, StoreBackendConfig, StoreBackendKind,
-    StoreCapacityBudget,
-};
-use crate::store_internal::embedded_vfs::normalize_vfs_path;
-use crate::store_internal::error::{StoreOpenReport, StoreRepairReport};
-use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope};
-use crate::store_internal::manifest::{
-    materialize_metric_event_source, StoreMetricEventSourceRead, STORE_SCHEMA_ID,
-    STORE_SCHEMA_VERSION,
-};
-use crate::store_internal::procedural_selection::{
+use crate::runtime::metric_events::{materialize_metric_event_source, StoreMetricEventSourceRead};
+use crate::runtime::procedural_store::signer::{
     authority_key, ProceduralSelectionAuthority, ProceduralSelectionSigner, NAMESPACE as SIGNER_NS,
 };
+use crate::storage::config::{
+    budget_error, enforce_event_key_budget, enforce_logical_key_budget,
+    open_runtime_budget_authority, resolve_store_capacity, StoreBackendConfig, StoreBackendKind,
+    StoreCapacityBudget,
+};
+use crate::storage::embedded::vfs::normalize_vfs_path;
+use crate::storage::error::{StoreOpenReport, StoreRepairReport};
+use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope};
 use crate::StoreMountMode;
 
 /// Governed logical edits consumed by the compact store atomically.
@@ -74,7 +72,7 @@ struct CompactEspStoreCore {
     gates: Arc<Gates>,
     governance_current_binding:
         Arc<Mutex<Option<bm_core::memory::PostTurnGovernanceExecutionBindingV1>>>,
-    cursor_seed: OnceLock<crate::store_internal::transcript_cursor::MountCursorSeed>,
+    cursor_seed: OnceLock<crate::runtime::transcript_store::cursor::MountCursorSeed>,
     state: Mutex<CompactStoreRamState>,
 }
 
@@ -149,7 +147,7 @@ impl CompactEspStore {
     ) -> Result<Self> {
         let now_secs = now_unix_secs();
         let authority = Self::open_authority(&config, probe, now_secs)?;
-        let capacity = resolve_store_capacity(&authority)?;
+        let capacity = resolve_store_capacity(&authority);
         let store_authority_digest = Self::compute_store_authority_digest(&config);
         let (gates, flash, mount_mode, repair, provisioned) = if let Some(root) = config.data_path()
         {
@@ -272,10 +270,10 @@ impl CompactEspStore {
         &self,
         space: &str,
         now: u64,
-    ) -> Result<crate::store_internal::transcript_cursor::TranscriptQueryKeyringV1> {
+    ) -> Result<crate::runtime::transcript_store::cursor::TranscriptQueryKeyringV1> {
         let seed = &self.core.cursor_seed;
         if seed.get().is_none() {
-            let _ = seed.set(crate::store_internal::transcript_cursor::MountCursorSeed::new()?);
+            let _ = seed.set(crate::runtime::transcript_store::cursor::MountCursorSeed::new()?);
         }
         Ok(seed
             .get()
@@ -639,7 +637,7 @@ impl CompactEspStore {
                 } => {
                     enforce_logical_key_budget(cap, namespace, key, "memory_write_transaction")?;
                     if raw_json.len() > cap.snapshot_max_bytes {
-                        return Err(store_budget_error("JSON value exceeds snapshot budget"));
+                        return Err(budget_error("JSON value exceeds snapshot budget"));
                     }
                     if !state.json.contains_key(&(namespace.clone(), key.clone())) {
                         next_count = next_count.saturating_add(1);
@@ -655,9 +653,7 @@ impl CompactEspStore {
         if next_count > cap.kv_max_entries
             && !(purpose == WritePurpose::Reclamation && next_count <= before_count)
         {
-            return Err(store_budget_error(
-                "compact store KV entry ceiling exceeded",
-            ));
+            return Err(budget_error("compact store KV entry ceiling exceeded"));
         }
         for ev in &events {
             enforce_event_key_budget(cap, ev, "memory_write_transaction")?;

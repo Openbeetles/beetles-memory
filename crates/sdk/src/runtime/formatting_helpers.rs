@@ -41,8 +41,10 @@ impl MemoryRuntime {
             Error::config("post_turn_governance_run", "governance llm is unavailable")
         })?;
         let store_platform = &self.config.store_platform;
-        let leased =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let leased = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_run", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&leased)?;
@@ -93,7 +95,9 @@ impl MemoryRuntime {
             mode_input: RuntimeLifecycleModeInput::default(),
         };
         let platform = self.config.platform.as_ref();
-        let source_count = store_platform.governance_source_message_count(&transcript)?;
+        let source_count = store_platform
+            .transcript_store()
+            .governance_source_message_count(&transcript)?;
         let session_store: Arc<dyn SessionStore> =
             Arc::new(long_term_sources::GovernanceTurnSession::new(
                 &self.config.scope.chat_id,
@@ -182,32 +186,28 @@ impl MemoryRuntime {
                 None
             };
             let job = crate::learning::commit_under_governance_authority(authority, || {
+                let scoped = store_platform.with_scope(completion_scope);
                 if let Some(soul_plan) = soul_plan {
-                    Ok(complete_governance_job_with_subject_soul_plan(
-                        store_platform,
-                        completion_scope,
-                        &self.runtime_budget(),
-                        &leased.job_id,
-                        &request.lease_owner,
-                        request.lease_epoch,
-                        decision_summary,
-                        soul_plan,
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        planned_at,
-                    )?
-                    .job)
+                    Ok(scoped
+                        .complete_governance_job_with_subject_soul_plan_governed(
+                            &self.runtime_budget(),
+                            &leased.job_id,
+                            &request.lease_owner,
+                            request.lease_epoch,
+                            decision_summary,
+                            soul_plan,
+                            Vec::new(),
+                            Vec::new(),
+                            planned_at,
+                        )?
+                        .job)
                 } else {
-                    complete_governance_job_with_memory_plan(
-                        store_platform,
-                        completion_scope,
+                    scoped.complete_governance_job_with_memory_plan_governed(
                         &self.runtime_budget(),
                         &leased.job_id,
                         &request.lease_owner,
                         request.lease_epoch,
                         decision_summary,
-                        Vec::new(),
                         Vec::new(),
                         Vec::new(),
                         planned_at,
@@ -356,10 +356,9 @@ impl MemoryRuntime {
         let decision_summary =
             PostTurnGovernanceDecisionSummaryV1::from_semantic_report(&semantic_governance)?;
         let completed = crate::learning::commit_under_governance_authority(authority, || {
+            let scoped = store_platform.with_scope(completion_scope);
             if let Some(soul_plan) = soul_plan {
-                let completed = complete_governance_job_with_subject_soul_plan(
-                    store_platform,
-                    completion_scope,
+                let completed = scoped.complete_governance_job_with_subject_soul_plan_governed(
                     &self.runtime_budget(),
                     &leased.job_id,
                     &request.lease_owner,
@@ -368,15 +367,12 @@ impl MemoryRuntime {
                     soul_plan,
                     mutation_plan.mutations,
                     mutation_plan.preconditions,
-                    mutation_plan.blob_preconditions,
                     planned_at,
                 )?;
                 let _durable_soul_result = completed.soul;
                 Ok(completed.job)
             } else {
-                complete_governance_job_with_memory_plan(
-                    store_platform,
-                    completion_scope,
+                scoped.complete_governance_job_with_memory_plan_governed(
                     &self.runtime_budget(),
                     &leased.job_id,
                     &request.lease_owner,
@@ -384,7 +380,6 @@ impl MemoryRuntime {
                     decision_summary,
                     mutation_plan.mutations,
                     mutation_plan.preconditions,
-                    mutation_plan.blob_preconditions,
                     planned_at,
                 )
             }
@@ -546,12 +541,15 @@ impl MemoryRuntime {
         lease_epoch: u64,
     ) -> Result<()> {
         let store_platform = &self.config.store_platform;
-        let job = read_governance_job(store_platform, job_id)?.ok_or_else(|| {
-            Error::not_found(
-                "post_turn_governance_disclosure",
-                "governance job not found",
-            )
-        })?;
+        let job = store_platform
+            .governance_store()
+            .read_job(job_id)?
+            .ok_or_else(|| {
+                Error::not_found(
+                    "post_turn_governance_disclosure",
+                    "governance job not found",
+                )
+            })?;
         self.validate_governance_job_runtime_scope(&job)?;
         if job.lease_owner.as_deref() != Some(lease_owner) || job.lease_epoch != lease_epoch {
             return Err(Error::conflict(
@@ -593,12 +591,15 @@ impl MemoryRuntime {
         leased: &PostTurnGovernanceJob,
     ) -> Result<()> {
         self.ensure_subject_authority()?;
-        let current = read_governance_job(store_platform, &leased.job_id)?.ok_or_else(|| {
-            Error::not_found(
-                "post_turn_governance_disclosure",
-                "governance job not found",
-            )
-        })?;
+        let current = store_platform
+            .governance_store()
+            .read_job(&leased.job_id)?
+            .ok_or_else(|| {
+                Error::not_found(
+                    "post_turn_governance_disclosure",
+                    "governance job not found",
+                )
+            })?;
         if current.lease_owner != leased.lease_owner || current.lease_epoch != leased.lease_epoch {
             return Err(Error::conflict(
                 "post_turn_governance_disclosure",
@@ -658,10 +659,7 @@ impl MemoryRuntime {
             } else {
                 "transcript_masked"
             };
-            cancel_governance_job(
-                store_platform,
-                self.memory_write_transaction_scope()
-                    .with_conversation(job.identity.conversation_id.clone()),
+            store_platform.governance_store().cancel_governance_job(
                 &self.runtime_budget(),
                 &job.job_id,
                 reason,

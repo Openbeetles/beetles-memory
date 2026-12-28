@@ -503,6 +503,7 @@ fn verify_reverse_orphans_in_snapshot(snap: &dyn StorageSnapshot) -> Result<()> 
             }
         }
     }
+    super::closure_rebuild::collect_active_owner_facet_keys(snap, STAGE, &mut bound_facet_owners)?;
     for k in list_all_keys(snap, MEMORY_FACET_INDEX_NAMESPACE)? {
         if !bound_facet_owners.contains(&k) {
             return Err(Error::config(

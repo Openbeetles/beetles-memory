@@ -78,9 +78,8 @@ mod runtime_budget_admission_tests {
         let profile = ProfileId::EspEmbeddedSdk;
         let config = crate::StoreBackendConfig::in_memory(profile).expect("store config");
         let now = current_resource_unix_secs();
-        let authority =
-            crate::store_internal::config::open_runtime_budget_authority(&config, None, now)
-                .expect("unconfigured ESP authority");
+        let authority = crate::storage::config::open_runtime_budget_authority(&config, None, now)
+            .expect("unconfigured ESP authority");
         let report = authority.current_report(now);
         let snapshot = &report.resource_snapshot;
         assert_eq!(
@@ -424,15 +423,14 @@ pub(super) struct LongTermMutationExecution {
 
 #[derive(Clone, Default)]
 pub(crate) struct MemoryStoreMutationPlan {
-    pub(crate) mutations: Vec<StoreMutation>,
-    pub(crate) preconditions: Vec<StoreJsonPrecondition>,
-    pub(crate) blob_preconditions: Vec<StoreBlobPrecondition>,
+    pub(crate) mutations: Vec<Mutation>,
+    pub(crate) preconditions: Vec<Precondition>,
 }
 
 pub(super) struct ProceduralFeedbackApplicationPlan {
     pub(super) rejection_cause: Option<crate::ProceduralLearningErrorKeyV1>,
-    pub(super) mutations: Vec<StoreMutation>,
-    pub(super) preconditions: Vec<StoreJsonPrecondition>,
+    pub(super) mutations: Vec<Mutation>,
+    pub(super) preconditions: Vec<Precondition>,
     pub(super) owner_bindings: Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>,
     pub(super) accepted_count: u32,
     pub(super) partially_accepted_count: u32,
@@ -568,40 +566,53 @@ pub(super) fn continuity_snapshot_restored_layers(
 impl MemoryStoreMutationPlan {
     pub(super) fn merge(&mut self, other: Self) -> Result<()> {
         self.mutations.extend(other.mutations);
-        merge_json_preconditions(&mut self.preconditions, other.preconditions)?;
-        merge_blob_preconditions(&mut self.blob_preconditions, other.blob_preconditions)
+        merge_all_preconditions(&mut self.preconditions, other.preconditions)
     }
 
-    pub(super) fn merge_store_owner_plan(&mut self, other: StoreOwnerMutationPlan) -> Result<()> {
-        let (mutations, preconditions, blob_preconditions) = other.into_parts();
+    pub(super) fn merge_store_owner_plan(&mut self, other: ScopedOwnerMutationPlan) -> Result<()> {
+        let (mutations, preconditions) = other.into_parts();
         self.mutations.extend(mutations);
-        merge_json_preconditions(&mut self.preconditions, preconditions)?;
-        merge_blob_preconditions(&mut self.blob_preconditions, blob_preconditions)
+        merge_all_preconditions(&mut self.preconditions, preconditions)
     }
 }
 
-pub(super) fn merge_blob_preconditions(
-    target: &mut Vec<StoreBlobPrecondition>,
-    incoming: impl IntoIterator<Item = StoreBlobPrecondition>,
+pub(super) fn merge_all_preconditions(
+    target: &mut Vec<Precondition>,
+    incoming: impl IntoIterator<Item = Precondition>,
 ) -> Result<()> {
-    let mut by_address = BTreeMap::<(String, String), StoreBlobPrecondition>::new();
-    for precondition in target.drain(..).chain(incoming) {
-        let address = match &precondition {
-            StoreBlobPrecondition::Absent { namespace, key }
-            | StoreBlobPrecondition::ExactDigest { namespace, key, .. } => {
-                (namespace.clone(), key.clone())
+    let mut json_incoming = Vec::new();
+    let mut blob_by_addr = BTreeMap::<(String, String), Precondition>::new();
+    let mut kept = Vec::new();
+    for existing in target.drain(..) {
+        match &existing {
+            Precondition::BlobAbsent { namespace, key }
+            | Precondition::BlobExactSha256 { namespace, key, .. } => {
+                blob_by_addr.insert((namespace.clone(), key.clone()), existing);
             }
-        };
-        if let Some(previous) = by_address.insert(address, precondition.clone()) {
-            if previous != precondition {
-                return Err(Error::conflict(
-                    "memory_write_transaction_blob_precondition",
-                    "merged plans require different blob values at the same address",
-                ));
-            }
+            _ => kept.push(existing),
         }
     }
-    *target = by_address.into_values().collect();
+    for precondition in incoming {
+        match &precondition {
+            Precondition::BlobAbsent { namespace, key }
+            | Precondition::BlobExactSha256 { namespace, key, .. } => {
+                if let Some(previous) =
+                    blob_by_addr.insert((namespace.clone(), key.clone()), precondition.clone())
+                {
+                    if previous != precondition {
+                        return Err(Error::conflict(
+                            "memory_write_transaction_blob_precondition",
+                            "merged plans require different blob values at the same address",
+                        ));
+                    }
+                }
+            }
+            _ => json_incoming.push(precondition),
+        }
+    }
+    merge_json_preconditions(&mut kept, json_incoming)?;
+    kept.extend(blob_by_addr.into_values());
+    *target = kept;
     Ok(())
 }
 
@@ -609,14 +620,14 @@ pub(super) fn json_precondition(
     namespace: &str,
     key: &str,
     value: Option<serde_json::Value>,
-) -> StoreJsonPrecondition {
+) -> Precondition {
     match value {
-        Some(value) => StoreJsonPrecondition::Exact {
+        Some(expected) => Precondition::JsonExact {
             namespace: namespace.to_string(),
             key: key.to_string(),
-            value,
+            expected,
         },
-        None => StoreJsonPrecondition::Absent {
+        None => Precondition::JsonAbsent {
             namespace: namespace.to_string(),
             key: key.to_string(),
         },
@@ -841,7 +852,8 @@ pub(super) struct MaterializedProductionRecall {
     pub(super) runtime_skill_materializer: Option<RuntimeSkillMaterializerObservation>,
     pub(super) subject_soul: Option<SubjectSoulVerifiedStoreRead>,
     pub(super) conversation_key: bm_core::memory::ConversationKey,
-    pub(super) compaction_checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    pub(super) compaction_checkpoint:
+        Option<crate::runtime::transcript_store::compaction::StoredCheckpoint>,
     pub(super) subject_working_continuity: Option<bm_core::memory::SubjectWorkingContinuityV1>,
     pub(super) manifest_closure: ValidatedRecallManifestClosure,
 }
@@ -854,9 +866,38 @@ pub(super) enum ProductionRecallReadViewMaterialization {
     },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RecallSessionReceipt {
+    pub(super) state_digest: String,
+    pub(super) json_doc_count: usize,
+    pub(super) blob_count: usize,
+    pub(super) event_count: u64,
+    pub(super) entry_count: usize,
+    pub(super) json_bytes: usize,
+    pub(super) blob_bytes: usize,
+}
+
+impl RecallSessionReceipt {
+    pub(super) fn from_metrics(
+        metrics: RecallReadMetrics,
+        state_digest: String,
+        event_count: u64,
+    ) -> Self {
+        Self {
+            state_digest,
+            json_doc_count: metrics.json_doc_count,
+            blob_count: metrics.blob_count,
+            event_count,
+            entry_count: metrics.entry_count,
+            json_bytes: metrics.json_bytes,
+            blob_bytes: metrics.blob_bytes,
+        }
+    }
+}
+
 pub(super) struct RecallImmutableSessionBinding {
     pub(super) temporal_operation: crate::MemoryRecallTemporalOperation,
-    pub(super) receipt: StoreReadReceipt,
+    pub(super) receipt: RecallSessionReceipt,
     pub(super) exact_closure: RecallExactClosureEvidence,
 }
 
@@ -878,8 +919,8 @@ impl ValidatedRecallManifestClosure {
 impl RecallImmutableSessionBinding {
     pub(super) fn new(
         temporal_operation: crate::MemoryRecallTemporalOperation,
-        receipt: StoreReadReceipt,
-        read_set: RecallReadSetClosureEvidence,
+        receipt: RecallSessionReceipt,
+        read_set_exact: bool,
         session_open_count: u64,
         receipt_count: u64,
         manifest_closure: &ValidatedRecallManifestClosure,
@@ -910,7 +951,7 @@ impl RecallImmutableSessionBinding {
                 "immutable store read receipt counts are inconsistent",
             ));
         }
-        if !read_set.read_set_exact
+        if !read_set_exact
             || session_open_count != 1
             || receipt_count != 1
             || !manifest_closure.is_verified()
@@ -925,7 +966,7 @@ impl RecallImmutableSessionBinding {
             receipt,
             exact_closure: RecallExactClosureEvidence {
                 manifest_verified: manifest_closure.is_verified(),
-                read_set_exact: read_set.read_set_exact,
+                read_set_exact,
                 session_open_count,
                 receipt_count,
             },
@@ -967,7 +1008,8 @@ pub(super) struct ProductionRecallClosure {
     pub(super) runtime_skill_materializer_dispatch: Option<RuntimeSkillMaterializerDispatchReceipt>,
     pub(super) subject_soul: Option<SubjectSoulVerifiedStoreRead>,
     pub(super) conversation_key: bm_core::memory::ConversationKey,
-    pub(super) compaction_checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    pub(super) compaction_checkpoint:
+        Option<crate::runtime::transcript_store::compaction::StoredCheckpoint>,
     pub(super) subject_working_continuity: Option<bm_core::memory::SubjectWorkingContinuityV1>,
 }
 
@@ -1048,7 +1090,7 @@ impl RuntimeSkillRecallMaterializerResolver {
     pub(super) fn materialize_for_operation(
         &self,
         temporal_operation: crate::MemoryRecallTemporalOperation,
-        context: &mut RecallImmutableReadContext<'_>,
+        context: &mut RecallReadContext<'_>,
         memory_space_id: &str,
         mounted_subject_id: &str,
         max_owners_per_scope: usize,
@@ -1083,7 +1125,7 @@ impl RuntimeSkillRecallMaterializerResolver {
         &self,
         observation: RuntimeSkillMaterializerObservation,
         authority: &RecallOperationAuthoritySnapshot,
-        receipt: &StoreReadReceipt,
+        receipt: &RecallSessionReceipt,
         exact_read_set: bool,
     ) -> Result<RuntimeSkillMaterializerDispatchReceipt> {
         if observation.transport != self.transport

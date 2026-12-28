@@ -60,13 +60,13 @@ use crate::capability::{
     resolve_memory_capabilities_for_runtime, MemoryCapabilityCatalog, MemoryCapabilityPolicy,
     MemoryOperationVisibility, MemoryPrivacyPolicy, RuntimeSkillRecallTransport,
 };
+use crate::runtime::procedural_store::ProceduralSelectionSigner;
 use crate::runtime::{
     current_resource_unix_secs, MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity,
     MemoryScope, NoopMemoryAuditSink, RuntimeBudgetLease, RuntimeBudgetLeaseScope,
     SystemMemoryClock,
 };
-use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope};
-use crate::store_internal::procedural_selection::ProceduralSelectionSigner;
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope};
 use crate::{LlmClient, MemoryMutationCapabilityCatalog, MemoryStoreHandle};
 
 use self::store::CompactEspStore;

@@ -344,8 +344,8 @@ pub(crate) fn import_memory_space(
                 }
             }
 
-            // Reconcile settled transcript turns & preserve local learning evidence (private imports only).
-            if include_private && scope.mounted_subject_id().is_some() {
+            // Reconcile settled transcript turns & preserve local learning evidence on subject imports.
+            if scope.mounted_subject_id().is_some() {
                 let live_turns: BTreeMap<String, Value> = live_docs
                     .iter()
                     .filter(|((ns, _), _)| ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)

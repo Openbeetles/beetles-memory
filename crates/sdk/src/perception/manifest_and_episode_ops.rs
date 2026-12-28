@@ -24,7 +24,8 @@ impl MemoryRuntime {
     ) -> Result<()> {
         self.config
             .store_platform
-            .assert_perception_source_live(scope, source, revoke_epoch)
+            .perception_store()
+            .assert_source_live(scope, source, revoke_epoch)
     }
 
     pub(super) fn assert_visual_source_authorized(
@@ -46,7 +47,8 @@ impl MemoryRuntime {
         }
         self.config
             .store_platform
-            .assert_perception_source_authorized(
+            .perception_store()
+            .assert_source_authorized(
                 scope,
                 source,
                 kind,
@@ -90,7 +92,8 @@ impl MemoryRuntime {
         );
         self.config
             .store_platform
-            .register_perception_source_authorization(
+            .perception_store()
+            .register_source_authorization(
                 &scope,
                 &authorization.source_key,
                 authorization.source_kind,
@@ -184,9 +187,9 @@ impl MemoryRuntime {
             *owner_revision,
         )?;
         let store = &self.config.store_platform;
-        let Some(document) = store
+        let Some((_, doc_value)) = store
             .read_json_docs_by_keys(
-                crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                 &[material_key],
             )?
             .into_iter()
@@ -195,7 +198,7 @@ impl MemoryRuntime {
             return Ok(false);
         };
         let material: LongTermMemoryVersionMaterial =
-            bm_core::compact_runtime::json::from_value(document.value)
+            bm_core::compact_runtime::json::from_value(doc_value)
                 .map_err(|_| invalid("visual replay long-term owner is malformed"))?;
         Ok(material.validate_contract().accepted
             && material.memory_space_id == source.memory_space_id
@@ -278,7 +281,8 @@ impl MemoryRuntime {
             }
             self.config
                 .store_platform
-                .assert_perception_episode_replay_allowed(&use_.source)?;
+                .perception_store()
+                .assert_episode_replay_allowed(&use_.source)?;
             let scope = self.visual_authorization_scope(Some(turn_id));
             self.mark_visual_turn_taint(
                 &scope,
@@ -705,12 +709,14 @@ impl MemoryRuntime {
         .with_memory_space(self.config.memory_space_id.clone())
         .with_subject(self.config.subject_id.clone())
         .with_conversation(self.config.scope.conversation_id_or_chat_id().to_string());
-        platform.downgrade_perception_turn_taint_to_current_turn(
-            &scope,
-            subject_incarnation,
-            event_scope,
-            self.config.clock.now_secs().max(1),
-        )
+        platform
+            .perception_store()
+            .downgrade_turn_taint_to_current_turn(
+                &scope,
+                subject_incarnation,
+                event_scope,
+                self.config.clock.now_secs().max(1),
+            )
     }
 
     pub(crate) fn clear_settled_visual_turn(&self, turn_id: &str) -> Result<()> {
@@ -1076,20 +1082,23 @@ impl MemoryRuntime {
                 source_id: prepared.identity.source_id,
                 source_generation: prepared.prior_generation,
             };
-            self.config.store_platform.advance_perception_source_fence(
-                &scope,
-                &key,
-                prepared.new_epoch,
-                self.visual_event_scope(),
-                format!(
-                    "visual-revoke:sha256:{:x}",
-                    Sha256::digest(
-                        bm_core::compact_runtime::json::to_vec(&(&key, prepared.new_epoch))
-                            .map_err(|error| invalid(error.to_string()))?
-                    )
-                ),
-                self.config.clock.now_secs(),
-            )?;
+            self.config
+                .store_platform
+                .perception_store()
+                .advance_source_fence(
+                    &scope,
+                    &key,
+                    prepared.new_epoch,
+                    self.visual_event_scope(),
+                    format!(
+                        "visual-revoke:sha256:{:x}",
+                        Sha256::digest(
+                            bm_core::compact_runtime::json::to_vec(&(&key, prepared.new_epoch))
+                                .map_err(|error| invalid(error.to_string()))?
+                        )
+                    ),
+                    self.config.clock.now_secs(),
+                )?;
         }
         self.perception_state_raw()?
             .revoke_source(handle, source_id)
@@ -1115,7 +1124,8 @@ impl MemoryRuntime {
         let fence = self
             .config
             .store_platform
-            .read_perception_source_fence(&self.visual_authorization_scope(None), key)?
+            .perception_store()
+            .read_source_fence(&self.visual_authorization_scope(None), key)?
             .ok_or_else(|| invalid("visual withdrawal did not persist a fence"))?;
         let revoked = (fence.revoked_source_generation, fence.revoked_epoch);
         let mut state = self.perception_state_raw()?;
@@ -1243,7 +1253,8 @@ impl MemoryRuntime {
         );
         self.config
             .store_platform
-            .advance_perception_source_fences(
+            .perception_store()
+            .advance_source_fences(
                 &fences,
                 self.visual_event_scope(),
                 transaction_id,
@@ -1468,7 +1479,7 @@ impl MemoryRuntime {
         turn_id: &str,
     ) -> Result<Option<PerceptionTurnTaintV1>> {
         let platform = &self.config.store_platform;
-        platform.read_perception_turn_taint(
+        platform.perception_store().read_turn_taint(
             &self.config.memory_space_id,
             &self.config.subject_id,
             self.subject_registry()
@@ -1536,7 +1547,7 @@ impl MemoryRuntime {
         now_secs: u64,
     ) -> Result<()> {
         let platform = &self.config.store_platform;
-        platform.mark_perception_turn_taint(
+        platform.perception_store().mark_turn_taint(
             scope,
             PerceptionTurnTaintInput {
                 source,

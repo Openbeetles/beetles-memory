@@ -39,7 +39,7 @@ impl<'a> Access<'a> {
         erase: Option<&RetiredSubjectResidueEraseRequest>,
     ) -> Result<Self> {
         let store = runtime.erasure_store(erase.is_some())?;
-        if !store.shares_engine_with(handle.platform())
+        if !store.shares_storage_with(handle.platform())
             || request.planes == ResidueSelection::default()
         {
             return Err(rejected("invalid_store_or_empty_selection"));
@@ -170,7 +170,7 @@ impl<'a> Access<'a> {
             let scope = runtime
                 .memory_write_transaction_scope()
                 .with_subject(id.clone());
-            let store = view.clone().with_runtime_event_scope(scope.clone());
+            let store = view.clone().with_scope(scope.clone());
             let mut plan = MemoryStoreMutationPlan::default();
             let mut evidence = 0;
             if planes.evidence {
@@ -204,9 +204,9 @@ impl<'a> Access<'a> {
                     .read_json_docs_by_keys(ns, std::slice::from_ref(&key))?
                     .into_iter()
                     .next();
-                if let Some(row) = &old {
+                if let Some((_, row_value)) = &old {
                     let doc: bm_core::memory::SubjectWorkingContinuityV1 =
-                        serde_json::from_value(row.value.clone())
+                        serde_json::from_value(row_value.clone())
                             .map_err(|e| Error::config(STAGE, e.to_string()))?;
                     doc.validate_contract()?;
                     if doc.memory_space_id != target.space_id || doc.mounted_subject_id != id {
@@ -216,7 +216,7 @@ impl<'a> Access<'a> {
                     plan.mutations.push(remove(ns, key.clone()));
                 }
                 plan.preconditions
-                    .push(json_precondition(ns, &key, old.map(|doc| doc.value)));
+                    .push(json_precondition(ns, &key, old.map(|(_, value)| value)));
             }
             let mut soul = None;
             let mut soul_dependency = false;
@@ -236,11 +236,12 @@ impl<'a> Access<'a> {
             }
             // Different generations share a single request budget. A batch
             // may not multiply that budget by the number of retired owners.
-            let cost = crate::store_internal::serialized_len(&(
-                &plan.preconditions,
-                &plan.blob_preconditions,
-                &plan.mutations,
-            ))?;
+            let cost = bm_core::compact_runtime::json::to_vec(&(
+                canonical_preconditions_json(&plan.preconditions),
+                canonical_mutations_json(&plan.mutations),
+            ))
+            .map_err(|e| Error::config(STAGE, e.to_string()))?
+            .len();
             remaining_bytes = remaining_bytes
                 .checked_sub(cost)
                 .ok_or_else(|| rejected("erasure_budget_exceeded"))?;
@@ -256,8 +257,7 @@ impl<'a> Access<'a> {
             }
             checks.push(digest(&(
                 &target,
-                &plan.preconditions,
-                &plan.blob_preconditions,
+                canonical_preconditions_json(&plan.preconditions),
             ))?);
             plans.push(OwnerPlan {
                 subject: target.clone(),
@@ -355,7 +355,8 @@ impl MemoryStoreHandle {
             }
             let scoped = governor.maintenance_runtime(writer.clone(), now)?;
             let governor = &scoped;
-            let Inspection { mut plans, report } = access.inspect(governor, &writer, &request.inspection)?;
+            let Inspection { mut plans, report } =
+                access.inspect(governor, &writer, &request.inspection)?;
             if report.result_incarnation != request.result_incarnation
                 || report.authority != request.expected_authority
                 || report.set_digest != request.expected_set_digest
@@ -367,7 +368,7 @@ impl MemoryStoreHandle {
             }
             let budget = governor.runtime_budget();
             let mor = op.plan(report.planes, report.counts, ResidueCounts::default(), now)?;
-            let tx = mor.transaction_id().to_owned();
+            let tx = mor.transaction_id.clone();
             for entry in &mut plans {
                 if !entry.plan.mutations.is_empty() || entry.soul.is_some() {
                     let report = governor
@@ -385,9 +386,7 @@ impl MemoryStoreHandle {
                         &report,
                         &[("incarnation", entry.subject.incarnation.to_string())],
                     )?;
-                    entry.plan.mutations.push(StoreMutation::AppendEvent {
-                        event: Box::new(event),
-                    });
+                    entry.plan.mutations.push(Mutation::AppendEvent(event));
                 }
             }
             let index = plans
@@ -400,13 +399,10 @@ impl MemoryStoreHandle {
                 .iter_mut()
                 .filter(|entry| entry.plan.mutations.is_empty())
             {
-                merge_json_preconditions(
+                merge_all_preconditions(
                     &mut last.plan.preconditions,
                     std::mem::take(&mut empty.plan.preconditions),
                 )?;
-                last.plan
-                    .blob_preconditions
-                    .append(&mut empty.plan.blob_preconditions);
             }
             access.validate_current(authority)?;
             // One engine transaction. Each sub-batch has exactly one physical owner.
@@ -415,19 +411,12 @@ impl MemoryStoreHandle {
                 if entry.plan.mutations.is_empty() {
                     continue;
                 }
-                let batch = StoreMutationBatch {
-                    transaction_id: tx.clone(),
-                    operation: STAGE.into(),
-                    scope: entry.scope,
-                    mutations: entry.plan.mutations,
-                };
-                writer.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
-                    batch,
-                    &entry.plan.preconditions,
-                    &entry.plan.blob_preconditions,
-                    &budget,
-                    now,
-                )?;
+                let mut gplan = GovernedMutationPlan::new(tx.clone(), STAGE, entry.scope);
+                gplan.preconditions = entry.plan.preconditions;
+                gplan.mutations = entry.plan.mutations;
+                gplan.runtime_budget = Some(budget.clone());
+                gplan.timestamp_unix_secs = Some(now);
+                writer.commit_governed_mutation_plan(gplan)?;
             }
             if let Some(soul) = last.soul {
                 soul.commit(

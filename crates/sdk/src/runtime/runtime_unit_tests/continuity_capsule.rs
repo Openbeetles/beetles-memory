@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::store_internal::recall_index::RecallIndexAddress;
+use crate::runtime::recall_store::index::RecallIndexAddress;
 use bm_core::memory::{
     plan_continuity_capsules, ContinuityCapsule, ContinuityCapsuleDraft, ContinuityCapsuleKind,
     ContinuityCapsuleScopeKind, ContinuityCapsuleStatus, ContinuityCapsuleStore,
@@ -185,45 +185,46 @@ fn write_batch(
 fn assert_scope_indexes_match_owners(store: &MemoryStoreHandle) {
     let snapshot = store.export_replay_snapshot().expect("SQLite snapshot");
     let owners = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "continuity_capsule")
-        .map(|doc| (&doc.key, doc))
+        .json
+        .get("continuity_capsule")
+        .into_iter()
+        .flatten()
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut indexed = BTreeSet::new();
-    for doc in snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == ContinuityCapsuleScopeIndex::NAMESPACE)
+    for (doc_key, doc_value) in snapshot
+        .json
+        .get(ContinuityCapsuleScopeIndex::NAMESPACE)
+        .into_iter()
+        .flatten()
     {
         let index =
-            decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(&doc.key, doc.value.clone())
+            decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(doc_key, doc_value.clone())
                 .expect("valid persisted scope index");
         for address in index.entries {
-            let owner = owners.get(&address.key).expect("indexed owner is present");
+            let owner_value = owners.get(&address.key).expect("indexed owner is present");
             let capsule: ContinuityCapsule =
-                serde_json::from_value(owner.value.clone()).expect("capsule owner");
+                serde_json::from_value((*owner_value).clone()).expect("capsule owner");
             assert_eq!(
-                owner.value["memory_space_id"].as_str(),
+                owner_value["memory_space_id"].as_str(),
                 Some(index.memory_space_id.as_str())
             );
             assert_eq!(
-                owner.value["mounted_subject_id"].as_str(),
+                owner_value["mounted_subject_id"].as_str(),
                 Some(index.mounted_subject_id.as_str())
             );
             assert_eq!(capsule.scope_kind.label(), index.scope_kind);
             assert_eq!(capsule.scope_id, index.scope_id);
             let expected = RecallIndexAddress::json(
                 "continuity_capsule",
-                &owner.key,
+                &address.key,
                 address.revision,
                 capsule.updated_at,
-                &owner.value,
+                owner_value,
             )
             .expect("owner's content address");
             assert_eq!(address, expected);
             assert!(
-                indexed.insert(owner.key.clone()),
+                indexed.insert(address.key.clone()),
                 "duplicate owner in scope indexes"
             );
         }
@@ -465,7 +466,7 @@ fn identical_logical_capsules_are_isolated_by_memory_space_and_subject() {
 
 #[test]
 fn global_eviction_retires_the_last_owner_index_and_binding_of_a_scope() {
-    use crate::store_internal::schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
+    use crate::runtime::recall_store::manifests::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
 
     let fixture = SqliteFixture::new();
     let (store, runtime) = fixture.open();
@@ -475,11 +476,10 @@ fn global_eviction_retires_the_last_owner_index_and_binding_of_a_scope() {
     let retired_key = store
         .export_replay_snapshot()
         .unwrap()
-        .json_docs
-        .into_iter()
-        .find(|doc| doc.namespace == "continuity_capsule")
-        .expect("oldest owner")
-        .key;
+        .json
+        .remove("continuity_capsule")
+        .and_then(|map| map.into_keys().next())
+        .expect("oldest owner");
     let fill = (1..MAX_CONTINUITY_CAPSULES)
         .map(|n| {
             let mut work = draft(&format!("run-{n}"), &format!("work {n}"));
@@ -513,12 +513,14 @@ fn global_eviction_retires_the_last_owner_index_and_binding_of_a_scope() {
     assert!(records.iter().all(|row| row.run_id != "competing"));
     let snapshot = reopened.export_replay_snapshot().unwrap();
     assert!(
-        snapshot.json_docs.iter().all(|doc| {
-            (doc.namespace != "continuity_capsule" || doc.key != retired_key)
-                && (doc.namespace != ContinuityCapsuleScopeIndex::NAMESPACE
-                    || doc.value["scope_id"] != "retired-scope")
-                && (doc.namespace != RECALL_OWNER_SCOPE_BINDING_NAMESPACE
-                    || doc.value["owner_key"] != retired_key)
+        snapshot.json.iter().all(|(namespace, entries)| {
+            entries.iter().all(|(key, value)| {
+                (namespace != "continuity_capsule" || key != &retired_key)
+                    && (namespace != ContinuityCapsuleScopeIndex::NAMESPACE
+                        || value["scope_id"] != "retired-scope")
+                    && (namespace != RECALL_OWNER_SCOPE_BINDING_NAMESPACE
+                        || value["owner_key"] != retired_key)
+            })
         }),
         "evicting a scope's last owner must retire its index and binding"
     );
@@ -599,7 +601,7 @@ fn concurrent_insert_or_same_second_update_in_a_sibling_scope_rejects_stale_plan
 
 #[test]
 fn a_missing_binding_for_an_unchanged_owner_is_reported_as_corruption() {
-    use crate::store_internal::schema::{
+    use crate::runtime::recall_store::manifests::{
         recall_owner_scope_binding_key, RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
     };
 
@@ -619,7 +621,7 @@ fn a_missing_binding_for_an_unchanged_owner_is_reported_as_corruption() {
         .mutations
         .iter()
         .find_map(|mutation| match mutation {
-            StoreMutation::DeleteJson { namespace, key, .. }
+            crate::storage::types::Mutation::DeleteJson { namespace, key }
                 if namespace == "continuity_capsule" =>
             {
                 Some(key)
@@ -632,7 +634,7 @@ fn a_missing_binding_for_an_unchanged_owner_is_reported_as_corruption() {
     let db = rusqlite::Connection::open(fixture.0.join("store.sqlite3")).unwrap();
     assert_eq!(
         db.execute(
-            "DELETE FROM bm_kv_rows WHERE namespace = ?1 AND key = ?2",
+            "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
             [RECALL_OWNER_SCOPE_BINDING_NAMESPACE, &binding],
         )
         .unwrap(),
@@ -658,7 +660,7 @@ fn a_missing_binding_for_an_unchanged_owner_is_reported_as_corruption() {
 
 #[test]
 fn streamed_subject_archive_preserves_capsules_indexes_and_bindings_through_restore_and_import() {
-    use crate::store_internal::schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
+    use crate::runtime::recall_store::manifests::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
     use crate::{MemoryArchiveScope, MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy};
     use std::ops::ControlFlow;
 
@@ -728,12 +730,11 @@ fn streamed_subject_archive_preserves_capsules_indexes_and_bindings_through_rest
         .export_replay_snapshot()
         .expect("restored Store");
     let binding_count = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| {
-            doc.namespace == RECALL_OWNER_SCOPE_BINDING_NAMESPACE
-                && doc.value["owner_namespace"] == "continuity_capsule"
-        })
+        .json
+        .get(RECALL_OWNER_SCOPE_BINDING_NAMESPACE)
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| value["owner_namespace"] == "continuity_capsule")
         .count();
     assert_eq!(
         binding_count,
@@ -805,7 +806,7 @@ fn streaming_export_rejects_an_orphan_capsule_before_publishing_the_file() {
     let db = rusqlite::Connection::open(fixture.0.join("store.sqlite3")).unwrap();
     assert_eq!(
         db.execute(
-            "DELETE FROM bm_kv_rows WHERE namespace = ?1",
+            "DELETE FROM bm_kv WHERE namespace = ?1",
             [ContinuityCapsuleScopeIndex::NAMESPACE]
         )
         .unwrap(),
@@ -823,7 +824,7 @@ fn streaming_export_rejects_an_orphan_capsule_before_publishing_the_file() {
             |_| std::ops::ControlFlow::Continue(()),
         )
         .expect_err("a capsule without its scope index is an incomplete archive");
-    assert_eq!(error.stage(), "store_scoped_archive_documents");
+    assert_eq!(error.stage(), "store_scoped_projection");
     assert!(
         !archive.exists(),
         "the incomplete stream must never be published"

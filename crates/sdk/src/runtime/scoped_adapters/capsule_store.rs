@@ -66,6 +66,29 @@ pub(crate) struct StoredContinuityCapsule {
 }
 
 impl StoredContinuityCapsule {
+    pub(crate) fn validate_index_entry(
+        &self,
+        owner_key: &str,
+        index: &ContinuityCapsuleScopeIndex,
+        entry: &RecallIndexAddress,
+    ) -> Result<()> {
+        if self.memory_space_id != index.memory_space_id
+            || self.mounted_subject_id != index.mounted_subject_id
+            || self.capsule.scope_kind.label() != index.scope_kind
+            || self.capsule.scope_id != index.scope_id
+            || entry.kind != RecallIndexAddressKind::Json
+            || entry.namespace != CAPSULE_NAMESPACE
+            || entry.key != owner_key
+            || entry.updated_at != self.capsule.updated_at
+        {
+            return Err(Error::config(
+                CAPSULE_STAGE,
+                "index entry does not belong to its capsule scope",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_key(&self, key: &str) -> Result<()> {
         if [&self.memory_space_id, &self.mounted_subject_id]
             .into_iter()
@@ -312,19 +335,6 @@ impl ScopedStoragePlatform {
                 Some(row.value),
             )?;
         }
-        if !plan.mutations.is_empty() {
-            let mut closure_batch = WriteBatch::new("capsule-binding-closure");
-            closure_batch.preconditions = std::mem::take(&mut plan.preconditions);
-            closure_batch.mutations = std::mem::take(&mut plan.mutations);
-            append_recall_owner_scope_binding_closure(
-                snap,
-                &owner.memory_space_id,
-                &owner.subject_id,
-                &mut closure_batch,
-            )?;
-            plan.preconditions = closure_batch.preconditions;
-            plan.mutations = closure_batch.mutations;
-        }
         Ok(plan)
     }
 
@@ -443,16 +453,23 @@ impl ContinuityCapsuleStore for ScopedStoragePlatform {
                 scope.channel.clone_from(&first.source_channel);
                 scope.chat_id.clone_from(&first.source_chat_id);
             }
-            let mut mutations = plan.mutations;
+            let mut batch = WriteBatch::new(next_event_id("tx-capsule"));
+            batch.preconditions = plan.preconditions;
+            batch.mutations = plan.mutations;
+            if !batch.mutations.is_empty() {
+                append_recall_owner_scope_binding_closure(
+                    snap,
+                    &scope.memory_space_id,
+                    &scope.subject_id,
+                    &mut batch,
+                )?;
+            }
             append_write_events_for_mutations(
-                &mut mutations,
-                &plan.preconditions,
+                &mut batch.mutations,
+                &batch.preconditions,
                 &scope,
                 now_secs.max(1),
             )?;
-            let mut batch = WriteBatch::new(next_event_id("tx-capsule"));
-            batch.preconditions = plan.preconditions;
-            batch.mutations = mutations;
             Ok((outcome, Some(batch)))
         })?;
         if let Some(batch) = batch {

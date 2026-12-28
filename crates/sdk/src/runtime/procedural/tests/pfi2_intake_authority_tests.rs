@@ -203,12 +203,19 @@ fn request(memory: &MemoryRuntime, id: &str) -> MemoryTurnFinalizeRequest {
 fn image(
     platform: &StorePlatform,
 ) -> (
-    Vec<crate::store_internal::StoreSnapshotJsonDoc>,
-    Vec<crate::MemoryStoreEvent>,
+    Vec<(String, String, serde_json::Value)>,
+    Vec<crate::storage::types::MemoryStoreEvent>,
 ) {
     (
-        crate::store_internal::schema::store_json_namespaces()
-            .flat_map(|namespace| platform.read_json_namespace(namespace).unwrap())
+        crate::storage::schema::JSON_NAMESPACES
+            .iter()
+            .flat_map(|spec| {
+                platform
+                    .read_json_namespace(spec.namespace)
+                    .unwrap()
+                    .into_iter()
+                    .map(move |(key, value)| (spec.namespace.to_string(), key, value))
+            })
             .collect(),
         platform.read_events().unwrap(),
     )
@@ -345,6 +352,7 @@ fn pl3_public_intake_material_requires_own_claim_and_exact_source_fragment() {
         current_head: context.head,
         evidence: missing_evidence.clone(),
         store_incarnation: platform
+            .procedural_store()
             .procedural_store_incarnation(memory.memory_space_id())
             .unwrap(),
         source_preconditions: context.source_preconditions,
@@ -367,7 +375,12 @@ fn pl3_public_intake_material_requires_own_claim_and_exact_source_fragment() {
     )
     .unwrap()
     .commit_with(|intent| {
-        platform.append_authorized_canonical_turn_with_perception(intent, &proof, &[])
+        platform.append_authorized_canonical_turn_with_proof_and_perception(
+            intent,
+            Some(&proof),
+            Vec::new(),
+            None,
+        )
     })
     .unwrap();
     governor
@@ -460,7 +473,7 @@ fn pfi2_missing_subject_root_cannot_be_recreated_by_a_new_scope() {
     assert_eq!(
         connection
             .execute(
-                "DELETE FROM bm_kv_rows WHERE namespace = ?1 AND key = ?2",
+                "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                 rusqlite::params!["procedural_subject_validity_roots", key]
             )
             .unwrap(),
@@ -545,11 +558,11 @@ fn pfi2_producer_registration_persists_subject_root_without_assets() {
                     std::slice::from_ref(&key),
                 )
                 .unwrap();
-            let document = documents
+            let (_, doc_value) = documents
                 .first()
                 .expect("producer registration must atomically bind a subject root");
             let root: ProceduralSubjectValidityRootV1 =
-                serde_json::from_value(document.value.clone()).unwrap();
+                serde_json::from_value(doc_value.clone()).unwrap();
             root.validate(MAX_PROCEDURAL_SUBJECT_SCOPES).unwrap();
             assert!(root
                 .producer_scopes
@@ -592,9 +605,7 @@ fn pfi2_producer_registration_persists_subject_root_without_assets() {
             .unwrap()
             .is_empty());
         assert!(platform
-            .read_json_namespace(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-            )
+            .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
             .unwrap()
             .is_empty());
         let before_retry = image(&platform);
@@ -786,6 +797,7 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
             current_head: context.head,
             evidence: evidence.clone(),
             store_incarnation: platform
+                .procedural_store()
                 .procedural_store_incarnation(memory.memory_space_id())
                 .unwrap(),
             source_preconditions: context.source_preconditions,
@@ -813,13 +825,14 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
     let (plan_b, _) = make_plan("proof-b");
     let before = image(&platform);
     assert!(plan_b
-        .commit_with(
-            |intent| platform.append_authorized_canonical_turn_with_perception(
+        .commit_with(|intent| {
+            platform.append_authorized_canonical_turn_with_proof_and_perception(
                 intent,
-                &proof_a,
-                &[]
+                Some(&proof_a),
+                Vec::new(),
+                None,
             )
-        )
+        })
         .is_err());
     assert_eq!(image(&platform), before);
     let foreign_platform = self::platform();
@@ -845,7 +858,12 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
     let (gap_plan, gap_proof) = make_plan("gap-active");
     gap_plan
         .commit_with(|intent| {
-            platform.append_authorized_canonical_turn_with_perception(intent, &gap_proof, &[])
+            platform.append_authorized_canonical_turn_with_proof_and_perception(
+                intent,
+                Some(&gap_proof),
+                Vec::new(),
+                None,
+            )
         })
         .unwrap();
     let recovered = memory
@@ -907,10 +925,11 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
     let (revoked_gap_plan, revoked_gap_proof) = make_plan("gap-revoked");
     revoked_gap_plan
         .commit_with(|intent| {
-            platform.append_authorized_canonical_turn_with_perception(
+            platform.append_authorized_canonical_turn_with_proof_and_perception(
                 intent,
-                &revoked_gap_proof,
-                &[],
+                Some(&revoked_gap_proof),
+                Vec::new(),
+                None,
             )
         })
         .unwrap();
@@ -929,13 +948,14 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
         .is_err());
     assert_eq!(image(&platform), revoked);
     assert!(stale_plan
-        .commit_with(
-            |intent| platform.append_authorized_canonical_turn_with_perception(
+        .commit_with(|intent| {
+            platform.append_authorized_canonical_turn_with_proof_and_perception(
                 intent,
-                &stale_proof,
-                &[]
+                Some(&stale_proof),
+                Vec::new(),
+                None,
             )
-        )
+        })
         .is_err());
     assert!(memory
         .finalize_turn_with_procedural_evidence(&capability, request(&memory, "after-revoke"))
@@ -1109,15 +1129,19 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
         .read_json_namespace(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
         .unwrap();
     assert!(
-        materials.iter().any(|document| serde_json::from_value::<
-            AgentToolExperienceRevisionMaterialV4,
-        >(document.value.clone())
-        .is_ok_and(|material| material.status
-            == bm_core::skills::AgentToolExperienceStatus::Candidate
-            && matches!(
-                material.body,
-                bm_core::skills::AgentToolExperienceBodyV1::Method { .. }
-            ))),
+        materials
+            .iter()
+            .any(
+                |(_, doc_value)| serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(
+                    doc_value.clone()
+                )
+                .is_ok_and(|material| material.status
+                    == bm_core::skills::AgentToolExperienceStatus::Candidate
+                    && matches!(
+                        material.body,
+                        bm_core::skills::AgentToolExperienceBodyV1::Method { .. }
+                    ))
+            ),
         "a real governed method source must produce a candidate without inventing execution proof"
     );
     let submitted = memory
@@ -1169,13 +1193,13 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
         serde_json::from_value::<bm_core::memory::ProceduralSubjectValidityRootV1>(
             platform
                 .read_json_docs_by_keys(
-                    crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                    crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
                     std::slice::from_ref(&subject_key),
                 )
                 .unwrap()
                 .pop()
                 .unwrap()
-                .value,
+                .1,
         )
         .unwrap()
     };
@@ -1193,9 +1217,14 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
         .finalize_turn_with_procedural_evidence(&capability, candidate("source-after-change"))
         .is_err());
     assert!(
-        plan.commit_with(
-            |intent| platform.append_authorized_canonical_turn_with_perception(intent, &proof, &[])
-        )
+        plan.commit_with(|intent| {
+            platform.append_authorized_canonical_turn_with_proof_and_perception(
+                intent,
+                Some(&proof),
+                Vec::new(),
+                None,
+            )
+        })
         .is_err(),
         "an exact source read must be CAS-fenced against withdrawal before commit"
     );
@@ -1318,10 +1347,12 @@ fn pfi2_shared_sources_fence_every_dependent_once_and_reopen() {
 
 #[test]
 fn pfi2_exact_source_read_proof_requires_real_scope_and_preimage_without_reverse_fanout() {
-    use crate::store_internal::procedural_feedback::source_dependents::SourceDependencyReadProof;
-    use crate::store_internal::schema::{
+    use crate::runtime::procedural_store::source_dependents_verify::read_verified_source_dependents_in_snapshot;
+    use crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
+    use crate::runtime::recall_store::{
         PROCEDURAL_PRODUCER_HEAD_NAMESPACE, PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
     };
+    use crate::storage::types::Precondition;
     let platform = platform();
     let a = shared_source_runtime(&platform, "pfi2-agent", false);
     let b = shared_source_runtime(&platform, "pfi2-agent-b", false);
@@ -1335,15 +1366,12 @@ fn pfi2_exact_source_read_proof_requires_real_scope_and_preimage_without_reverse
     let mut spec = grant(&governor).binding.spec;
     spec.binding_id = "source-proof-dependent".into();
     spec.claims.execution_facts = false;
+    let owner_ref = GovernedMemoryOwnerRef::new(
+        GovernedMemoryOwnerPlane::EvidenceDocument,
+        "shared-method-a",
+    );
     spec.source_authority = ProceduralProducerSourceAuthorityV1::GovernedSource {
-        source_revision: GovernedOwnerRevisionRef::try_new(
-            GovernedMemoryOwnerRef::new(
-                GovernedMemoryOwnerPlane::EvidenceDocument,
-                "shared-method-a",
-            ),
-            1,
-        )
-        .unwrap(),
+        source_revision: GovernedOwnerRevisionRef::try_new(owner_ref.clone(), 1).unwrap(),
     };
     let dependent = governor
         .control_procedural_producer(crate::MemoryProceduralProducerControlRequest {
@@ -1353,32 +1381,41 @@ fn pfi2_exact_source_read_proof_requires_real_scope_and_preimage_without_reverse
             state: ProceduralProducerStateV1::Active,
         })
         .unwrap();
-    let document = platform
-        .read_json_namespace(crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
+    let (doc_key, doc_value) = platform
+        .read_json_namespace(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
         .unwrap()
         .into_iter()
-        .find(|doc| doc.value["document_id"] == "shared-method-a")
+        .find(|(_, value)| value["document_id"] == "shared-method-a")
         .unwrap();
-    let condition = StoreJsonPrecondition::Exact {
-        namespace: document.namespace.clone(),
-        key: document.key.clone(),
-        value: document.value.clone(),
-    };
-    let batch = crate::StoreMutationBatch {
-        transaction_id: "source-proof-read".into(),
-        operation: "write".into(),
-        scope: b.memory_write_transaction_scope(),
-        mutations: vec![],
+    let condition = Precondition::JsonExact {
+        namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+        key: doc_key,
+        expected: doc_value,
     };
     let before = image(&platform);
-    let proof = SourceDependencyReadProof::prepare(
-        &platform,
-        &batch,
-        std::slice::from_ref(&condition),
-        platform.capacity(),
-    )
-    .unwrap();
-    let reads = proof.actual_reads().cloned().collect_btree_set();
+    let (root_opt, observed) = platform
+        .storage()
+        .with_snapshot(|snap| {
+            read_verified_source_dependents_in_snapshot(
+                snap,
+                b.memory_space_id(),
+                &owner_ref,
+                platform.capacity(),
+            )
+        })
+        .unwrap();
+    assert!(
+        root_opt.is_some(),
+        "the real governed source must yield a verified dependents root"
+    );
+    let reads = observed
+        .iter()
+        .filter_map(|pre| match pre {
+            Precondition::JsonExact { namespace, key, .. }
+            | Precondition::JsonAbsent { namespace, key } => Some((namespace.clone(), key.clone())),
+            _ => None,
+        })
+        .collect_btree_set();
     assert!(
         reads.contains(&(
             MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
@@ -1398,35 +1435,57 @@ fn pfi2_exact_source_read_proof_requires_real_scope_and_preimage_without_reverse
     );
 
     let mut wrong_address = condition.clone();
-    let StoreJsonPrecondition::Exact { key, .. } = &mut wrong_address else {
+    let Precondition::JsonExact { key, .. } = &mut wrong_address else {
         unreachable!()
     };
     key.push_str("-forged");
     let mut wrong_image = condition.clone();
-    let StoreJsonPrecondition::Exact { value, .. } = &mut wrong_image else {
+    let Precondition::JsonExact { expected, .. } = &mut wrong_image else {
         unreachable!()
     };
-    value["body"] = serde_json::json!("forged source image");
+    expected["body"] = serde_json::json!("forged source image");
     for (label, forged) in [("address", wrong_address), ("preimage", wrong_image)] {
+        let mut gplan = crate::runtime::scoped_adapters::governed_commit::GovernedMutationPlan::new(
+            format!("source-proof-forged-{label}"),
+            "write",
+            b.memory_write_transaction_scope(),
+        );
+        gplan.preconditions.push(forged);
         assert!(
-            SourceDependencyReadProof::prepare(&platform, &batch, &[forged], platform.capacity())
-                .is_err(),
+            platform.commit_governed_mutation_plan(gplan).is_err(),
             "{label} cannot mint a source read proof"
         );
     }
-    let mut foreign_space = batch.clone();
-    foreign_space.scope.memory_space_id = "space:another-owner".into();
-    assert!(SourceDependencyReadProof::prepare(
-        &platform,
-        &foreign_space,
-        std::slice::from_ref(&condition),
-        platform.capacity()
-    )
-    .is_err());
+    let foreign_root = platform
+        .storage()
+        .with_snapshot(|snap| {
+            read_verified_source_dependents_in_snapshot(
+                snap,
+                "space:another-owner",
+                &owner_ref,
+                platform.capacity(),
+            )
+        })
+        .unwrap()
+        .0;
+    assert!(
+        foreign_root.is_none(),
+        "foreign memory space cannot claim another space's source root"
+    );
     let mut tiny_budget = platform.capacity();
     tiny_budget.kv_max_entries = 1;
     assert!(
-        SourceDependencyReadProof::prepare(&platform, &batch, &[condition], tiny_budget).is_err(),
+        platform
+            .storage()
+            .with_snapshot(|snap| {
+                read_verified_source_dependents_in_snapshot(
+                    snap,
+                    b.memory_space_id(),
+                    &owner_ref,
+                    tiny_budget,
+                )
+            })
+            .is_err(),
         "exact source proofs remain within the existing read budget"
     );
     assert_eq!(
@@ -1474,13 +1533,11 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
                 .unwrap();
         }
         let records = platform
-            .read_json_namespace(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-            )
+            .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
             .unwrap();
         assert_eq!(records.len(), 2);
-        assert!(records.iter().all(|doc| {
-            serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(doc.value.clone())
+        assert!(records.iter().all(|(_, value)| {
+            serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(value.clone())
                 .is_ok_and(|header| {
                     header.learning_evidence.is_none()
                         && header
@@ -1490,7 +1547,7 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
                 })
         }));
         assert!(platform
-            .read_json_namespace(crate::store_internal::schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE)
+            .read_json_namespace(crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE)
             .unwrap()
             .is_empty());
         let a = shared_source_runtime(&platform, "pfi2-agent", false);
@@ -1530,9 +1587,7 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
         );
         assert_eq!(
             platform
-                .read_json_namespace(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-                )
+                .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
                 .unwrap(),
             records
         );
@@ -1547,9 +1602,7 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
         };
         assert_eq!(
             platform
-                .read_json_namespace(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-                )
+                .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
                 .unwrap(),
             records
         );
@@ -1669,13 +1722,13 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             let root: ProceduralSubjectValidityRootV1 = serde_json::from_value(
                 platform
                     .read_json_docs_by_keys(
-                        crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                        crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
                         std::slice::from_ref(&key),
                     )
                     .unwrap()
                     .pop()
                     .unwrap()
-                    .value,
+                    .1,
             )
             .unwrap();
             assert!(root
@@ -1685,9 +1738,9 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 .read_json_namespace(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
                 .unwrap();
             assert!(
-                learned.iter().any(|doc| serde_json::from_value::<
+                learned.iter().any(|(_, value)| serde_json::from_value::<
                     AgentToolExperienceRevisionMaterialV4,
-                >(doc.value.clone())
+                >(value.clone())
                 .is_ok_and(|material| material.owning_scope
                     == bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
                         mounted_subject_id: memory.subject_id().into()
@@ -1767,18 +1820,14 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             };
             let original = export(&platform);
             let original_transcripts = platform
-                .read_json_namespace(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                )
+                .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
                 .unwrap();
-            assert!(original_transcripts.iter().any(|document| {
-                serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(
-                    document.value.clone(),
-                )
-                .is_ok_and(|header| {
-                    header.mounted_subject_id == a.subject_id()
-                        && header.learning_evidence.is_some()
-                })
+            assert!(original_transcripts.iter().any(|(_, value)| {
+                serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(value.clone())
+                    .is_ok_and(|header| {
+                        header.mounted_subject_id == a.subject_id()
+                            && header.learning_evidence.is_some()
+                    })
             }));
             for changed_field in ["body", "host_ref", "lifecycle"] {
                 // Produce a completely valid alternative archive through the
@@ -1842,12 +1891,12 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             }
             let prior_roots = platform
                 .read_json_namespace(
-                    crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
+                    crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
                 )
                 .unwrap();
             let prior_subjects = platform
                 .read_json_namespace(
-                    crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                    crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
                 )
                 .unwrap();
             import(&platform, original.clone())
@@ -1855,7 +1904,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             assert_eq!(
                 platform
                     .read_json_namespace(
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
                     )
                     .unwrap(),
                 original_transcripts,
@@ -1864,7 +1913,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             assert_eq!(
                 platform
                     .read_json_namespace(
-                        crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
+                        crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
                     )
                     .unwrap(),
                 prior_roots
@@ -1872,7 +1921,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             assert_eq!(
                 platform
                     .read_json_namespace(
-                        crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE
+                        crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE
                     )
                     .unwrap(),
                 prior_subjects,
@@ -1915,29 +1964,25 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 .unwrap();
             import(&donor, original.clone()).unwrap();
             let donor_records = donor
-                .read_json_namespace(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                )
+                .read_json_namespace(crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
                 .unwrap();
             assert!(!donor_records.is_empty());
             assert!(
-                donor_records.iter().all(|document| {
-                    serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(
-                        document.value.clone(),
-                    )
-                    .is_ok_and(|header| {
-                        header.learning_evidence.is_none()
-                            && header
-                                .settled_summary
-                                .as_ref()
-                                .is_none_or(|s| s.tool_observations.is_empty())
-                    })
+                donor_records.iter().all(|(_, value)| {
+                    serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(value.clone())
+                        .is_ok_and(|header| {
+                            header.learning_evidence.is_none()
+                                && header
+                                    .settled_summary
+                                    .as_ref()
+                                    .is_none_or(|s| s.tool_observations.is_empty())
+                        })
                 }),
                 "a fresh target cannot inherit the source store's execution authority"
             );
             assert!(donor
                 .read_json_namespace(
-                    crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
+                    crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
                 )
                 .unwrap()
                 .is_empty());
@@ -1983,13 +2028,13 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
         }
         let roots = platform
             .read_json_namespace(
-                crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
+                crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
             )
             .unwrap();
         assert!(!roots.is_empty());
-        for document in &roots {
+        for (_, value) in &roots {
             let root: ProceduralSourceDependentsRootV1 =
-                serde_json::from_value(document.value.clone()).unwrap();
+                serde_json::from_value(value.clone()).unwrap();
             root.validate().unwrap();
             assert_eq!(
                 root.dependents
@@ -2009,13 +2054,13 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 let root: ProceduralSubjectValidityRootV1 = serde_json::from_value(
                     platform
                         .read_json_docs_by_keys(
-                            crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                            crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
                             std::slice::from_ref(key),
                         )
                         .unwrap()
                         .pop()
                         .unwrap()
-                        .value,
+                        .1,
                 )
                 .unwrap();
                 assert_eq!(
@@ -2026,12 +2071,11 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 assert!(!root
                     .permits_learning_reads(MAX_PROCEDURAL_SUBJECT_SCOPES)
                     .unwrap());
-                let job = crate::store_internal::procedural_feedback::read_job(
-                    platform,
-                    &root.retained_work.last().unwrap().job_id,
-                )
-                .unwrap()
-                .unwrap();
+                let job = platform
+                    .procedural_store()
+                    .read_job(&root.retained_work.last().unwrap().job_id)
+                    .unwrap()
+                    .unwrap();
                 let ProceduralLearningWorkV1::Reconcile { source } = job.work else {
                     panic!("source change must create real reconciliation work")
                 };
@@ -2058,7 +2102,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             assert_eq!(
                 reopened
                     .read_json_namespace(
-                        crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
+                        crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
                     )
                     .unwrap(),
                 roots

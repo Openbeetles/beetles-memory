@@ -1,4 +1,5 @@
-use crate::store_internal::{StoreMetricEventSourceRead, StorePlatform};
+use crate::runtime::metric_events::StoreMetricEventSourceRead;
+use crate::StorePlatform;
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
 
@@ -8,21 +9,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bm_core::budget::RuntimeBudgetReport;
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 use bm_core::budget::StoreRuntimeBudget;
 use bm_core::metrics::RuntimeMetricEvidenceSummary;
 use bm_core::resource::RuntimeResourceProbe;
 use bm_core::Error;
 
-use crate::store_internal::MemoryStoreEvent;
-#[cfg(feature = "nonproduction-replay-harness")]
-use crate::store_internal::StorePlatformPreparation;
-pub use crate::store_internal::{
-    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo,
-    SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
-    SqliteVerificationReport, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
-    StoreMountMode, StoreOpenReport, StorePathBudget, StoreRepairReport,
+pub use crate::storage::config::{
+    profile_memory_system_kind, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
+    StorePathBudget,
 };
+pub use crate::storage::embedded::storage_io::{
+    DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo,
+};
+pub use crate::storage::error::{
+    SqliteJournalMode, SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
+    SqliteVerificationReport, StoreMountMode, StoreOpenReport, StoreRepairReport,
+};
+use crate::storage::types::MemoryStoreEvent;
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
+use crate::storage::NonproductionStorePreparation as StorageNonproductionPreparation;
 
 /// Opaque host capability for a Beetle Memory store.
 ///
@@ -33,17 +39,17 @@ pub struct MemoryStoreHandle {
     inner: StorePlatform,
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 pub struct ReplayStoreHarness<'a> {
     platform: &'a StorePlatform,
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 pub struct NonproductionStorePreparation {
-    inner: StorePlatformPreparation,
+    inner: StorageNonproductionPreparation,
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 impl NonproductionStorePreparation {
     pub fn runtime_budget(&self) -> &RuntimeBudgetReport {
         self.inner.runtime_budget()
@@ -53,13 +59,13 @@ impl NonproductionStorePreparation {
         self,
         capacity: StoreRuntimeBudget,
     ) -> Result<MemoryStoreHandle> {
-        self.inner
-            .open_with_benchmark_store_capacity(capacity)
-            .map(|inner| MemoryStoreHandle { inner })
+        let storage = self.inner.open_with_benchmark_store_capacity(capacity)?;
+        let inner = crate::runtime::scoped_adapters::ScopedStoragePlatform::from_storage(storage)?;
+        Ok(MemoryStoreHandle { inner })
     }
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 impl std::ops::Deref for ReplayStoreHarness<'_> {
     type Target = StorePlatform;
 
@@ -68,7 +74,7 @@ impl std::ops::Deref for ReplayStoreHarness<'_> {
     }
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 impl ReplayStoreHarness<'_> {
     pub(crate) fn new(platform: &StorePlatform) -> ReplayStoreHarness<'_> {
         ReplayStoreHarness { platform }
@@ -120,9 +126,11 @@ impl MemoryStoreHandle {
         config: StoreBackendConfig,
         probe: Arc<dyn RuntimeResourceProbe>,
     ) -> Result<Self> {
-        Ok(Self {
-            inner: StorePlatform::open_with_firmware_resource_probe(config, probe)?,
-        })
+        #[cfg(not(feature = "target-esp"))]
+        let inner = StorePlatform::open_with_firmware_resource_probe(config, Some(probe))?;
+        #[cfg(feature = "target-esp")]
+        let inner = StorePlatform::open_with_firmware_resource_probe(config, probe)?;
+        Ok(Self { inner })
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -132,12 +140,12 @@ impl MemoryStoreHandle {
         })
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub fn from_nonproduction_store_platform(inner: StorePlatform) -> Self {
         Self { inner }
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub fn prepare_for_nonproduction_harness(
         config: StoreBackendConfig,
     ) -> Result<NonproductionStorePreparation> {
@@ -151,25 +159,24 @@ impl MemoryStoreHandle {
 
     /// Check the native database and governed records in a read-only transaction.
     /// This entry point also works when a damaged root prevents an ordinary mount.
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
     pub fn verify_sqlite(config: &StoreBackendConfig) -> Result<SqliteVerificationReport> {
-        StorePlatform::verify_sqlite(config)
+        StorePlatform::verify_sqlite_offline(config)
     }
 
     /// Offline compaction of a verified SQLite store. All SDK handles must
-    /// be released and independent clients excluded by the host. This only
-    /// verifies the current file. Archive reclamation batches commit before
-    /// publication. On failure, see [`crate::SqliteCompactionReport::reclaimed_before_error`].
-    #[cfg(feature = "sqlite-store")]
+    /// be released and independent clients excluded by the host. This verifies
+    /// the current file, drains WAL frames, and atomically replaces the main file.
+    #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
     pub fn compact_sqlite(config: &StoreBackendConfig) -> Result<crate::SqliteCompactionReport> {
-        StorePlatform::compact_sqlite(config)
+        StorePlatform::compact_sqlite_offline(config)
     }
 
     /// Rebuild proven derived data in one admitted transaction and reverify it.
     /// An unresolved finding leaves the original Store intact.
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
     pub fn repair_sqlite(config: &StoreBackendConfig) -> Result<SqliteRepairOutcome> {
-        StorePlatform::repair_sqlite(config)
+        StorePlatform::repair_sqlite_offline(config)
     }
 
     pub fn open_report(&self) -> &StoreOpenReport {
@@ -210,7 +217,7 @@ impl MemoryStoreHandle {
         self.inner.capacity()
     }
 
-    #[cfg(any(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
+    #[cfg(not(feature = "target-esp"))]
     pub(crate) fn platform(&self) -> &StorePlatform {
         &self.inner
     }
@@ -224,20 +231,20 @@ impl MemoryStoreHandle {
         Self { inner }
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
-    pub fn export_replay_snapshot(&self) -> Result<crate::store_internal::StoreSnapshot> {
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
+    pub fn export_replay_snapshot(&self) -> Result<crate::storage::types::StoreSnapshot> {
         self.inner.export_store_snapshot()
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub fn import_replay_snapshot(
         &self,
-        snapshot: &crate::store_internal::StoreSnapshot,
+        snapshot: &crate::storage::types::StoreSnapshot,
     ) -> Result<()> {
         self.inner.import_store_snapshot(snapshot)
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub fn replay_harness(&self) -> ReplayStoreHarness<'_> {
         ReplayStoreHarness::new(&self.inner)
     }
@@ -491,7 +498,7 @@ impl RuntimeMetricEventAccumulator {
 #[cfg(all(test, not(feature = "target-esp")))]
 mod runtime_metric_event_acquisition_tests {
     use super::*;
-    use crate::store_internal::{MemoryStoreEventKind, StoreEventScope};
+    use crate::storage::types::{MemoryStoreEventKind, StoreEventScope};
 
     fn event(event_id: &str, timestamp: u64) -> MemoryStoreEvent {
         MemoryStoreEvent::new(
@@ -618,11 +625,13 @@ mod runtime_metric_event_acquisition_tests {
             profile: crate::ProfileId,
             events: &[MemoryStoreEvent],
         ) {
-            let config = StoreBackendConfig::sqlite(path, profile).unwrap();
+            let config = StoreBackendConfig::sqlite(path, profile)
+                .unwrap()
+                .with_sqlite_journal_mode(SqliteJournalMode::DeleteStrict);
             drop(StorePlatform::open(config).unwrap());
             let mut connection = Connection::open(path).unwrap();
             let tx = connection.transaction().unwrap();
-            tx.execute("DELETE FROM bm_event_log", []).unwrap();
+            tx.execute("DELETE FROM bm_events", []).unwrap();
             for event in events {
                 insert_raw(&tx, &event.event_id, &serde_json::to_string(event).unwrap());
             }
@@ -632,7 +641,8 @@ mod runtime_metric_event_acquisition_tests {
         fn insert_raw(connection: &Connection, id: &str, raw: &str) {
             connection
                 .execute(
-                    "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
+                    "INSERT INTO bm_events(event_id, memory_space_id, subject_id, kind, payload_json) \
+                     VALUES (?1, 'default', 'system', 'runtime_lifecycle', ?2)",
                     (id, raw),
                 )
                 .unwrap();
@@ -645,6 +655,9 @@ mod runtime_metric_event_acquisition_tests {
                 StoreBackendConfig::in_memory(profile).expect("in-memory config"),
             )
             .expect("open platform");
+            platform
+                .append_event(event("primary-open", 1))
+                .expect("seed primary event");
             let current = platform.read_events().expect("current events");
             assert_eq!(current.len(), 1);
             let external_root = metric_store_root("duplicate");
@@ -745,6 +758,9 @@ mod runtime_metric_event_acquisition_tests {
                 StoreBackendConfig::in_memory(profile).expect("in-memory config"),
             )
             .expect("open platform");
+            platform
+                .append_event(event("primary-conflict", 1))
+                .expect("seed primary event");
             let root = metric_store_root("conflict");
             let mut conflicting = platform.read_events().expect("primary events")[0].clone();
             conflicting.timestamp_unix_secs = conflicting.timestamp_unix_secs.saturating_add(1);
@@ -869,16 +885,15 @@ mod runtime_metric_event_acquisition_tests {
 
             let old_manifest_root = metric_store_root("old-manifest");
             write_metric_event_store(&old_manifest_root, profile, &[]);
-            Connection::open(&old_manifest_root).unwrap().execute(
-            "UPDATE bm_schema SET manifest_json = json_set(manifest_json, '$.schema_version', 0)", [],
-        ).unwrap();
+            Connection::open(&old_manifest_root)
+                .unwrap()
+                .execute("UPDATE bm_meta SET schema_version = 0 WHERE id = 1", [])
+                .unwrap();
             let error = StorePlatform::read_sqlite_metric_events(&old_manifest_root, capacity)
                 .err()
                 .expect("old manifest schema must fail closed");
-            assert_eq!(error.stage(), "sqlite_store_schema");
-            assert!(error
-                .to_string()
-                .contains("SQLite schema columns do not match the manifest"));
+            assert_eq!(error.stage(), "runtime_metrics_event_store");
+            assert!(error.to_string().contains("unsupported SQLite schema"));
 
             for root in [corrupt_root, old_event_root, old_manifest_root] {
                 std::fs::remove_file(root).expect("remove event store");

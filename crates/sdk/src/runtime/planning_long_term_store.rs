@@ -382,14 +382,14 @@ impl LongTermRootClosure {
     fn seed_preconditions(&self, plan: &mut MemoryStoreMutationPlan) {
         for (key, value) in &self.head_values {
             plan.preconditions.push(json_precondition(
-                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 key,
                 Some(value.clone()),
             ));
         }
         for (key, value) in &self.material_values {
             plan.preconditions.push(json_precondition(
-                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                 key,
                 Some(value.clone()),
             ));
@@ -412,10 +412,10 @@ fn load_long_term_root_closure(
     let scope_key =
         long_term_version_scope_manifest_key(env.memory_space_id, env.factual_owner_id)?;
     let scope_docs = store_platform.read_json_docs_by_keys(
-        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
         std::slice::from_ref(&scope_key),
     )?;
-    let previous_scope_value = scope_docs.first().map(|doc| doc.value.clone());
+    let previous_scope_value = scope_docs.first().map(|(_, value)| value.clone());
     let previous_scope = previous_scope_value
         .clone()
         .map(serde_json::from_value::<LongTermMemoryVersionScopeManifest>)
@@ -453,17 +453,17 @@ fn load_long_term_root_closure(
         .map(|binding| binding.head_physical_key.clone())
         .collect::<Vec<_>>();
     let head_docs = store_platform.read_json_docs_by_keys(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &head_keys,
     )?;
     let head_values = head_docs
         .iter()
-        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     let heads = head_docs
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<LongTermMemoryHeadManifest>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryHeadManifest>(value)
                 .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -488,17 +488,17 @@ fn load_long_term_root_closure(
         })
         .collect::<Result<Vec<_>>>()?;
     let material_docs = store_platform.read_json_docs_by_keys(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         &material_keys,
     )?;
     let material_values = material_docs
         .iter()
-        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     let materials = material_docs
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(value)
                 .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -523,12 +523,12 @@ fn load_long_term_root_closure(
     }
     let control_revision_values = control_revision_docs
         .iter()
-        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     let control_revisions = control_revision_docs
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<bm_core::memory::LongTermMemoryControlRevision>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<bm_core::memory::LongTermMemoryControlRevision>(value)
                 .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -732,7 +732,7 @@ fn admit_advance_transition_refs(
     after: &LongTermMemoryEntry,
     transition: &mut PlanningLongTermTransitionIntent,
     staged_evidence_refs: &mut BTreeMap<String, Vec<bm_core::memory::GovernedOwnerRevisionRef>>,
-    preconditions: &mut Vec<StoreJsonPrecondition>,
+    preconditions: &mut Vec<Precondition>,
 ) -> Result<()> {
     let mut refs_already_admitted = false;
     if transition.operation == bm_core::memory::LongTermControlOperation::Refresh {
@@ -838,24 +838,24 @@ fn plan_long_term_create_intent(
         ));
     }
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         &material_key,
         None,
     ));
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &head_key,
         None,
     ));
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         material_key,
         id.clone(),
         &material,
         MemoryStoreEventKind::MemoryWrite,
     )?);
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         head_key,
         id,
         &head,
@@ -973,17 +973,17 @@ fn plan_long_term_supersede_intent(
     let successor_head_key =
         long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &successor_ref)?;
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &predecessor_head_key,
         closure.head_values.get(&predecessor_head_key).cloned(),
     ));
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &successor_head_key,
         None,
     ));
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         &successor_material_key,
         None,
     ));
@@ -1012,21 +1012,21 @@ fn plan_long_term_supersede_intent(
         manifest_revision: 1,
     };
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         successor_material_key,
         after.id.clone(),
         &successor,
         MemoryStoreEventKind::MemoryWrite,
     )?);
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         predecessor_head_key,
         before.id.clone(),
         &terminal_head,
         MemoryStoreEventKind::MemoryWrite,
     )?);
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         successor_head_key,
         after.id.clone(),
         &successor_head,
@@ -1141,12 +1141,12 @@ fn plan_long_term_same_owner_advance_intent(
         &previous_head.owner_ref,
     )?;
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &head_key,
         closure.head_values.get(&head_key).cloned(),
     ));
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         &successor_key,
         None,
     ));
@@ -1156,7 +1156,7 @@ fn plan_long_term_same_owner_advance_intent(
         None,
     ));
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         successor_key,
         after.id.clone(),
         &successor,
@@ -1185,7 +1185,7 @@ fn plan_long_term_same_owner_advance_intent(
     closure.transition_bindings.push(binding);
     closure.heads[head_index] = next_head.clone();
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         head_key,
         after.id.clone(),
         &next_head,
@@ -1280,7 +1280,7 @@ fn plan_long_term_terminal_intent(
     let head_key =
         long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &owner_ref)?;
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &head_key,
         closure.head_values.get(&head_key).cloned(),
     ));
@@ -1292,7 +1292,7 @@ fn plan_long_term_terminal_intent(
             "long_term_head_manifest",
         )?;
         plan.mutations.push(planned_json_put(
-            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
             head_key,
             before.id.clone(),
             &terminal_head,
@@ -1325,21 +1325,20 @@ fn plan_long_term_terminal_intent(
                 )
             })?;
         plan.preconditions.push(json_precondition(
-            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
             &material_key,
             Some(material_value),
         ));
-        plan.mutations.push(StoreMutation::delete_json(
-            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-            material_key,
-            MemoryStoreEventKind::MemoryDelete,
-        ));
+        plan.mutations.push(Mutation::DeleteJson {
+            namespace: crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE
+                .to_string(),
+            key: material_key,
+        });
     }
-    plan.mutations.push(StoreMutation::delete_json(
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        head_key,
-        MemoryStoreEventKind::MemoryDelete,
-    ));
+    plan.mutations.push(Mutation::DeleteJson {
+        namespace: crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+        key: head_key,
+    });
     closure.heads.remove(head_index);
     closure
         .materials
@@ -1386,23 +1385,24 @@ fn finalize_long_term_root_closure(
         transition_bindings,
     )?;
     plan.preconditions.push(json_precondition(
-        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
         &closure.scope_key,
         closure.previous_scope_value,
     ));
     plan.mutations.push(planned_json_put(
-        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
         closure.scope_key,
         format!("{}:{}", env.memory_space_id, env.factual_owner_id),
         &next_scope,
         MemoryStoreEventKind::MemoryWrite,
     )?);
-    let (perception_root_mutations, perception_root_preconditions) =
-        store_platform.plan_perception_long_term_root_edges(&plan.mutations)?;
+    let (perception_root_mutations, perception_root_preconditions) = store_platform
+        .perception_store()
+        .plan_perception_long_term_root_edges(&plan.mutations)?;
     plan.mutations.extend(perception_root_mutations);
     plan.preconditions.extend(perception_root_preconditions);
     let mut normalized_preconditions = Vec::new();
-    merge_json_preconditions(&mut normalized_preconditions, plan.preconditions)?;
+    merge_all_preconditions(&mut normalized_preconditions, plan.preconditions)?;
     plan.preconditions = normalized_preconditions;
     Ok(plan)
 }
@@ -1800,7 +1800,7 @@ pub(super) fn plan_owner_writes(
     let has_bound_audit = plan.mutations.iter().any(|mutation| {
         matches!(
             mutation,
-            StoreMutation::PutJson { namespace, .. }
+            Mutation::PutJson { namespace, .. }
                 if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE
         )
     });
@@ -1869,7 +1869,7 @@ pub(super) fn read_runtime_skill_scope_snapshot(
     }
     let manifest_key = runtime_skill_scope_manifest_key(memory_space_id, owning_scope)?;
     let manifest_docs = store_platform.read_json_docs_by_keys(
-        crate::store_internal::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
         std::slice::from_ref(&manifest_key),
     )?;
     if manifest_docs.len() > 1 {
@@ -1878,7 +1878,7 @@ pub(super) fn read_runtime_skill_scope_snapshot(
             "runtime skill scope manifest address returned duplicate documents",
         ));
     }
-    let previous_manifest_value = manifest_docs.first().map(|doc| doc.value.clone());
+    let previous_manifest_value = manifest_docs.first().map(|(_, value)| value.clone());
     let previous_manifest = previous_manifest_value
         .clone()
         .map(serde_json::from_value::<RuntimeSkillScopeManifest>)
@@ -1895,7 +1895,7 @@ pub(super) fn read_runtime_skill_scope_snapshot(
         })
         .unwrap_or_default();
     let owner_docs = store_platform.read_json_docs_by_keys(
-        crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE,
+        crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE,
         &owner_keys,
     )?;
     if owner_docs.len() != owner_keys.len() {
@@ -1906,12 +1906,12 @@ pub(super) fn read_runtime_skill_scope_snapshot(
     }
     let owner_values = owner_docs
         .iter()
-        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     let existing_records = owner_docs
         .into_iter()
-        .map(|doc| {
-            serde_json::from_value::<RuntimeSkillOwnerRecord>(doc.value)
+        .map(|(_, value)| {
+            serde_json::from_value::<RuntimeSkillOwnerRecord>(value)
                 .map_err(|error| Error::config("runtime_skill_scope_read", error.to_string()))
         })
         .collect::<Result<Vec<_>>>()?;

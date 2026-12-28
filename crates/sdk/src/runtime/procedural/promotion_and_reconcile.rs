@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use crate::runtime::scoped_adapters::ScopedStoragePlatform;
 
 impl MemoryRuntime {
     pub(in super::super) fn build_post_turn_learning_evidence(
@@ -143,6 +144,7 @@ impl MemoryRuntime {
             Some(
                 self.config
                     .store_platform
+                    .procedural_store()
                     .post_turn_learning_input_commitment(
                         &self.config.memory_space_id,
                         &request.turn,
@@ -197,6 +199,7 @@ impl MemoryRuntime {
         let store = &self.config.store_platform;
         if let Some(receipt) = &evidence.selection_receipt {
             store
+                .procedural_store()
                 .verify_procedural_selection_receipt(receipt)
                 .map_err(|_| feedback_error(Key::ReceiptInvalid))?;
             if receipt.identity.memory_space_id != evidence.memory_space_id
@@ -384,12 +387,12 @@ impl MemoryRuntime {
                 );
                 let key =
                     agent_tool_experience_head_key(&evidence.memory_space_id, &scope, &owner)?;
-                let head = store
+                let (_, head_value) = store
                     .read_json_docs_by_keys(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, &[key])?
                     .pop()
                     .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
                 let head: AgentToolExperienceOwnerHeadV3 =
-                    bm_core::compact_runtime::json::from_value(head.value)
+                    bm_core::compact_runtime::json::from_value(head_value)
                         .map_err(|_| feedback_error(Key::RepairRequired))?;
                 if head.state == bm_core::skills::AgentToolExperienceHeadStateV3::Tombstoned
                     || head.current_revision != selected.experience_revision
@@ -492,9 +495,11 @@ impl MemoryRuntime {
                 crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
             ));
         }
-        let producer =
-            crate::store_internal::procedural_feedback::read_authorized_procedural_evidence(
-                &self.config.store_platform,
+        let producer = self
+            .config
+            .store_platform
+            .procedural_store()
+            .read_authorized_procedural_evidence(
                 evidence,
                 &bm_core::memory::ProceduralProducerScopeV1 {
                     memory_space_id: job.feedback_source()?.identity.memory_space_id.clone(),
@@ -522,6 +527,7 @@ impl MemoryRuntime {
         if let Some(receipt) = &evidence.selection_receipt {
             self.config
                 .store_platform
+                .procedural_store()
                 .verify_procedural_selection_receipt(receipt)
                 .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::ReceiptInvalid))?;
         }
@@ -559,21 +565,21 @@ impl MemoryRuntime {
                     }
                 }
             };
-        merge_json_preconditions(&mut planned.preconditions, source_preconditions)?;
-        merge_json_preconditions(
+        merge_all_preconditions(&mut planned.preconditions, source_preconditions)?;
+        merge_all_preconditions(
             &mut planned.preconditions,
-            vec![StoreJsonPrecondition::Exact {
-                namespace: crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
+            vec![Precondition::JsonExact {
+                namespace: crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
                 key: producer.head.binding_key.clone(),
-                value: bm_core::compact_runtime::json::to_value(&producer.head).map_err(|_| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                })?,
+                expected: bm_core::compact_runtime::json::to_value(&producer.head).map_err(
+                    |_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired),
+                )?,
             }],
         )?;
         let store = &self.config.store_platform;
         let turn_fence =
-            crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
-                store,
+            crate::runtime::transcript_store::catalog_state::TranscriptTurnCasFence::load_settled(
+                store.storage(),
                 &key,
                 &job.feedback_source()?.identity.mounted_subject_id,
                 &job.feedback_source()?.identity.turn_id,
@@ -587,24 +593,22 @@ impl MemoryRuntime {
                 "canonical transcript changed before completion",
             ));
         }
-        merge_json_preconditions(
+        merge_all_preconditions(
             &mut planned.preconditions,
             vec![turn_fence.into_exact_precondition()],
         )?;
-        let method_preconditions =
-            crate::store_internal::procedural_feedback::method_application_preconditions(
-                store,
-                job,
-                &planned.mutations,
-                &planned.owner_bindings,
-                &planned.preconditions,
-                &self.runtime_budget(),
-                now_secs,
-            )?;
-        merge_json_preconditions(&mut planned.preconditions, method_preconditions)?;
+        let method_preconditions = store.procedural_store().method_application_preconditions(
+            job,
+            &planned.mutations,
+            &planned.owner_bindings,
+            &planned.preconditions,
+            store.capacity(),
+            now_secs,
+        )?;
+        merge_all_preconditions(&mut planned.preconditions, method_preconditions)?;
         complete_procedural_feedback_job(
-            store,
-            self.memory_write_transaction_scope(),
+            store.storage(),
+            &self.memory_write_transaction_scope(),
             &self.runtime_budget(),
             ProceduralFeedbackCompletionInput {
                 job_id: job.job_id.clone(),
@@ -698,7 +702,7 @@ impl MemoryRuntime {
         // same source. Preserve one exact CAS per address; divergent snapshots
         // are evidence conflicts, never last-writer-wins conditions.
         let mut normalized_preconditions = Vec::new();
-        merge_json_preconditions(&mut normalized_preconditions, preconditions)
+        merge_all_preconditions(&mut normalized_preconditions, preconditions)
             .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
         Ok(ProceduralFeedbackApplicationPlan {
             mutations,
@@ -717,7 +721,7 @@ impl MemoryRuntime {
     fn collect_task_learning_feedback_preconditions(
         &self,
         evidence: &PostTurnLearningEvidenceV3,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         for feedback in &evidence.task_learning_feedback {
             let current = self
@@ -737,15 +741,15 @@ impl MemoryRuntime {
                 ));
             }
             let task_learning_key =
-                crate::store_internal::unified_transcript::scoped_task_learning_key(
+                crate::runtime::transcript_store::keys::scoped_task_learning_key(
                     &self.config.memory_space_id,
                     &self.config.subject_id,
                     &current.learning_id,
                 );
-            preconditions.push(StoreJsonPrecondition::Exact {
+            preconditions.push(Precondition::JsonExact {
                 namespace: "task_learning".to_owned(),
                 key: task_learning_key,
-                value: bm_core::compact_runtime::json::to_value(&current).map_err(|_| {
+                expected: bm_core::compact_runtime::json::to_value(&current).map_err(|_| {
                     feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?,
             });
@@ -755,7 +759,7 @@ impl MemoryRuntime {
 
     fn collect_agent_tool_feedback_updates(
         &self,
-        store: &StorePlatform,
+        store: &ScopedStoragePlatform,
         registries: &[AgentToolRegistrySnapshot],
         job: &ProceduralFeedbackJobV2,
         owning_scope: &AgentToolExperienceOwningScopeV1,
@@ -783,20 +787,20 @@ impl MemoryRuntime {
                     &reference.owner_revision.owner_ref,
                     reference.owner_revision.owner_revision,
                 )?;
-                let document = store
+                let (doc_key, doc_value) = store
                     .read_json_docs_by_keys(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, &[key])?
                     .pop()
                     .ok_or_else(|| {
                         feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                     })?;
                 let material: AgentToolExperienceRevisionMaterialV4 =
-                    bm_core::compact_runtime::json::from_value(document.value.clone()).map_err(
+                    bm_core::compact_runtime::json::from_value(doc_value.clone()).map_err(
                         |_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired),
                     )?;
-                source_preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: document.namespace,
-                    key: document.key,
-                    value: document.value,
+                source_preconditions.push(Precondition::JsonExact {
+                    namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_owned(),
+                    key: doc_key,
+                    expected: doc_value,
                 });
                 adopted_materials.insert(material.owner_ref.owner_id.clone(), material.clone());
                 Ok(material)
@@ -1009,7 +1013,7 @@ impl MemoryRuntime {
     #[allow(clippy::too_many_arguments)]
     fn plan_agent_tool_experience_updates(
         &self,
-        store: &StorePlatform,
+        store: &ScopedStoragePlatform,
         registries: &[AgentToolRegistrySnapshot],
         limits: &bm_core::budget::GovernedStateRuntimeBudget,
         job: &ProceduralFeedbackJobV2,
@@ -1017,8 +1021,8 @@ impl MemoryRuntime {
         collected: &mut CollectedToolFeedbackInputs,
         now_secs: u64,
     ) -> Result<(
-        Vec<StoreMutation>,
-        Vec<StoreJsonPrecondition>,
+        Vec<Mutation>,
+        Vec<Precondition>,
         Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>,
     )> {
         let memory_space_id = &job.feedback_source()?.identity.memory_space_id;
@@ -1029,9 +1033,9 @@ impl MemoryRuntime {
                 &[manifest_key],
             )?
             .pop()
-            .map(|doc| {
+            .map(|(_, value)| {
                 bm_core::compact_runtime::json::from_value::<AgentToolExperienceScopeManifestV1>(
-                    doc.value,
+                    value,
                 )
                 .map_err(|error| Error::config("procedural_feedback_planning", error.to_string()))
             })
@@ -1237,10 +1241,10 @@ impl MemoryRuntime {
                     })?;
                     collected
                         .source_preconditions
-                        .push(StoreJsonPrecondition::Exact {
+                        .push(Precondition::JsonExact {
                             namespace: AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_owned(),
                             key: head.physical_key.clone(),
-                            value: bm_core::compact_runtime::json::to_value(head).map_err(
+                            expected: bm_core::compact_runtime::json::to_value(head).map_err(
                                 |_| {
                                     feedback_error(
                                         crate::ProceduralLearningErrorKeyV1::RepairRequired,
@@ -1274,14 +1278,14 @@ impl MemoryRuntime {
     #[allow(clippy::too_many_arguments)]
     fn plan_runtime_skill_feedback_updates(
         &self,
-        store: &StorePlatform,
+        store: &ScopedStoragePlatform,
         limits: &bm_core::budget::GovernedStateRuntimeBudget,
         job: &ProceduralFeedbackJobV2,
         source_record: &bm_core::memory::TranscriptTurnRecord,
         evidence: &PostTurnLearningEvidenceV3,
         mut owner_bindings: Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>,
-        mutations: &mut Vec<StoreMutation>,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        mutations: &mut Vec<Mutation>,
+        preconditions: &mut Vec<Precondition>,
         now_secs: u64,
     ) -> Result<Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>> {
         let mut runtime_records = self.plan_runtime_promotions_from_accepted_experiences(
@@ -1326,10 +1330,10 @@ impl MemoryRuntime {
                     crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
                 ));
             }
-            preconditions.push(StoreJsonPrecondition::Exact {
-                namespace: crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE.to_owned(),
+            preconditions.push(Precondition::JsonExact {
+                namespace: crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE.to_owned(),
                 key: current.physical_key.clone(),
-                value: bm_core::compact_runtime::json::to_value(current).map_err(|_| {
+                expected: bm_core::compact_runtime::json::to_value(current).map_err(|_| {
                     feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?,
             });
@@ -1344,7 +1348,7 @@ impl MemoryRuntime {
                 .cloned()
                 .collect::<Vec<_>>();
             for reference in &current.lifecycle.usage_outcome.contributions {
-                let (ledger, doc) =
+                let (ledger, (doc_key, doc_value)) =
                     load_validated_feedback_ledger(store, &reference.source_job_id)?;
                 let contribution = ledger
                     .runtime_skill_contributions
@@ -1359,10 +1363,11 @@ impl MemoryRuntime {
                     ));
                 }
                 usage.push(contribution.clone());
-                preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: doc.namespace,
-                    key: doc.key,
-                    value: doc.value,
+                preconditions.push(Precondition::JsonExact {
+                    namespace: crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
+                        .to_owned(),
+                    key: doc_key,
+                    expected: doc_value,
                 });
             }
             let next = current.apply_usage_contributions(
@@ -1384,7 +1389,12 @@ impl MemoryRuntime {
                 mounted_subject_id: evidence.mounted_subject_id.clone(),
             };
             let plan = self.plan_runtime_skill_owner_records(&scope, runtime_records)?;
-            if !plan.blob_preconditions.is_empty() {
+            if plan.preconditions.iter().any(|p| {
+                matches!(
+                    p,
+                    Precondition::BlobExactSha256 { .. } | Precondition::BlobAbsent { .. }
+                )
+            }) {
                 return Err(feedback_error(
                     crate::ProceduralLearningErrorKeyV1::RepairRequired,
                 ));
@@ -1397,7 +1407,7 @@ impl MemoryRuntime {
 }
 
 fn read_agent_tool_experience_head_and_material(
-    store: &StorePlatform,
+    store: &ScopedStoragePlatform,
     memory_space_id: &str,
     owning_scope: &AgentToolExperienceOwningScopeV1,
     owner_ref: &GovernedMemoryOwnerRef,
@@ -1409,8 +1419,8 @@ fn read_agent_tool_experience_head_and_material(
     let previous_head = store
         .read_json_docs_by_keys(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, &[head_key])?
         .pop()
-        .map(|doc| {
-            bm_core::compact_runtime::json::from_value::<AgentToolExperienceOwnerHeadV3>(doc.value)
+        .map(|(_, value)| {
+            bm_core::compact_runtime::json::from_value::<AgentToolExperienceOwnerHeadV3>(value)
                 .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))
         })
         .transpose()?;
@@ -1427,7 +1437,7 @@ fn read_agent_tool_experience_head_and_material(
             let revision = head.retained_revisions.last().ok_or_else(|| {
                 feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
             })?;
-            let doc = store
+            let (_, doc_value) = store
                 .read_json_docs_by_keys(
                     AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
                     std::slice::from_ref(&revision.material_key),
@@ -1437,7 +1447,7 @@ fn read_agent_tool_experience_head_and_material(
                     feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?;
             let material: AgentToolExperienceRevisionMaterialV4 =
-                bm_core::compact_runtime::json::from_value(doc.value).map_err(|_| {
+                bm_core::compact_runtime::json::from_value(doc_value).map_err(|_| {
                     feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?;
             AgentToolExperienceHeadBindingV1::from_head_and_material(head, &material)?;
@@ -1449,7 +1459,7 @@ fn read_agent_tool_experience_head_and_material(
 
 fn build_agent_tool_owner_bindings(
     owner_revisions: Vec<bm_core::memory::GovernedOwnerRevisionRef>,
-    mutations: &[StoreMutation],
+    mutations: &[Mutation],
 ) -> Result<Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>> {
     owner_revisions
         .into_iter()
@@ -1457,7 +1467,7 @@ fn build_agent_tool_owner_bindings(
             let content_digest = mutations
                 .iter()
                 .find_map(|mutation| match mutation {
-                    StoreMutation::PutJson {
+                    Mutation::PutJson {
                         namespace, value, ..
                     } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
                         bm_core::compact_runtime::json::from_value::<
@@ -1486,35 +1496,35 @@ fn build_agent_tool_owner_bindings(
 }
 
 fn load_validated_feedback_ledger(
-    store: &StorePlatform,
+    store: &ScopedStoragePlatform,
     source_job_id: &str,
 ) -> Result<(
     bm_core::memory::ProceduralFeedbackApplicationLedgerV3,
-    crate::StoreSnapshotJsonDoc,
+    (String, serde_json::Value),
 )> {
-    let document = store
+    let (doc_key, doc_value) = store
         .read_json_docs_by_keys(
-            crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+            crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
             std::slice::from_ref(&source_job_id.to_string()),
         )?
         .pop()
         .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
     let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
-        bm_core::compact_runtime::json::from_value(document.value.clone())
+        bm_core::compact_runtime::json::from_value(doc_value.clone())
             .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
     ledger.validate()?;
-    Ok((ledger, document))
+    Ok((ledger, (doc_key, doc_value)))
 }
 
 fn merge_scoped_feedback_ledger(
-    store: &StorePlatform,
+    store: &ScopedStoragePlatform,
     job: &ProceduralFeedbackJobV2,
     source_job_id: &str,
     collected: &mut CollectedToolFeedbackInputs,
     include_tasks: bool,
 ) -> Result<()> {
     let identity = &job.feedback_source()?.identity;
-    let (ledger, document) = load_validated_feedback_ledger(store, source_job_id)?;
+    let (ledger, (doc_key, doc_value)) = load_validated_feedback_ledger(store, source_job_id)?;
     if ledger.job_id != source_job_id
         || ledger.identity.memory_space_id != identity.memory_space_id
         || ledger.identity.mounted_subject_id != identity.mounted_subject_id
@@ -1549,16 +1559,18 @@ fn merge_scoped_feedback_ledger(
     }
     collected
         .source_preconditions
-        .push(StoreJsonPrecondition::Exact {
-            namespace: document.namespace,
-            key: document.key,
-            value: document.value,
+        .push(Precondition::JsonExact {
+            namespace:
+                crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
+                    .to_owned(),
+            key: doc_key,
+            expected: doc_value,
         });
     Ok(())
 }
 
 fn resolve_agent_tool_update_contributions(
-    store: &StorePlatform,
+    store: &ScopedStoragePlatform,
     job: &ProceduralFeedbackJobV2,
     tool: &bm_core::memory::ProceduralProducerToolV1,
     body: &bm_core::skills::AgentToolExperienceBodyV1,
@@ -1692,7 +1704,7 @@ struct CollectedToolFeedbackInputs {
     updates: BTreeMap<String, ProceduralExperienceUpdate>,
     method_dispositions: Vec<bm_core::memory::ProceduralFeedbackMethodDispositionV1>,
     group_has_accepted_item: Vec<bool>,
-    source_preconditions: Vec<StoreJsonPrecondition>,
+    source_preconditions: Vec<Precondition>,
 }
 
 fn tally_feedback_group_outcomes(

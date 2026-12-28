@@ -461,10 +461,7 @@ impl MemoryRuntime {
             let store = &self.config.store_platform;
             let outcome = crate::learning::commit_under_governance_authority(authority, || {
                 store
-                    .commit_subject_soul_mutation_with_runtime_budget(
-                        soul_plan,
-                        &self.runtime_budget(),
-                    )
+                    .commit_subject_soul_mutation_governed(soul_plan, &self.runtime_budget())
                     .map_err(|error| {
                         Error::config(
                             "idle_self_runtime.subject_soul",

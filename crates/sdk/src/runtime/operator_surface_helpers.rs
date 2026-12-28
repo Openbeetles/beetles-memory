@@ -14,15 +14,6 @@ impl MemoryRuntime {
             operation,
             plan,
             self.runtime_skill_transaction_scope(&next.owning_scope)?,
-            |store, batch, conditions, budget, now| {
-                // A worker may advance the previous reconciliation while the operator
-                // edits. Derive the replacement job under the same writer as its CAS.
-                store.with_atomic_write(operation, |writer| {
-                    writer.commit_governed_memory_transaction_with_runtime_budget_at(
-                        batch, conditions, budget, now,
-                    )
-                })
-            },
         )?;
         Ok(())
     }
@@ -60,7 +51,7 @@ pub(super) fn plan_runtime_skill_owner_upserts(
     let mut plan = MemoryStoreMutationPlan::default();
     for (key, value) in &snapshot.owner_values {
         plan.preconditions.push(json_precondition(
-            crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE,
+            crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE,
             key,
             Some(value.clone()),
         ));
@@ -111,7 +102,7 @@ pub(super) fn plan_runtime_skill_owner_upserts(
                     ));
                 }
                 plan.preconditions.push(json_precondition(
-                    crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE,
+                    crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE,
                     &record.physical_key,
                     snapshot.owner_values.get(&record.physical_key).cloned(),
                 ));
@@ -124,14 +115,14 @@ pub(super) fn plan_runtime_skill_owner_upserts(
                     ));
                 }
                 plan.preconditions.push(json_precondition(
-                    crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE,
+                    crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE,
                     &record.physical_key,
                     None,
                 ));
             }
         }
         plan.mutations.push(planned_json_put(
-            crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE,
+            crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE,
             record.physical_key.clone(),
             record.owner_ref.owner_id.clone(),
             &record,
@@ -161,12 +152,12 @@ pub(super) fn plan_runtime_skill_owner_upserts(
         max_owners_per_scope,
     )?;
     plan.preconditions.push(json_precondition(
-        crate::store_internal::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
         &snapshot.manifest_key,
         snapshot.manifest_value,
     ));
     plan.mutations.push(planned_json_put(
-        crate::store_internal::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+        crate::runtime::recall_store::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
         snapshot.manifest_key,
         format!("{memory_space_id}:{owning_scope:?}"),
         &next_manifest,
@@ -185,8 +176,8 @@ pub(super) fn runtime_skill_owner_mutation_count(plan: &MemoryStoreMutationPlan)
         .filter(|mutation| {
             matches!(
                 mutation,
-                StoreMutation::PutJson { namespace, .. }
-                    if namespace == crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE
+                Mutation::PutJson { namespace, .. }
+                    if namespace == crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE
             )
         })
         .count()
@@ -367,11 +358,10 @@ pub(super) fn plan_control_writes(
                     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                     &policy_id,
                 )?;
-                let mutation = StoreMutation::delete_json(
-                    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+                let mutation = Mutation::DeleteJson {
+                    namespace: LONG_TERM_GOVERNANCE_POLICY_NAMESPACE.to_string(),
                     key,
-                    MemoryStoreEventKind::MemoryPolicy,
-                );
+                };
                 (
                     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                     policy_id,
@@ -429,42 +419,35 @@ pub(super) fn planned_json_put<T: serde::Serialize>(
     key: String,
     _record_key: String,
     value: &T,
-    event_kind: MemoryStoreEventKind,
-) -> Result<StoreMutation> {
-    Ok(StoreMutation::put_json(
-        namespace,
+    _event_kind: MemoryStoreEventKind,
+) -> Result<Mutation> {
+    Ok(Mutation::PutJson {
+        namespace: namespace.to_string(),
         key,
-        serde_json::to_value(value)
+        value: serde_json::to_value(value)
             .map_err(|error| Error::config("long_term_control_plan", error.to_string()))?,
-        event_kind,
-    ))
+    })
 }
 
 pub(super) fn long_term_extraction_state_mutation(
     chat_id: &str,
     previous: Option<&LongTermMemoryExtractionState>,
     next: &LongTermMemoryExtractionState,
-) -> Result<Option<StoreMutation>> {
+) -> Result<Option<Mutation>> {
     if previous == Some(next) {
         return Ok(None);
     }
     if next == &LongTermMemoryExtractionState::default() {
-        return Ok(Some(StoreMutation::DeleteJson {
+        return Ok(Some(Mutation::DeleteJson {
             namespace: "long_term_extraction_state".to_string(),
             key: chat_id.to_string(),
-            event_kind: MemoryStoreEventKind::MemoryDelete,
-            plane: "long_term_extraction_state".to_string(),
-            record_key: chat_id.to_string(),
         }));
     }
-    Ok(Some(StoreMutation::PutJson {
+    Ok(Some(Mutation::PutJson {
         namespace: "long_term_extraction_state".to_string(),
         key: chat_id.to_string(),
         value: serde_json::to_value(next)
             .map_err(|error| Error::config("long_term_extraction_state", error.to_string()))?,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: "long_term_extraction_state".to_string(),
-        record_key: chat_id.to_string(),
     }))
 }
 
@@ -895,7 +878,7 @@ impl MemoryRuntimeBuilder {
             )
         })?;
         let memory_space_id = default_memory_space_id(&identity.owner_id);
-        let observed = store_platform.read_subject_authority(&memory_space_id)?;
+        let observed = store_platform.subject_authority_root(&memory_space_id)?;
         let mut subject_registry = match (observed.as_ref(), self.subject_registry) {
             (Some(root), Some(expected)) if root.registry != expected => {
                 return Err(Error::conflict(
@@ -981,7 +964,7 @@ impl MemoryRuntimeBuilder {
         .with_memory_space(memory_space_id.clone())
         .with_subject(subject_id.clone())
         .with_conversation(scope.conversation_id_or_chat_id().to_string());
-        let store_platform = store_platform.with_runtime_event_scope(runtime_event_scope);
+        let store_platform = store_platform.with_scope(runtime_event_scope);
         let mount = store_platform.open_report();
         let initialize_on_mount = mount.mount_mode != crate::StoreMountMode::ReadOnlyCapacity
             && !mount.sqlite.is_some_and(|sqlite| !sqlite.created);
@@ -1053,12 +1036,15 @@ impl MemoryRuntimeBuilder {
             .map_err(|error| Error::config(error.stage(), error.to_string()))?;
         let procedural_selection_signer = Arc::new(std::sync::OnceLock::new());
         if capabilities.procedural_learning.selection_receipt.visible {
-            if let Some(signer) = store_platform.selection_signer_for_mount(
-                &memory_space_id,
-                clock.now_secs(),
-                &runtime_budget,
-                initialize_on_mount,
-            )? {
+            if let Some(signer) = store_platform
+                .procedural_store()
+                .selection_signer_for_mount(
+                    &memory_space_id,
+                    clock.now_secs(),
+                    &runtime_budget,
+                    initialize_on_mount,
+                )?
+            {
                 let _ = procedural_selection_signer.set(signer);
             }
         }

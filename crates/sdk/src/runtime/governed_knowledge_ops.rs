@@ -1,10 +1,11 @@
 use super::*;
 pub(super) mod ownership;
-use crate::store_internal::schema::{
-    GovernedEvidenceOwnerClaimBinding, GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+use crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE;
+use crate::runtime::recall_store::{
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
     LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
 };
+use crate::runtime::GovernedEvidenceOwnerClaimBinding;
 
 fn read_evidence_claim_manifests_for_subjects(
     store: &StorePlatform,
@@ -22,8 +23,8 @@ fn read_evidence_claim_manifests_for_subjects(
         store.read_json_docs_by_keys(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, &keys)?;
     let max_entries = store.capacity().kv_max_entries;
     let mut manifests = Vec::with_capacity(docs.len());
-    for doc in docs {
-        let manifest = serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(doc.value)
+    for (_, value) in docs {
+        let manifest = serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(value)
             .map_err(|error| Error::config("evidence_document_list", error.to_string()))?;
         if !subject_ids
             .iter()
@@ -84,7 +85,7 @@ fn read_json_docs_chunked(
     store: &StorePlatform,
     namespace: &str,
     keys: &[String],
-) -> Result<Vec<crate::StoreSnapshotJsonDoc>> {
+) -> Result<Vec<(String, serde_json::Value)>> {
     let mut docs = Vec::with_capacity(keys.len());
     for chunk in keys.chunks(64) {
         docs.extend(store.read_json_docs_by_keys(namespace, chunk)?);
@@ -549,7 +550,7 @@ impl MemoryRuntime {
             &self.config.memory_space_id,
             &self.config.memory_space_id,
         )?;
-        let Some(scope_doc) = store
+        let Some((_, scope_value)) = store
             .read_json_docs_by_keys(
                 LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
                 std::slice::from_ref(&scope_key),
@@ -566,7 +567,7 @@ impl MemoryRuntime {
             });
         };
         let scope_manifest = serde_json::from_value::<LongTermMemoryVersionScopeManifest>(
-            scope_doc.value,
+            scope_value,
         )
         .map_err(|error| Error::config("evidence_dependent_reconcile", error.to_string()))?;
         let head_keys = scope_manifest
@@ -577,10 +578,11 @@ impl MemoryRuntime {
         let head_docs =
             read_json_docs_chunked(store, LONG_TERM_HEAD_MANIFEST_NAMESPACE, &head_keys)?;
         let mut active_material_keys = Vec::new();
-        for doc in head_docs {
-            let head = serde_json::from_value::<LongTermMemoryHeadManifest>(doc.value).map_err(
-                |error| Error::config("evidence_dependent_reconcile", error.to_string()),
-            )?;
+        for (_, value) in head_docs {
+            let head =
+                serde_json::from_value::<LongTermMemoryHeadManifest>(value).map_err(|error| {
+                    Error::config("evidence_dependent_reconcile", error.to_string())
+                })?;
             if head.terminal_transition_ref.is_some() {
                 continue;
             }
@@ -619,11 +621,10 @@ impl MemoryRuntime {
         let now_secs = self.config.clock.now_secs();
         let mut scanned_long_term_records = 0usize;
         let mut all_drifted_ids = Vec::new();
-        for doc in material_docs {
-            let material = serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
-                .map_err(|error| {
-                    Error::config("evidence_dependent_reconcile", error.to_string())
-                })?;
+        for (_, value) in material_docs {
+            let material = serde_json::from_value::<LongTermMemoryVersionMaterial>(value).map_err(
+                |error| Error::config("evidence_dependent_reconcile", error.to_string()),
+            )?;
             if self.subject_visibility_decision_for_subject(
                 &material.subject_visibility,
                 mounted_subject_id,

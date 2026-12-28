@@ -1,16 +1,17 @@
 //! Governed evidence address-closure and lifecycle-event post-image validators.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::memory::{
     governed_evidence_source_ref_from_document, scoped_governed_evidence_document_key,
     validate_governed_evidence_document, GovernedEvidenceDocument, GovernedMemoryOwnerPlane,
-    GovernedMemoryOwnerRef,
+    GovernedMemoryOwnerRef, MemoryLongTermGovernancePolicy, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleOperation, RuntimeLifecycleTrigger,
 };
 use bm_core::{Error, Result};
+use serde_json::Value;
 
 use crate::runtime::recall_store::manifests::{
     governed_evidence_source_claim_manifest_key, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
@@ -309,4 +310,150 @@ pub(crate) fn validate_evidence_lifecycle_closure_in_batch(
             "evidence owner lifecycle AppendEvent is not exactly bound to the transaction",
         ))
     }
+}
+
+/// Verifies all 5 `Precondition` variants against a snapshot before closures/post-image checks run.
+pub(crate) fn verify_preconditions_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    preconditions: &[Precondition],
+) -> Result<()> {
+    const PRECONDITION_STAGE: &str = "memory_write_transaction_precondition_failed";
+    for pre in preconditions {
+        match pre {
+            Precondition::JsonAbsent { namespace, key } => {
+                if snap.get_json(namespace, key)?.is_some() {
+                    return Err(Error::conflict(
+                        PRECONDITION_STAGE,
+                        format!(
+                            "precondition failed: json key already exists ({namespace}, {key})"
+                        ),
+                    ));
+                }
+            }
+            Precondition::JsonExact {
+                namespace,
+                key,
+                expected,
+            } => {
+                if snap.get_json(namespace, key)?.as_ref() != Some(expected) {
+                    return Err(Error::conflict(
+                        PRECONDITION_STAGE,
+                        format!("precondition failed: json value mismatch ({namespace}, {key})"),
+                    ));
+                }
+            }
+            Precondition::JsonPrefixCount {
+                namespace,
+                prefix,
+                expected_count,
+            } => {
+                let actual = snap
+                    .list_json_keys_prefix_window(
+                        namespace,
+                        prefix,
+                        None,
+                        expected_count.saturating_add(1),
+                    )?
+                    .len();
+                if actual != *expected_count {
+                    return Err(Error::conflict(
+                        PRECONDITION_STAGE,
+                        format!(
+                            "precondition failed: json prefix count mismatch ({namespace}, {prefix})"
+                        ),
+                    ));
+                }
+            }
+            Precondition::BlobAbsent { namespace, key } => {
+                if snap.get_blob(namespace, key)?.is_some() {
+                    return Err(Error::conflict(
+                        PRECONDITION_STAGE,
+                        format!(
+                            "precondition failed: blob key already exists ({namespace}, {key})"
+                        ),
+                    ));
+                }
+            }
+            Precondition::BlobExactSha256 {
+                namespace,
+                key,
+                expected_sha256,
+            } => {
+                let actual = snap
+                    .get_blob(namespace, key)?
+                    .map(|bytes| crate::storage::backend::sha256_bytes(&bytes));
+                if actual.as_ref() != Some(expected_sha256) {
+                    return Err(Error::conflict(
+                        PRECONDITION_STAGE,
+                        format!("precondition failed: blob digest mismatch ({namespace}, {key})"),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Enforces logical identity uniqueness for all surviving `LONG_TERM_GOVERNANCE_POLICY_NAMESPACE` entries.
+pub(crate) fn validate_unique_governance_policies_in_batch(
+    snap: &dyn StorageSnapshot,
+    batch: &WriteBatch,
+) -> Result<()> {
+    let policy_mutated = batch.mutations.iter().any(|m| match m {
+        Mutation::PutJson { namespace, .. }
+        | Mutation::DeleteJson { namespace, .. }
+        | Mutation::DeleteJsonIfPresent { namespace, .. } => {
+            namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
+        }
+        _ => false,
+    });
+    if !policy_mutated {
+        return Ok(());
+    }
+    let mut after: BTreeMap<String, Value> = snap
+        .list_json_prefix(LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, "")?
+        .into_iter()
+        .collect();
+    for mutation in &batch.mutations {
+        match mutation {
+            Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } if namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => {
+                after.insert(key.clone(), value.clone());
+            }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE =>
+            {
+                after.remove(key);
+            }
+            _ => {}
+        }
+    }
+    let mut identities = BTreeSet::new();
+    for value in after.values() {
+        let policy: MemoryLongTermGovernancePolicy =
+            bm_core::compact_runtime::json::from_value_ref(value)
+                .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
+        let identity = bm_core::compact_runtime::json::to_string(&(
+            &policy.memory_space_id,
+            &policy.kind,
+            &policy.selector,
+            &policy.duration,
+            &policy.expires_at,
+        ))
+        .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
+        if !identities.insert(identity) {
+            return Err(Error::storage(
+                "memory_write_transaction_commit_failed",
+                Error::conflict(
+                    "long_term_policy_duplicate",
+                    "policy logical identity is already present",
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

@@ -2,7 +2,7 @@
 //! an exact perception episode source. No assistant reply is extracted here.
 
 use super::*;
-use crate::store_internal::perception::{
+use crate::runtime::perception_store::{
     perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PerceptionTurnEpisodeIntakeV1,
     PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
 };
@@ -76,7 +76,7 @@ impl MemoryRuntime {
             &source.episode_id,
         )?;
         if !platform
-            .read_known_json_docs(
+            .read_json_docs_by_keys(
                 PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
                 std::slice::from_ref(&key),
             )?
@@ -84,8 +84,8 @@ impl MemoryRuntime {
         {
             return Ok(false);
         }
-        let document = platform
-            .read_known_json_docs(PERCEPTION_EPISODE_NAMESPACE, std::slice::from_ref(&key))?
+        let (_, doc_value) = platform
+            .read_json_docs_by_keys(PERCEPTION_EPISODE_NAMESPACE, std::slice::from_ref(&key))?
             .into_iter()
             .next()
             .ok_or_else(|| {
@@ -95,7 +95,7 @@ impl MemoryRuntime {
                 )
             })?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(document.value)
+            bm_core::compact_runtime::json::from_value(doc_value)
                 .map_err(|error| Error::config("visual_long_term_source", error.to_string()))?;
         if episode.source_ref()? != *source {
             return Err(Error::config(
@@ -113,8 +113,10 @@ impl MemoryRuntime {
         let sources = self.long_term_sources(None);
         let mut source_preconditions = Vec::new();
         let admitted_source = sources.admit_visual_draft(&visual, &mut source_preconditions)?;
-        let policy_precondition =
-            platform.perception_policy_manifest_precondition(&self.config.memory_space_id)?;
+        let policy_precondition = platform.perception_store().policy_manifest_precondition(
+            &self.config.memory_space_id,
+            platform.capacity().kv_max_entries,
+        )?;
         let draft_id = visual.draft.stable_id().ok_or_else(|| {
             Error::config(
                 "visual_long_term_draft",
@@ -189,9 +191,9 @@ impl MemoryRuntime {
             &plan.preconditions,
         )?;
         plan.merge(facet)?;
-        merge_json_preconditions(&mut plan.preconditions, source_preconditions)?;
-        merge_json_preconditions(&mut plan.preconditions, vec![policy_precondition])?;
-        let event_scope = crate::store_internal::StoreEventScope::new(
+        merge_all_preconditions(&mut plan.preconditions, source_preconditions)?;
+        merge_all_preconditions(&mut plan.preconditions, vec![policy_precondition])?;
+        let event_scope = crate::storage::types::StoreEventScope::new(
             &self.config.identity.agent_id,
             &self.config.identity.owner_id,
             &self.config.scope.channel,
@@ -210,20 +212,23 @@ impl MemoryRuntime {
         );
         bind_control_audit_transaction_id(&mut plan.mutations, &transaction_id)?;
         let now_secs = self.config.clock.now_secs();
-        let report = platform
-            .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
-                StoreMutationBatch {
-                    transaction_id,
-                    operation: "visual_long_term_consolidation".into(),
-                    scope: event_scope,
-                    mutations: plan.mutations,
-                },
-                &plan.preconditions,
-                &plan.blob_preconditions,
-                &self.runtime_budget(),
-                now_secs,
-            )?;
-        if report.learning_work_enqueued {
+        let mut gplan = crate::runtime::scoped_adapters::governed_commit::GovernedMutationPlan::new(
+            transaction_id,
+            "visual_long_term_consolidation",
+            event_scope,
+        );
+        gplan.preconditions = plan.preconditions;
+        gplan.mutations = plan.mutations;
+        gplan.runtime_budget = Some(self.runtime_budget());
+        gplan.timestamp_unix_secs = Some(now_secs);
+        let outcome = platform.commit_governed_mutation_plan(gplan)?;
+        if matches!(
+            outcome,
+            crate::runtime::scoped_adapters::governed_commit::GovernedCommitOutcome::Committed {
+                ref batch_report,
+                ..
+            } if batch_report.learning_work_enqueued
+        ) {
             self.notify_learning_wake_sinks();
         }
         Ok(true)

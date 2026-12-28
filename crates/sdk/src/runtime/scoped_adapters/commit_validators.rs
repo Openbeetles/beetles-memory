@@ -32,6 +32,7 @@ use crate::storage::types::{
 };
 
 use super::capsule_store::validate_continuity_capsule_collection;
+use super::evidence_validators::validate_unique_governance_policies_in_batch;
 use super::governed_commit::GovernedOperationSpec;
 use super::{next_event_id, stable_hash_bytes_hex, stable_hash_json};
 
@@ -333,6 +334,7 @@ pub(crate) fn validate_control_audit_closure_in_batch(
     if !control_mutated {
         return Ok(());
     }
+    validate_unique_governance_policies_in_batch(snap, batch)?;
 
     let stage = "memory_write_transaction_control_audit_binding_invalid";
     let mut required_record_ids = BTreeSet::new();

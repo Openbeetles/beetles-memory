@@ -55,7 +55,7 @@ use crate::ops::{
     MemorySpaceExportRequest, MemorySpaceImportReport, MemorySpaceImportRequest,
     RuntimeOperatorAction, RuntimeOperatorActionReport,
 };
-use crate::store_internal::event::MemoryStoreEventKind;
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind};
 
 use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB};
 use super::soul_ops::{bare_hex_sha256, NS_SOUL_CONST, NS_SOUL_INWARD};
@@ -1491,7 +1491,7 @@ impl MemoryRuntime {
         Box<(
             String,
             Vec<super::store::CompactMutation>,
-            crate::MemoryStoreEvent,
+            MemoryStoreEvent,
             Box<MemoryGovernanceJobRunReport>,
         )>,
     > {
@@ -2091,7 +2091,7 @@ enum StagedClaimedGovernance {
         Box<(
             String,
             Vec<super::store::CompactMutation>,
-            crate::MemoryStoreEvent,
+            MemoryStoreEvent,
             Box<MemoryGovernanceJobRunReport>,
         )>,
     ),

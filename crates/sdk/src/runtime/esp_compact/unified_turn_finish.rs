@@ -20,8 +20,8 @@ use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
 use crate::ops::V32FinishTurnReport;
-use crate::store_internal::event::MemoryStoreEventKind;
-use crate::store_internal::mutation::StoreMutationBatchReport;
+use crate::storage::error::StoreMutationBatchReport;
+use crate::storage::types::MemoryStoreEventKind;
 use crate::{ProceduralLearningErrorKeyV1, ProceduralLearningSdkOperation};
 
 use super::compact_turn_doc::{

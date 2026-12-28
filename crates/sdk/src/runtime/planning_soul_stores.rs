@@ -470,27 +470,27 @@ pub(super) fn build_governed_safe_reports(
         immutable_session.receipt.state_digest.as_str(),
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.json_doc_count,
+            usize::try_from(immutable_session.receipt.json_doc_count).unwrap_or(usize::MAX),
         )?,
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.blob_count,
+            usize::try_from(immutable_session.receipt.blob_count).unwrap_or(usize::MAX),
         )?,
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.event_count,
+            usize::try_from(immutable_session.receipt.event_count).unwrap_or(usize::MAX),
         )?,
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.entry_count,
+            usize::try_from(immutable_session.receipt.entry_count).unwrap_or(usize::MAX),
         )?,
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.json_bytes,
+            usize::try_from(immutable_session.receipt.json_bytes).unwrap_or(usize::MAX),
         )?,
         checked_safe_count(
             "governed_recall_safe_report",
-            immutable_session.receipt.blob_bytes,
+            usize::try_from(immutable_session.receipt.blob_bytes).unwrap_or(usize::MAX),
         )?,
     ))
     .map_err(|error| Error::config("governed_recall_safe_report", error.to_string()))?;
@@ -908,7 +908,8 @@ pub(super) struct PostTurnPrivateGardenPlanningInput<'a> {
 }
 
 pub(super) struct ProjectionContextInput<'a> {
-    pub(super) checkpoint: Option<&'a crate::store_internal::compaction::StoredCheckpoint>,
+    pub(super) checkpoint:
+        Option<&'a crate::runtime::transcript_store::compaction::StoredCheckpoint>,
     pub(super) request: &'a MemoryProjectionRequest,
     pub(super) lifecycle: &'a RuntimeLifecycleReport,
     pub(super) runtime_budget: &'a RuntimeBudgetReport,
@@ -1095,7 +1096,7 @@ impl VerifiedSubjectSoulProjectionStores {
         let Some(owner) = self.owner.as_ref() else {
             return Ok(None);
         };
-        let physical = crate::store_internal::schema::soul_layer::key(owner, namespace, key)?;
+        let physical = crate::runtime::soul_store::keys::soul_layer_key(owner, namespace, key)?;
         Ok(self.documents.get(&(namespace.to_owned(), physical)))
     }
 
@@ -1279,7 +1280,7 @@ impl PlanningSubjectSoulGenerationStores {
             let namespace = layer.canonical_namespace().to_string();
             let address = SubjectSoulManifestAddressV1 {
                 namespace: namespace.clone(),
-                physical_key: crate::store_internal::schema::soul_layer::key(
+                physical_key: crate::runtime::soul_store::keys::soul_layer_key(
                     owner, &namespace, &key,
                 )?,
             };

@@ -33,8 +33,8 @@ use crate::ops::{
     TemporalMemoryGraphMutationReport, TemporalMemoryGraphWriteRequest,
 };
 use crate::runtime_facade_types::validate_public_memory_write_authority;
-use crate::store_internal::event::MemoryStoreEventKind;
-use crate::store_internal::mutation::StoreMutationBudgetReport;
+use crate::storage::error::StoreMutationBudgetReport;
+use crate::storage::types::MemoryStoreEventKind;
 
 use super::store::CompactEspStore;
 use super::MemoryRuntime;
@@ -400,9 +400,7 @@ impl MemoryRuntime {
             names.bind_write(self, &mut request)?;
         }
         let _guard = self.config.store.transcript_guard()?;
-        let budget_report_id = self.shared_runtime_budget().report_id.clone();
-        self.execute_write_inner(request, None, budget_report_id)
-            .map(|(rep, _)| rep)
+        self.execute_write_inner(request, None).map(|(rep, _)| rep)
     }
 
     #[inline(never)]
@@ -437,9 +435,8 @@ impl MemoryRuntime {
             }
             return Ok(MemoryMutationExecution::Replayed { receipt: existing });
         }
-        let budget_report_id = self.shared_runtime_budget().report_id.clone();
         let (report, receipt) =
-            self.execute_write_inner(request, Some((identity, intent_digest)), budget_report_id)?;
+            self.execute_write_inner(request, Some((identity, intent_digest)))?;
         match receipt {
             Some(receipt) => Ok(MemoryMutationExecution::Committed { report, receipt }),
             None => Ok(MemoryMutationExecution::Rejected { report }),
@@ -535,7 +532,6 @@ impl MemoryRuntime {
         &self,
         request: MemoryWriteRequest,
         mor: Option<(MemoryMutationOperationIdentity, String)>,
-        budget_report_id: String,
     ) -> Result<(MemoryWriteReport, Option<MemoryMutationReceipt>)> {
         let now = self.config.clock.now_secs().max(1);
         let (drafts, delete_topics) = self.extract_write_drafts_and_deletes(request, now)?;
@@ -672,10 +668,7 @@ impl MemoryRuntime {
             planned_mutations: changed,
             committed_mutations: changed,
             event_ids,
-            budget_report: StoreMutationBudgetReport {
-                admission_report_id: budget_report_id,
-                ..StoreMutationBudgetReport::default()
-            },
+            budget_report: StoreMutationBudgetReport::default(),
             changed_count: changed,
             partial_write: false,
             mutation_receipt: receipt_out.clone(),

@@ -1272,7 +1272,7 @@ fn commit_experience_single_receipt_replay_conflict_combine_and_recall_verifier_
         .unwrap()
     {
         AgentToolExperienceStoreMutationOutcomeV1::Committed { receipt, report } => {
-            assert_eq!(report.applied_mutations, 4); // material + head + manifest + receipt
+            assert_eq!(report.mutations, 4); // material + head + manifest + receipt
             receipt
         }
         other => panic!("expected Committed, got {other:?}"),

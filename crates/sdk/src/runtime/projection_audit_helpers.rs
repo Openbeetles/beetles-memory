@@ -557,7 +557,6 @@ impl MemoryRuntime {
                 plan: MemoryStoreMutationPlan {
                     mutations,
                     preconditions,
-                    blob_preconditions: Vec::new(),
                 },
                 changed_count,
             })?;
@@ -917,7 +916,6 @@ impl MemoryRuntime {
                         memory_space_id,
                         mounted_subject_id,
                     )?,
-                    blob_preconditions: Vec::new(),
                 },
                 changed_count,
             })?;
@@ -1103,7 +1101,7 @@ impl MemoryRuntime {
             && self.projection_compaction(&loaded.checkpoint_key, request.temporal_operation)?
                 != loaded.checkpoint
         {
-            return Err(crate::store_internal::compaction::conflict());
+            return Err(crate::runtime::transcript_store::compaction::compaction_conflict());
         }
         let provider_payload = ProviderProjectionPayload {
             system_memory_block,
@@ -1574,7 +1572,7 @@ impl MemoryRuntime {
             .get()
             .ok_or_else(|| {
                 Error::config(
-                    crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+                    crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE,
                     "selection signing authority awaits writable storage",
                 )
             })?
@@ -1721,7 +1719,7 @@ impl MemoryRuntime {
         request: &MemoryProjectionRequest,
         long_term_recall_closure: &MaterializedLongTermRecallClosure,
         subject_soul: Option<&SubjectSoulVerifiedStoreRead>,
-        checkpoint: Option<&crate::store_internal::compaction::StoredCheckpoint>,
+        checkpoint: Option<&crate::runtime::transcript_store::compaction::StoredCheckpoint>,
         recall_delivery_report: &MemoryRecallDeliveryReport,
         runtime_projection: &LLMRuntimeProjectionEnvelope,
         context: crate::PromptMemoryContext,
@@ -1835,7 +1833,7 @@ struct LoadedProjectionRecallContext {
     subject_soul: Option<SubjectSoulVerifiedStoreRead>,
     user_local_time: Option<crate::UserLocalTimeContext>,
     checkpoint_key: ConversationKey,
-    checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    checkpoint: Option<crate::runtime::transcript_store::compaction::StoredCheckpoint>,
     context: crate::PromptMemoryContext,
 }
 

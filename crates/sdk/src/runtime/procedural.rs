@@ -6,12 +6,15 @@ use bm_core::compact_runtime::CompactSortExt;
 
 use super::*;
 
-use crate::store_internal::procedural_feedback::{
-    claim_procedural_feedback_job, complete_procedural_feedback_job,
-    discover_procedural_feedback_jobs, retry_procedural_feedback_job,
-    terminate_procedural_feedback_job, ProceduralFeedbackCompletionInput,
+use crate::runtime::procedural_store::completion::{
+    complete_procedural_feedback_job, ProceduralFeedbackCompletionInput,
     ProceduralFeedbackCompletionOutcome,
 };
+use crate::runtime::procedural_store::discovery::discover_procedural_feedback_jobs;
+use crate::runtime::procedural_store::job_lifecycle::{
+    claim_procedural_feedback_job, retry_procedural_feedback_job, terminate_procedural_feedback_job,
+};
+use crate::runtime::recall_store::procedural_semantic::VerifiedProceduralProducer;
 
 mod extraction;
 
@@ -24,7 +27,7 @@ pub(super) struct ProceduralSubmissionContext {
     pub(super) current: bm_core::memory::ProceduralProducerBindingV1,
     pub(super) head: bm_core::memory::ProceduralProducerHeadV1,
     pub(super) principal: bm_core::memory::ProceduralProducerPrincipalV1,
-    pub(super) source_preconditions: Vec<StoreJsonPrecondition>,
+    pub(super) source_preconditions: Vec<Precondition>,
 }
 
 /// One staged revision per experience owner, even when several input groups
@@ -75,7 +78,7 @@ impl MemoryRuntime {
     pub(super) fn resolve_production_learning_input_sources(
         &self,
         request: &MemoryTurnFinalizeRequest,
-    ) -> Result<Vec<StoreJsonPrecondition>> {
+    ) -> Result<Vec<Precondition>> {
         self.resolve_production_learning_inputs(request)
             .map(|(_, conditions)| conditions)
     }
@@ -85,7 +88,7 @@ impl MemoryRuntime {
         request: &MemoryTurnFinalizeRequest,
     ) -> Result<(
         Vec<bm_core::memory::AdmittedMethodLearningInputV1>,
-        Vec<StoreJsonPrecondition>,
+        Vec<Precondition>,
     )> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         use bm_core::memory::{
@@ -158,7 +161,8 @@ impl MemoryRuntime {
                         .map_err(|_| feedback_error(Key::EvidenceConflict))?;
                         let platform = &self.config.store_platform;
                         let turn_view = platform
-                            .v32_read_turn_items_page(
+                            .transcript_store()
+                            .read_turn_items_page(
                                 &self.config.subject_id,
                                 &key,
                                 &request.turn.turn_id,
@@ -211,14 +215,16 @@ impl MemoryRuntime {
                         )?;
                         let mut exact_fragment = false;
                         for condition in &source_conditions {
-                            let StoreJsonPrecondition::Exact {
-                                namespace, value, ..
+                            let Precondition::JsonExact {
+                                namespace,
+                                expected: value,
+                                ..
                             } = condition
                             else {
                                 continue;
                             };
                             if namespace
-                                == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
+                                == crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE
                             {
                                 let source: bm_core::memory::LongTermMemoryVersionMaterial =
                                     bm_core::compact_runtime::json::from_value(value.clone())
@@ -240,7 +246,7 @@ impl MemoryRuntime {
                         if !exact_fragment {
                             return Err(feedback_error(Key::EvidenceConflict));
                         }
-                        merge_json_preconditions(&mut conditions, source_conditions)?;
+                        merge_all_preconditions(&mut conditions, source_conditions)?;
                     }
                 }
             }
@@ -361,7 +367,7 @@ impl MemoryRuntime {
     fn resolve_production_method_reference(
         &self,
         reference: &bm_core::memory::MethodContentRefV1,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         self.resolve_production_method_reference_for_conversation(
             self.config.scope.conversation_id_or_chat_id(),
@@ -374,7 +380,7 @@ impl MemoryRuntime {
         &self,
         conversation_id: &str,
         reference: &bm_core::memory::MethodContentRefV1,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         if !reference.validate_contract()
@@ -398,7 +404,7 @@ impl MemoryRuntime {
             &scope,
             &reference.owner_revision.owner_ref,
         )?;
-        let head_doc = store
+        let (_, head_value) = store
             .read_json_docs_by_keys(
                 AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
                 std::slice::from_ref(&key),
@@ -406,7 +412,7 @@ impl MemoryRuntime {
             .pop()
             .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
         let head: AgentToolExperienceOwnerHeadV3 =
-            bm_core::compact_runtime::json::from_value(head_doc.value.clone())
+            bm_core::compact_runtime::json::from_value(head_value.clone())
                 .map_err(|_| feedback_error(Key::RepairRequired))?;
         if !head.validate_contract().accepted
             || head.state == bm_core::skills::AgentToolExperienceHeadStateV3::Tombstoned
@@ -424,7 +430,7 @@ impl MemoryRuntime {
                     && item.content_digest == reference.content_digest
             })
             .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
-        let material_doc = store
+        let (_, material_value) = store
             .read_json_docs_by_keys(
                 AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
                 std::slice::from_ref(&exact.material_key),
@@ -432,7 +438,7 @@ impl MemoryRuntime {
             .pop()
             .ok_or_else(|| feedback_error(Key::RepairRequired))?;
         let material: AgentToolExperienceRevisionMaterialV4 =
-            bm_core::compact_runtime::json::from_value(material_doc.value.clone())
+            bm_core::compact_runtime::json::from_value(material_value.clone())
                 .map_err(|_| feedback_error(Key::RepairRequired))?;
         if !material.validate_contract().accepted
             || material.memory_space_id != reference.memory_space_id
@@ -456,7 +462,7 @@ impl MemoryRuntime {
             .retained_revisions
             .last()
             .ok_or_else(|| feedback_error(Key::RepairRequired))?;
-        let current_doc = store
+        let (_, current_value) = store
             .read_json_docs_by_keys(
                 AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
                 std::slice::from_ref(&current_ref.material_key),
@@ -464,7 +470,7 @@ impl MemoryRuntime {
             .pop()
             .ok_or_else(|| feedback_error(Key::RepairRequired))?;
         let current: AgentToolExperienceRevisionMaterialV4 =
-            bm_core::compact_runtime::json::from_value(current_doc.value.clone())
+            bm_core::compact_runtime::json::from_value(current_value.clone())
                 .map_err(|_| feedback_error(Key::RepairRequired))?;
         AgentToolExperienceHeadBindingV1::from_head_and_material(&head, &current)?;
         if !current.privacy_class.projection_content_allowed()
@@ -491,23 +497,23 @@ impl MemoryRuntime {
         {
             return Err(feedback_error(Key::ProducerAuthorityDenied));
         }
-        merge_json_preconditions(
+        merge_all_preconditions(
             conditions,
             vec![
-                StoreJsonPrecondition::Exact {
+                Precondition::JsonExact {
                     namespace: AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.into(),
                     key,
-                    value: head_doc.value,
+                    expected: head_value,
                 },
-                StoreJsonPrecondition::Exact {
+                Precondition::JsonExact {
                     namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
                     key: exact.material_key.clone(),
-                    value: material_doc.value,
+                    expected: material_value,
                 },
-                StoreJsonPrecondition::Exact {
+                Precondition::JsonExact {
                     namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
                     key: current_ref.material_key.clone(),
-                    value: current_doc.value,
+                    expected: current_value,
                 },
             ],
         )?;
@@ -543,7 +549,7 @@ impl MemoryRuntime {
         &self,
         source: &bm_core::memory::ProceduralProducerSourceAuthorityV1,
         operation: crate::ProceduralLearningSdkOperation,
-    ) -> Result<Vec<StoreJsonPrecondition>> {
+    ) -> Result<Vec<Precondition>> {
         (|| {
         use bm_core::memory::ProceduralProducerSourceAuthorityV1 as Source;
         use crate::ProceduralLearningErrorKeyV1 as Key;
@@ -570,16 +576,16 @@ impl MemoryRuntime {
         let _lease_scope = self.ensure_active_runtime_budget_lease()?;
         let store = &self.config.store_platform;
         let budget = self.runtime_budget();
-        let (source_root, source_conditions) = crate::store_internal::procedural_feedback::source_dependents::read_verified(
-            store, &self.config.memory_space_id, &source_revision.owner_ref,
-            crate::store_internal::StoreCapacityBudget::from_runtime_budget(budget.store_budget))?;
+        let (source_root, source_conditions) = store.procedural_store().read_verified_source_dependents(
+            &self.config.memory_space_id, &source_revision.owner_ref,
+            crate::storage::config::StoreCapacityBudget::from_runtime_budget(budget.store_budget))?;
         if !source_root.is_some_and(|root| matches!(root.current, bm_core::memory::ProceduralSourcePostImageV1::Present { .. })) {
             return Err(feedback_error(Key::ProducerAuthorityDenied));
         }
         let mut conditions = match source_revision.owner_ref.owner_plane {
             GovernedMemoryOwnerPlane::LongTerm => {
                 let retention = budget.governed_state_budget.max_retained_long_term_revisions_per_owner;
-                let result = store.with_recall_immutable_read_session(&budget, |context| {
+                let result = store.recall_store().with_read_session(&budget, store.subject_authority().map(Arc::as_ref), |context| {
                     context.materialize_long_term_owner_closure(&self.config.memory_space_id, &self.config.memory_space_id,
                         &source_revision.owner_ref, retention, budget.governed_state_budget.max_validity_joins)?
                         .ok_or_else(|| feedback_error(Key::ProducerAuthorityDenied))?;
@@ -588,7 +594,7 @@ impl MemoryRuntime {
                     let current = authorities.get(&source_revision.owner_ref)
                         .ok_or_else(|| feedback_error(Key::RepairRequired))?.projection();
                     let retained = view.json_docs::<bm_core::memory::LongTermMemoryVersionMaterial>(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE)?;
+                        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE)?;
                     let exact = retained.iter().find(|material| material.owner_revision_ref() == *source_revision)
                         .ok_or_else(|| feedback_error(Key::ProducerAuthorityDenied))?;
                     let query_time = self.config.clock.now_secs().max(current.validity.valid_from);
@@ -606,10 +612,10 @@ impl MemoryRuntime {
                     }
                     if exact.owner_revision != current.material.owner_revision {
                         let roots = view.json_docs::<bm_core::memory::LongTermMemoryVersionScopeManifest>(
-                            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)?;
+                            crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)?;
                         let root = roots.iter().find(|root| root.memory_space_id == self.config.memory_space_id
                             && root.factual_owner_id == self.config.memory_space_id).ok_or_else(|| feedback_error(Key::RepairRequired))?;
-                        let heads = view.json_docs::<bm_core::memory::LongTermMemoryHeadManifest>(crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE)?;
+                        let heads = view.json_docs::<bm_core::memory::LongTermMemoryHeadManifest>(crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE)?;
                         let controls = view.json_docs::<bm_core::memory::LongTermMemoryControlRevision>(bm_core::memory::LONG_TERM_CONTROL_REVISION_NAMESPACE)?;
                         let historical = bm_core::memory::build_long_term_historical_recall_authority(root, &heads, &retained, &controls,
                             &source_revision.owner_ref, exact.origin.valid_from, retention, budget.governed_state_budget.max_lineage_depth)?
@@ -632,7 +638,7 @@ impl MemoryRuntime {
                     }
                     Ok(view.json_preconditions())
                 })?;
-                Ok(result.output)
+                Ok(result.value)
             },
             GovernedMemoryOwnerPlane::EvidenceDocument => {
                 // The first known-key lookup only locates the real source
@@ -640,7 +646,7 @@ impl MemoryRuntime {
                 // authoritative and every returned root is included in CAS.
                 let located = self.read_evidence_document_from_platform(store, &source_revision.owner_ref.owner_id)?
                     .ok_or_else(|| feedback_error(Key::ProducerAuthorityDenied))?;
-                let exact = store.read_governed_evidence_exact(&budget, StoreGovernedEvidenceExactReadRequest {
+                let exact = store.recall_store().read_governed_evidence_exact(&budget, &crate::runtime::recall_store::evidence_and_bindings::GovernedEvidenceExactReadRequest {
                     memory_space_id: self.config.memory_space_id.clone(), mounted_subject_id: located.mounted_subject_id.clone(),
                     owner_keys: vec![located.physical_key.clone()], include_all_manifest_bindings: false,
                     allow_missing_manifest_for_empty_scope: false,
@@ -665,15 +671,15 @@ impl MemoryRuntime {
                     return Err(feedback_error(Key::ProducerAuthorityDenied));
                 }
                 Ok(vec![
-                    StoreJsonPrecondition::Exact { namespace: crate::store_internal::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.into(),
-                        key: manifest.physical_key.clone(), value: bm_core::compact_runtime::json::to_value(manifest).map_err(|_| feedback_error(Key::RepairRequired))? },
-                    StoreJsonPrecondition::Exact { namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.into(), key: document.physical_key, value: owner_value },
-                    StoreJsonPrecondition::Exact { namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.into(), key: claim.physical_key, value: claim_value },
+                    Precondition::JsonExact { namespace: crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.into(),
+                        key: manifest.physical_key.clone(), expected: bm_core::compact_runtime::json::to_value(manifest).map_err(|_| feedback_error(Key::RepairRequired))? },
+                    Precondition::JsonExact { namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.into(), key: document.physical_key, expected: owner_value },
+                    Precondition::JsonExact { namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.into(), key: claim.physical_key, expected: claim_value },
                 ])
             },
             _ => Err(feedback_error(Key::ProducerAuthorityDenied)),
         }?;
-        merge_json_preconditions(&mut conditions, source_conditions)?;
+        merge_all_preconditions(&mut conditions, source_conditions)?;
         Ok(conditions)
         })().map_err(|error| crate::ProceduralLearningSdkError::from_owner_error(operation, &error).into_core_error())
     }
@@ -707,14 +713,16 @@ impl MemoryRuntime {
                 ));
             }
             let store = &self.config.store_platform;
-            let verified =
-                crate::store_internal::procedural_feedback::read_verified_procedural_producer(
-                    store, reference,
-                )?;
+            let verified = store.storage().with_snapshot(|snap| {
+                crate::runtime::procedural_store::producer::read_verified_producer_in_snapshot(
+                    snap, reference,
+                )
+            })?;
             let capability = crate::MemoryProceduralSubmissionCapability {
                 identity: self.governance_attachment_identity()?,
                 binding: verified.historical,
                 store_incarnation: store
+                    .procedural_store()
                     .procedural_store_incarnation(&self.config.memory_space_id)?,
             };
             if verified.current.state != bm_core::memory::ProceduralProducerStateV1::Active
@@ -790,7 +798,7 @@ impl MemoryRuntime {
     pub(super) fn verified_procedural_submission_capability(
         &self,
         capability: &crate::MemoryProceduralSubmissionCapability,
-    ) -> Result<crate::store_internal::procedural_feedback::VerifiedProceduralProducer> {
+    ) -> Result<VerifiedProceduralProducer> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         if capability.identity != self.governance_attachment_identity()?
             || !self.procedural_subject_active()
@@ -799,15 +807,19 @@ impl MemoryRuntime {
         }
         let store = &self.config.store_platform;
         if capability.store_incarnation
-            != store.procedural_store_incarnation(&self.config.memory_space_id)?
+            != store
+                .procedural_store()
+                .procedural_store_incarnation(&self.config.memory_space_id)?
         {
             return Err(feedback_error(Key::ProducerAuthorityDenied));
         }
-        let verified =
-            crate::store_internal::procedural_feedback::read_verified_procedural_producer(
-                store,
-                &capability.binding.revision_ref()?,
-            )?;
+        let revision_ref = capability.binding.revision_ref()?;
+        let verified = store.storage().with_snapshot(|snap| {
+            crate::runtime::procedural_store::producer::read_verified_producer_in_snapshot(
+                snap,
+                &revision_ref,
+            )
+        })?;
         self.validate_procedural_current_governance(
             &verified.historical,
             &verified.current,
@@ -837,7 +849,7 @@ impl MemoryRuntime {
 
     pub(super) fn procedural_submission_context_from_verified(
         &self,
-        verified: &crate::store_internal::procedural_feedback::VerifiedProceduralProducer,
+        verified: &VerifiedProceduralProducer,
     ) -> Result<ProceduralSubmissionContext> {
         if verified.current.state != bm_core::memory::ProceduralProducerStateV1::Active {
             return Err(feedback_error(
@@ -862,7 +874,7 @@ impl MemoryRuntime {
     fn exact_procedural_finalization_replay(
         &self,
         request: &MemoryTurnFinalizeRequest,
-        producer: &crate::store_internal::procedural_feedback::VerifiedProceduralProducer,
+        producer: &VerifiedProceduralProducer,
     ) -> Result<Option<MemoryTurnFinalizeReport>> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         if !request.learning.has_authorized_content() {
@@ -886,6 +898,7 @@ impl MemoryRuntime {
         let submitted = self
             .config
             .store_platform
+            .procedural_store()
             .post_turn_learning_input_commitment(
                 &self.config.memory_space_id,
                 &request.turn,
@@ -908,7 +921,9 @@ impl MemoryRuntime {
             &record.turn_id,
         )?;
         let store = &self.config.store_platform;
-        let mut semantic_job = read_governance_job(store, &semantic_identity.job_id())?;
+        let mut semantic_job = store
+            .governance_store()
+            .read_job(&semantic_identity.job_id())?;
         let transcript_digest = post_turn_governance_transcript_digest(&record)?;
         if semantic_job.as_ref().is_some_and(|job| {
             job.identity != semantic_identity
@@ -931,7 +946,13 @@ impl MemoryRuntime {
             .transpose()?;
         let mut procedural_job = procedural_id
             .as_ref()
-            .map(|id| crate::store_internal::procedural_feedback::read_job(store, id))
+            .map(|id| {
+                store.storage().with_snapshot(|snap| {
+                    crate::runtime::procedural_store::feedback_common::read_job_in_snapshot(
+                        snap, id,
+                    )
+                })
+            })
             .transpose()?
             .flatten();
         if let Some(job) = procedural_job.as_ref() {
@@ -993,18 +1014,18 @@ impl MemoryRuntime {
         if recovering_semantic || recovering_procedural {
             let mut fences = Vec::new();
             let current = self.procedural_submission_context_from_verified(producer)?;
-            merge_json_preconditions(&mut fences, current.source_preconditions)?;
-            merge_json_preconditions(
+            merge_all_preconditions(&mut fences, current.source_preconditions)?;
+            merge_all_preconditions(
                 &mut fences,
                 self.resolve_production_learning_input_sources(request)?,
             )?;
-            merge_json_preconditions(
+            merge_all_preconditions(
                 &mut fences,
-                vec![StoreJsonPrecondition::Exact {
-                    namespace: crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
+                vec![Precondition::JsonExact {
+                    namespace: crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
                         .into(),
                     key: current.head.binding_key.clone(),
-                    value: bm_core::compact_runtime::json::to_value(&current.head)
+                    expected: bm_core::compact_runtime::json::to_value(&current.head)
                         .map_err(|_| feedback_error(Key::RepairRequired))?,
                 }],
             )?;
@@ -1032,21 +1053,33 @@ impl MemoryRuntime {
                 .memory_write_transaction_scope()
                 .with_conversation(key.conversation_id.clone());
             let (semantic_outcome, procedural_outcome) =
-                crate::store_internal::procedural_feedback::ensure_post_turn_learning_intents(
-                    store,
-                    scope,
+                crate::runtime::procedural_store::job_lifecycle::ensure_post_turn_learning_intents(
+                    store.storage(),
+                    &scope,
                     &self.runtime_budget(),
                     &expected_semantic,
                     expected_procedural.as_ref(),
                     now,
                     &fences,
                 )?;
-            semantic_created = semantic_outcome == GovernanceIntentEnsureOutcome::Created;
-            procedural_created = procedural_outcome == Some(ProceduralIntentEnsureOutcome::Created);
-            semantic_job = read_governance_job(store, &semantic_identity.job_id())?;
+            semantic_created = semantic_outcome
+                == crate::runtime::governance_store::GovernanceIntentEnsureOutcome::Created;
+            procedural_created = procedural_outcome
+                == Some(
+                    crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome::Created,
+                );
+            semantic_job = store
+                .governance_store()
+                .read_job(&semantic_identity.job_id())?;
             procedural_job = procedural_id
                 .as_ref()
-                .map(|id| crate::store_internal::procedural_feedback::read_job(store, id))
+                .map(|id| {
+                    store.storage().with_snapshot(|snap| {
+                        crate::runtime::procedural_store::feedback_common::read_job_in_snapshot(
+                            snap, id,
+                        )
+                    })
+                })
                 .transpose()?
                 .flatten();
             if semantic_created || procedural_created {
@@ -1147,10 +1180,11 @@ impl MemoryRuntime {
                     .as_ref()
                     .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
                 let store = &self.config.store_platform;
-                let existing =
-                    crate::store_internal::procedural_feedback::read_verified_procedural_producer(
-                        store, reference,
-                    )?;
+                let existing = store.storage().with_snapshot(|snap| {
+                    crate::runtime::procedural_store::producer::read_verified_producer_in_snapshot(
+                        snap, reference,
+                    )
+                })?;
                 if existing.historical.spec != request.spec {
                     return Err(reject(
                         crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
@@ -1182,9 +1216,9 @@ impl MemoryRuntime {
             )?;
             let store = &self.config.store_platform;
             let (binding, receipt, queued_reconciliation) =
-                crate::store_internal::procedural_feedback::control_procedural_producer(
-                    store,
-                    self.memory_write_transaction_scope(),
+                crate::runtime::procedural_store::producer::control_procedural_producer(
+                    store.storage(),
+                    &self.memory_write_transaction_scope(),
                     &self.runtime_budget(),
                     identity,
                     request.spec,
@@ -1232,16 +1266,15 @@ impl MemoryRuntime {
                 .binding_key_for(binding_id)
                 .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::ScopeMismatch))?;
             let store = &self.config.store_platform;
-            let verified =
-                crate::store_internal::procedural_feedback::read_current_verified_procedural_producer(
-                    store,
-                    &scope,
-                    binding_id,
-                )?;
-            Ok(verified.map(|verified| crate::MemoryProceduralProducerReadReport {
-                head: verified.head,
-                binding: verified.current,
-            }))
+            let verified = store
+                .procedural_store()
+                .read_current_verified_producer(&scope, binding_id)?;
+            Ok(
+                verified.map(|verified| crate::MemoryProceduralProducerReadReport {
+                    head: verified.head,
+                    binding: verified.current,
+                }),
+            )
         })()
         .map_err(|error| {
             crate::ProceduralLearningSdkError::from_owner_error(

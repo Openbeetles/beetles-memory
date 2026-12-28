@@ -1,5 +1,5 @@
 use super::*;
-use crate::store_internal::event::MemoryStoreEventKind;
+use crate::storage::types::MemoryStoreEventKind;
 use bm_core::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 
 struct MaintenanceLlmModel<'a> {

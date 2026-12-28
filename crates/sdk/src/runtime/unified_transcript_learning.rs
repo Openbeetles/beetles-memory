@@ -104,6 +104,7 @@ impl MemoryRuntime {
 
         if let Some(receipt) = &input.selection_receipt {
             platform
+                .procedural_store()
                 .verify_procedural_selection_receipt(receipt)
                 .map_err(|_| feedback_error(Key::ReceiptInvalid))?;
             if receipt.identity.memory_space_id != header.key.memory_space_id
@@ -222,11 +223,15 @@ impl MemoryRuntime {
             .resolve_v32_production_learning_inputs(header, all_items, tool_observations, input)?;
 
         let submitted_input_commitment = if input.has_authorized_content() {
-            Some(platform.post_turn_learning_input_commitment_v32(
-                &self.config.memory_space_id,
-                &canonical_turn_digest,
-                input,
-            )?)
+            Some(
+                platform
+                    .procedural_store()
+                    .post_turn_learning_input_commitment_v32(
+                        &self.config.memory_space_id,
+                        &canonical_turn_digest,
+                        input,
+                    )?,
+            )
         } else {
             None
         };
@@ -294,10 +299,11 @@ impl MemoryRuntime {
 
         let intake_authority = if let Some(producer) = producer_context {
             let mut source_preconditions = producer.source_preconditions;
-            merge_json_preconditions(&mut source_preconditions, input_source_preconditions)?;
+            merge_all_preconditions(&mut source_preconditions, input_source_preconditions)?;
             Some(crate::learning::ProceduralIntakeAuthorization {
                 store_authority_digest: platform.learning_store_authority_digest(),
                 store_incarnation: platform
+                    .procedural_store()
                     .procedural_store_incarnation(&self.config.memory_space_id)?,
                 current_head: producer.head,
                 evidence: evidence.clone(),
@@ -316,10 +322,7 @@ impl MemoryRuntime {
         all_items: &[TranscriptItemRecord],
         tool_observations: &[bm_core::memory::ToolObservationDigest],
         input: &PostTurnLearningInputV3,
-    ) -> Result<(
-        Vec<AdmittedMethodLearningInputV1>,
-        Vec<StoreJsonPrecondition>,
-    )> {
+    ) -> Result<(Vec<AdmittedMethodLearningInputV1>, Vec<Precondition>)> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         use MethodLearningMaterialSourceV1 as Source;
 
@@ -472,14 +475,16 @@ impl MemoryRuntime {
                         )?;
                         let mut exact_fragment = false;
                         for condition in &source_conditions {
-                            let StoreJsonPrecondition::Exact {
-                                namespace, value, ..
+                            let Precondition::JsonExact {
+                                namespace,
+                                expected: value,
+                                ..
                             } = condition
                             else {
                                 continue;
                             };
                             if namespace
-                                == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
+                                == crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE
                             {
                                 let source: bm_core::memory::LongTermMemoryVersionMaterial =
                                     bm_core::compact_runtime::json::from_value(value.clone())
@@ -501,7 +506,7 @@ impl MemoryRuntime {
                         if !exact_fragment {
                             return Err(feedback_error(Key::EvidenceConflict));
                         }
-                        merge_json_preconditions(&mut conditions, source_conditions)?;
+                        merge_all_preconditions(&mut conditions, source_conditions)?;
                     }
                 }
             }

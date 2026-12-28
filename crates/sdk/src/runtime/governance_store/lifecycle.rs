@@ -71,7 +71,8 @@ impl GovernanceStore {
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
         let stage = "post_turn_governance_claim";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         authority.validate()?;
         if lease_owner.trim().is_empty() || lease_until <= now_secs {
             return Err(Error::invalid_input(
@@ -170,7 +171,8 @@ impl GovernanceStore {
     ) -> Result<bool> {
         const MAX_CAS_ATTEMPTS: usize = 4;
         let stage = "post_turn_governance_shutdown_release";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         for _ in 0..MAX_CAS_ATTEMPTS {
             let planned = self.storage().with_snapshot(|snap| {
                 let Some(before_job) = read_job_in_snapshot(snap, job_id)? else {
@@ -221,7 +223,8 @@ impl GovernanceStore {
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
         let stage = "post_turn_governance_retry";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         if !error_class.is_retryable() {
             return Err(Error::invalid_input(
                 stage,
@@ -449,7 +452,8 @@ impl GovernanceStore {
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
         let stage = "post_turn_governance_fail";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         if error_class.is_retryable() || reason.trim().is_empty() {
             return Err(Error::invalid_input(
                 stage,
@@ -497,7 +501,8 @@ impl GovernanceStore {
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
         let stage = "post_turn_governance_cancel";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         if reason.trim().is_empty() {
             return Err(Error::invalid_input(
                 stage,
@@ -541,7 +546,8 @@ impl GovernanceStore {
         stage: &'static str,
         apply: impl FnOnce(&mut PostTurnGovernanceJob) -> Result<bool>,
     ) -> Result<PostTurnGovernanceJob> {
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         let planned = self.storage().with_snapshot(|snap| {
             let before_job = read_job_in_snapshot(snap, job_id)?
                 .ok_or_else(|| Error::not_found(stage, "governance job not found"))?;
@@ -587,7 +593,8 @@ impl GovernanceStore {
         stage: &'static str,
         apply: impl FnOnce(&mut PostTurnGovernanceJob) -> Result<()>,
     ) -> Result<GovernanceRecoveryOutcome> {
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         let batch = self.storage().with_snapshot(|snap| {
             let before_job = read_job_in_snapshot(snap, job_id)?
                 .ok_or_else(|| Error::not_found(stage, "governance job not found"))?;

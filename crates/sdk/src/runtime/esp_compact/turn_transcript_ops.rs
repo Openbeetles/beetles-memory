@@ -33,7 +33,7 @@ use crate::ops::{
     ProceduralLearningSdkError, ProceduralLearningSdkErrorDisposition,
     ProceduralLearningSdkOperation,
 };
-use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind};
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind};
 
 use super::governance_maint::NS_GOV_JOB;
 use super::soul_ops::NS_SOUL_INWARD;

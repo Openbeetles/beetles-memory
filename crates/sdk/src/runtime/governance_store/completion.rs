@@ -216,7 +216,8 @@ impl GovernanceStore {
         memory_preconditions: Vec<Precondition>,
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         let plan = self.storage().with_snapshot(|snap| {
             plan_completion_in_snapshot(
                 snap,
@@ -360,7 +361,8 @@ impl GovernanceStore {
         >,
     ) -> Result<SubjectSoulGovernanceCompletionOutcome> {
         let stage = "post_turn_governance_subject_soul_complete";
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         if touches_protected_soul_or_relationship(&additional_mutations, &additional_preconditions)
         {
             return Err(Error::invalid_input(

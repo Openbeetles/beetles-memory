@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use bm_core::budget::RuntimeBudgetReport;
 use bm_core::memory::authorization::SubjectAuthorityRoot;
+#[cfg(test)]
+use bm_core::memory::TranscriptAppendIntent;
 use bm_core::memory::{
     ConversationKey, MemoryMutationOperationKind, PerceptionEpisodeSourceRef,
     PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
-    PrivateFactScope, SubjectRegistry, TranscriptAppendIntent, TranscriptCommitReport,
-    TranscriptTurnRecord,
+    PrivateFactScope, SubjectRegistry, TranscriptCommitReport, TranscriptTurnRecord,
 };
 use bm_core::platform::Platform;
 use bm_core::{Error, ErrorClass, Result};
@@ -218,9 +219,10 @@ impl ScopedStoragePlatform {
     pub(crate) fn share_source(
         &self,
         source: &crate::store::sharing::Source,
-    ) -> Result<Option<Box<TranscriptTurnRecord>>> {
+    ) -> Result<Box<TranscriptTurnRecord>> {
         self.subject_authority_store()
-            .read_settled_turn_for_source(source)
+            .read_settled_turn_for_source(source)?
+            .ok_or_else(|| Error::config_code("subject_sharing", "share_denied"))
     }
 
     pub(crate) fn share_journal(
@@ -450,6 +452,7 @@ impl ScopedStoragePlatform {
 
     /// Commits a canonical settled turn with optional procedural intake proof preconditions
     /// and perception intake hook.
+    #[cfg(test)]
     pub(crate) fn append_authorized_canonical_turn_with_perception(
         &self,
         intent: &TranscriptAppendIntent,
@@ -466,6 +469,7 @@ impl ScopedStoragePlatform {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn append_canonical_turn_with_perception(
         &self,
         intent: &TranscriptAppendIntent,
@@ -522,7 +526,7 @@ impl ScopedStoragePlatform {
                 visual,
                 as_of,
                 &mut |ns, k| snap.get_json(ns, k),
-                |source| {
+                |_read_json, source| {
                     compaction_visual_authority_in_snapshot(
                         snap,
                         source,
@@ -687,7 +691,7 @@ impl ScopedStoragePlatform {
         memory_preconditions: Vec<Precondition>,
         now_secs: u64,
     ) -> Result<PostTurnGovernanceJob> {
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget.validate_for_admission(current_unix_secs().max(1))?;
         let plan = self.storage().with_snapshot(|snap| {
             plan_completion_in_snapshot(
                 snap,

@@ -1,7 +1,7 @@
 use super::*;
-use crate::ops::V32DurableMutationExecution;
-use crate::store_internal::{
-    V32AppendTurnItemsReport, V32BeginTurnReport, V32FinishTurnReport, V32TransitionLifecycleReport,
+use crate::ops::{
+    V32AppendTurnItemsReport, V32BeginTurnReport, V32DurableMutationExecution, V32FinishTurnReport,
+    V32TransitionLifecycleReport,
 };
 use bm_core::memory::{
     AppendTurnItemsIntent, BeginTurnIntent, ConversationKey, ConversationMeta,
@@ -49,7 +49,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = &self.config.store_platform;
-        let meta = platform.v32_create_conversation(
+        let meta = platform.transcript_store().create_conversation(
             &self.config.subject_id,
             &intent,
             Some(&self.transcript_access_scope()?),
@@ -69,7 +69,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = &self.config.store_platform;
-        let meta = platform.v32_update_conversation_meta(
+        let meta = platform.transcript_store().update_conversation_meta(
             &self.config.subject_id,
             &intent,
             Some(&self.transcript_access_scope()?),
@@ -89,13 +89,14 @@ impl MemoryRuntime {
         let platform = &self.config.store_platform;
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
-        let (report, stale_without_visual_uses) = platform.v32_begin_turn_with_scope(
-            &self.config.subject_id,
-            &intent,
-            &budget,
-            source_scope,
-            Some(learning_ceiling),
-        )?;
+        let (report, stale_without_visual_uses) =
+            platform.transcript_store().begin_turn_with_scope(
+                &self.config.subject_id,
+                &intent,
+                &budget,
+                source_scope,
+                Some(learning_ceiling),
+            )?;
         if let (Some(stale_id), Some(stale_without_visual_uses)) = (
             report.auto_interrupted_turn_id.as_deref(),
             stale_without_visual_uses,
@@ -128,7 +129,11 @@ impl MemoryRuntime {
         let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
-        let report = platform.v32_append_turn_items(&self.config.subject_id, &intent, &budget)?;
+        let report = platform.transcript_store().append_turn_items(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+        )?;
         self.audit(
             OP,
             true,
@@ -170,9 +175,9 @@ impl MemoryRuntime {
                 input,
                 procedural_submission,
             )
-            .map(Some)
+            .map(|(evidence, proof)| Some((evidence, Vec::new(), proof)))
         };
-        let report = platform.v32_finish_turn_with_chat_id(
+        let report = platform.transcript_store().finish_turn_with_chat_id(
             &self.config.subject_id,
             &intent,
             &budget,
@@ -217,7 +222,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = &self.config.store_platform;
-        let exec = platform.v32_create_conversation_durable(
+        let exec = platform.transcript_store().create_conversation_durable(
             &self.config.subject_id,
             &intent,
             &self.transcript_access_scope()?,
@@ -254,13 +259,15 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = &self.config.store_platform;
-        let exec = platform.v32_update_conversation_meta_durable(
-            &self.config.subject_id,
-            &intent,
-            &self.transcript_access_scope()?,
-            &operation,
-            &intent_digest,
-        )?;
+        let exec = platform
+            .transcript_store()
+            .update_conversation_meta_durable(
+                &self.config.subject_id,
+                &intent,
+                &self.transcript_access_scope()?,
+                &operation,
+                &intent_digest,
+            )?;
         self.audit(OP, true, "conversation_meta_updated");
         Ok(exec)
     }
@@ -292,15 +299,16 @@ impl MemoryRuntime {
         let platform = &self.config.store_platform;
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
-        let (exec, stale_without_visual_uses) = platform.v32_begin_turn_durable_with_scope(
-            &self.config.subject_id,
-            &intent,
-            &budget,
-            source_scope,
-            Some(learning_ceiling),
-            &operation,
-            &intent_digest,
-        )?;
+        let (exec, stale_without_visual_uses) =
+            platform.transcript_store().begin_turn_durable_with_scope(
+                &self.config.subject_id,
+                &intent,
+                &budget,
+                source_scope,
+                Some(learning_ceiling),
+                &operation,
+                &intent_digest,
+            )?;
         if let (Some(stale_id), Some(stale_without_visual_uses)) = (
             exec.report
                 .as_ref()
@@ -350,7 +358,7 @@ impl MemoryRuntime {
         let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
-        let exec = platform.v32_append_turn_items_durable(
+        let exec = platform.transcript_store().append_turn_items_durable(
             &self.config.subject_id,
             &intent,
             &budget,
@@ -410,17 +418,19 @@ impl MemoryRuntime {
                 input,
                 procedural_submission,
             )
-            .map(Some)
+            .map(|(evidence, proof)| Some((evidence, Vec::new(), proof)))
         };
-        let exec = platform.v32_finish_turn_durable_with_chat_id(
-            &self.config.subject_id,
-            &intent,
-            &budget,
-            &operation,
-            &intent_digest,
-            fallback_chat_id,
-            Some(&mut admit),
-        )?;
+        let exec = platform
+            .transcript_store()
+            .finish_turn_durable_with_chat_id(
+                &self.config.subject_id,
+                &intent,
+                &budget,
+                &operation,
+                &intent_digest,
+                fallback_chat_id,
+                Some(&mut admit),
+            )?;
         if let Some(report) = exec
             .report
             .as_ref()
@@ -516,9 +526,9 @@ impl MemoryRuntime {
                 input,
                 procedural_submission,
             )
-            .map(Some)
+            .map(|(evidence, proof)| Some((evidence, Vec::new(), proof)))
         };
-        let (report, auto_interrupted) = platform.v32_finalize_unified_turn_atomic(
+        let (report, auto_interrupted) = platform.transcript_store().finalize_unified_turn_atomic(
             &self.config.subject_id,
             &begin,
             &follow_up_items,
@@ -696,17 +706,21 @@ impl MemoryRuntime {
         )
         .with_memory_space(record.key.memory_space_id.clone())
         .with_conversation(record.key.conversation_id.clone());
-        let (semantic_outcome, procedural_outcome) = ensure_durable_post_turn_learning_intents(
-            platform,
-            scope,
-            &self.runtime_budget(),
-            &semantic_job,
-            procedural_job.as_ref(),
-            now_secs,
-            &[],
-        )?;
-        if semantic_outcome == GovernanceIntentEnsureOutcome::Created
-            || procedural_outcome == Some(ProceduralIntentEnsureOutcome::Created)
+        let (semantic_outcome, procedural_outcome) =
+            crate::runtime::procedural_store::job_lifecycle::ensure_post_turn_learning_intents(
+                platform.storage(),
+                &scope,
+                &self.runtime_budget(),
+                &semantic_job,
+                procedural_job.as_ref(),
+                now_secs,
+                &[],
+            )?;
+        if semantic_outcome == crate::runtime::governance_store::GovernanceIntentEnsureOutcome::Created
+            || procedural_outcome
+                == Some(
+                    crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome::Created,
+                )
         {
             self.notify_learning_wake_sinks();
         }
@@ -772,11 +786,11 @@ impl MemoryRuntime {
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let platform = &self.config.store_platform;
-        let meta = platform.v32_read_conversation_meta(&self.config.subject_id, key)?;
-        if let Some(meta) = &meta {
-            platform.check_metadata_access(meta, Some(&self.transcript_access_scope()?))?;
-        }
-        Ok(meta)
+        platform.transcript_store().read_conversation_meta(
+            &self.config.subject_id,
+            key,
+            Some(&self.transcript_access_scope()?),
+        )
     }
 
     pub fn bind_gateway_response_turn(
@@ -790,7 +804,7 @@ impl MemoryRuntime {
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let platform = &self.config.store_platform;
         let now_secs = self.config.clock.now_secs().max(1);
-        platform.v32_bind_gateway_response_turn(
+        platform.transcript_store().bind_gateway_response_turn(
             &self.transcript_access_scope()?,
             response_id,
             key,
@@ -806,7 +820,9 @@ impl MemoryRuntime {
         const OP: &str = "query.gateway.response_turn_map";
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         let platform = &self.config.store_platform;
-        platform.v32_lookup_gateway_response_turn(&self.transcript_access_scope()?, response_id)
+        platform
+            .transcript_store()
+            .lookup_gateway_response_turn(&self.transcript_access_scope()?, response_id)
     }
 
     fn authorize_unified_turn(
@@ -816,7 +832,8 @@ impl MemoryRuntime {
         id: &str,
     ) -> Result<()> {
         let head = platform
-            .v32_read_turn_items_page(&self.config.subject_id, key, id, None, 0)?
+            .transcript_store()
+            .read_turn_items_page(&self.config.subject_id, key, id, None, 0)?
             .header;
         if !self.transcript_access_scope()?.permits_turn_header(&head) {
             return Err(Error::not_found("transcript", "turn not found"));
@@ -845,7 +862,7 @@ impl MemoryRuntime {
             page_size.min(max_batch)
         };
         let platform = &self.config.store_platform;
-        let mut turn_view = platform.v32_read_turn_items_page(
+        let mut turn_view = platform.transcript_store().read_turn_items_page(
             &self.config.subject_id,
             key,
             turn_id,
@@ -881,7 +898,9 @@ impl MemoryRuntime {
         self.enforce_v32_memory_space(OP, &query.key.memory_space_id)?;
         let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &query.key, &query.turn_id)?;
-        platform.v32_read_transcript_blob(&self.config.subject_id, query)
+        platform
+            .transcript_store()
+            .read_transcript_blob(&self.config.subject_id, query)
     }
 
     pub fn transition_transcript_lifecycle(
@@ -894,9 +913,16 @@ impl MemoryRuntime {
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let now_secs = self.config.clock.now_secs().max(1);
-        let budget = self.runtime_budget().transcript_governance_budget;
+        let runtime_budget = self.runtime_budget();
+        let budget = runtime_budget.transcript_governance_budget;
         let platform = &self.config.store_platform;
-        let report = platform.transition_in_scope(
+        let hooks =
+            crate::runtime::scoped_adapters::lifecycle_hooks::SdkTranscriptLifecycleHooks::new(
+                platform.storage().clone(),
+                self.memory_write_transaction_scope(),
+                runtime_budget,
+            );
+        let report = platform.transcript_store().transition_in_scope(
             &self.config.subject_id,
             key,
             granularity,
@@ -904,6 +930,7 @@ impl MemoryRuntime {
             now_secs,
             &budget,
             Some(&self.transcript_access_scope()?),
+            &hooks,
         )?;
         if report.mutation_report.learning_work_enqueued {
             self.notify_learning_wake_sinks();
@@ -922,7 +949,9 @@ impl MemoryRuntime {
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, key, turn_id)?;
-        platform.v32_verify_raw_deleted(&self.config.subject_id, key, turn_id)
+        platform
+            .transcript_store()
+            .verify_raw_deleted(&self.config.subject_id, key, turn_id)
     }
 
     pub fn query_turn_execution_observations(
@@ -935,7 +964,7 @@ impl MemoryRuntime {
             self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         }
         let platform = &self.config.store_platform;
-        platform.scoped_execution_observations(
+        platform.transcript_store().scoped_execution_observations(
             &self.config.subject_id,
             query,
             Some(&self.transcript_access_scope()?),

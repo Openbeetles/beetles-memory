@@ -77,7 +77,7 @@ mod projection_budget_truncation_tests {
     #[test]
     fn derived_subject_compiler_to_sdk_chain_preserves_only_authorized_semantics() {
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(test_host_profile()).unwrap(),
+            crate::StoreBackendConfig::in_memory(test_host_profile()).unwrap(),
         )
         .unwrap();
         let runtime = MemoryRuntime::builder()
@@ -259,10 +259,9 @@ mod projection_budget_truncation_tests {
     #[test]
     fn projection_audit_uses_explicit_conversation_not_host_chat() {
         let profile = test_host_profile();
-        let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(profile).unwrap(),
-        )
-        .unwrap();
+        let platform =
+            open_test_store_platform(crate::StoreBackendConfig::in_memory(profile).unwrap())
+                .unwrap();
         let runtime = MemoryRuntime::builder()
             .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
             .scope(
@@ -330,7 +329,7 @@ mod projection_budget_truncation_tests {
     fn governed_long_term_reads_filter_the_full_source_before_limits() {
         let profile = test_host_profile();
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(profile).expect("store config"),
+            crate::StoreBackendConfig::in_memory(profile).expect("store config"),
         )
         .expect("store");
         let runtime = MemoryRuntime::builder()
@@ -609,13 +608,10 @@ mod projection_budget_truncation_tests {
     fn production_recall_closure_requires_a_private_temporal_session_binding() {
         let current = crate::MemoryRecallTemporalOperation::Current;
         let manifest = ValidatedRecallManifestClosure;
-        let exact_read_set = || RecallReadSetClosureEvidence {
-            read_set_exact: true,
-        };
         assert!(RecallImmutableSessionBinding::new(
             current,
-            StoreReadReceipt::default(),
-            exact_read_set(),
+            RecallSessionReceipt::default(),
+            true,
             1,
             1,
             &manifest,
@@ -623,14 +619,14 @@ mod projection_budget_truncation_tests {
         .is_err());
         assert!(RecallImmutableSessionBinding::new(
             current,
-            StoreReadReceipt {
+            RecallSessionReceipt {
                 state_digest: "a".repeat(64),
                 json_doc_count: 2,
                 blob_count: 1,
                 entry_count: 2,
-                ..StoreReadReceipt::default()
+                ..RecallSessionReceipt::default()
             },
-            exact_read_set(),
+            true,
             1,
             1,
             &manifest,
@@ -639,14 +635,14 @@ mod projection_budget_truncation_tests {
 
         let binding = RecallImmutableSessionBinding::new(
             current,
-            StoreReadReceipt {
+            RecallSessionReceipt {
                 state_digest: "b".repeat(64),
                 json_doc_count: 2,
                 blob_count: 1,
                 entry_count: 3,
-                ..StoreReadReceipt::default()
+                ..RecallSessionReceipt::default()
             },
-            exact_read_set(),
+            true,
             1,
             1,
             &manifest,
@@ -658,14 +654,12 @@ mod projection_budget_truncation_tests {
             .is_err());
         assert!(RecallImmutableSessionBinding::new(
             current,
-            StoreReadReceipt {
+            RecallSessionReceipt {
                 state_digest: "c".repeat(64),
                 entry_count: 0,
-                ..StoreReadReceipt::default()
+                ..RecallSessionReceipt::default()
             },
-            RecallReadSetClosureEvidence {
-                read_set_exact: false,
-            },
+            false,
             1,
             1,
             &manifest,
@@ -677,7 +671,7 @@ mod projection_budget_truncation_tests {
     fn pure_facet_rebuild_advances_only_facet_revision() {
         let profile = test_host_profile();
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(profile).expect("store config"),
+            crate::StoreBackendConfig::in_memory(profile).expect("store config"),
         )
         .expect("store");
         let runtime = MemoryRuntime::builder()
@@ -785,9 +779,8 @@ mod projection_budget_truncation_tests {
                 .expect("facet docs")
                 .into_iter()
                 .next()
-                .map(|doc| {
-                    serde_json::from_value::<MemoryFacetIndexDoc>(doc.value)
-                        .expect("facet index doc")
+                .map(|(_, value)| {
+                    serde_json::from_value::<MemoryFacetIndexDoc>(value).expect("facet index doc")
                 })
                 .expect("facet index")
         };
@@ -893,8 +886,7 @@ mod concurrent_memory_plan_tests {
     #[test]
     fn stale_owner_facet_plan_is_rejected_without_partial_delta() {
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(test_host_profile())
-                .expect("store config"),
+            crate::StoreBackendConfig::in_memory(test_host_profile()).expect("store config"),
         )
         .expect("store");
         let first = runtime(platform.clone());
@@ -936,7 +928,7 @@ mod concurrent_memory_plan_tests {
 
         let commit_control =
             |runtime: &MemoryRuntime, operation: &'static str, plan: MemoryStoreMutationPlan| {
-                let authority = LongTermControlAuthorization::issue(
+                let authority = LongTermControlAuthorization::from_mutations(
                     runtime.memory_space_id(),
                     &runtime.config.scoped_runtime.actor_subject_id,
                     &plan.mutations,
@@ -958,7 +950,7 @@ mod concurrent_memory_plan_tests {
                         plan,
                         changed_count: 1,
                     },
-                    None,
+                    false,
                     None,
                     None,
                     Some(authority),
@@ -987,8 +979,7 @@ mod concurrent_memory_plan_tests {
     #[test]
     fn shared_posting_conflict_requires_complete_replan_before_both_owners_exist() {
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(test_host_profile())
-                .expect("store config"),
+            crate::StoreBackendConfig::in_memory(test_host_profile()).expect("store config"),
         )
         .expect("store");
         let first = runtime(platform.clone());
@@ -1011,7 +1002,6 @@ mod concurrent_memory_plan_tests {
             MemoryStoreMutationPlan {
                 mutations: plan.mutations,
                 preconditions: plan.preconditions,
-                blob_preconditions: Vec::new(),
             }
         };
         let first_plan = plan(&first, "owner_a", "first owner");
@@ -1046,7 +1036,7 @@ mod concurrent_memory_plan_tests {
             .read_json_namespace(MEMORY_FACET_POSTING_NAMESPACE)
             .expect("postings")
             .into_iter()
-            .filter_map(|doc| serde_json::from_value::<MemoryFacetPostingDoc>(doc.value).ok())
+            .filter_map(|(_, value)| serde_json::from_value::<MemoryFacetPostingDoc>(value).ok())
             .map(|posting| {
                 posting
                     .owner_versions
@@ -1065,8 +1055,7 @@ mod concurrent_memory_plan_tests {
     #[test]
     fn stale_governance_policy_plan_is_rejected_without_overwrite() {
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(test_host_profile())
-                .expect("store config"),
+            crate::StoreBackendConfig::in_memory(test_host_profile()).expect("store config"),
         )
         .expect("store");
         let first = runtime(platform.clone());
@@ -1205,8 +1194,14 @@ mod concurrent_memory_plan_tests {
         assert_eq!(updated[0].policy_revision, policies[0].policy_revision + 1);
         let image = || {
             (
-                crate::store_internal::schema::store_json_namespaces()
-                    .map(|namespace| (namespace, platform.read_json_namespace(namespace).unwrap()))
+                crate::storage::schema::JSON_NAMESPACES
+                    .iter()
+                    .map(|spec| {
+                        (
+                            spec.namespace,
+                            platform.read_json_namespace(spec.namespace).unwrap(),
+                        )
+                    })
                     .collect::<Vec<_>>(),
                 platform.read_events().unwrap(),
             )

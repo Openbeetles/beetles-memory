@@ -48,7 +48,8 @@ use super::commit_validators::{
     validate_continuity_capsule_collection_in_batch, validate_control_audit_closure_in_batch,
 };
 use super::evidence_validators::{
-    validate_evidence_effect_address_closure_in_batch, validate_evidence_lifecycle_closure_in_batch,
+    validate_evidence_effect_address_closure_in_batch,
+    validate_evidence_lifecycle_closure_in_batch, verify_preconditions_in_snapshot,
 };
 use super::extended_validators::{
     validate_extended_governed_post_image_with_intake_in_snapshot,
@@ -518,6 +519,7 @@ impl ScopedStoragePlatform {
                 WriteBatch::new(plan.transaction_id.clone()).with_privilege(plan.privilege);
             batch.preconditions = plan.preconditions.clone();
             batch.mutations = plan.mutations.clone();
+            verify_preconditions_in_snapshot(snap, &batch.preconditions)?;
 
             // 1. Cross-domain closure pipeline inside ONE consistent snapshot.
             let _bound_aux = append_conversation_derived_ref_recall_index_closure(
@@ -757,6 +759,12 @@ impl ScopedStoragePlatform {
                     {
                         return Ok(GovernedCommitOutcome::Replayed { receipt });
                     }
+                }
+                if err.stage() == "storage_transaction" {
+                    return Err(Error::conflict(
+                        "memory_write_transaction_precondition_failed",
+                        err.to_string(),
+                    ));
                 }
                 Err(err)
             }

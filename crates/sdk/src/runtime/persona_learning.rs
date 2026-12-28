@@ -59,9 +59,7 @@ impl VerifiedPersonaEvidenceView {
             read.closure_documents.iter().cloned().collect();
         let mut turn_headers = BTreeMap::new();
         for ((namespace, _), value) in &read.closure_documents {
-            if namespace
-                != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-            {
+            if namespace != crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
                 continue;
             }
             let header: bm_core::memory::TranscriptTurnHeader =
@@ -83,11 +81,11 @@ impl VerifiedPersonaEvidenceView {
             BTreeMap::new();
         let mut perception_episodes = BTreeSet::new();
         for ((namespace, _), value) in &read.closure_documents {
-            if namespace != crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE {
+            if namespace != crate::runtime::perception_store::PERCEPTION_EPISODE_NAMESPACE {
                 continue;
             }
             let (source_ref, _, _) =
-                crate::store_internal::perception::decode_episode_source_identity(value)
+                crate::runtime::perception_store::decode_episode_source_identity(value)
                     .map_err(|_| invalid("invalid perception source episode"))?;
             if !perception_episodes.insert(source_ref) {
                 return Err(invalid("duplicate perception episode in Soul closure"));
@@ -132,7 +130,7 @@ impl VerifiedPersonaEvidenceView {
                     let header = turn_headers.get(&identity).ok_or_else(|| {
                         invalid("persona source is outside the immutable read closure")
                     })?;
-                    let record = crate::store_internal::subject_soul::project_turn_from_json_map(
+                    let record = crate::runtime::soul_store::read::project_turn_from_json_map(
                         &closure_map,
                         header,
                     )
@@ -444,8 +442,9 @@ impl MemoryRuntime {
         let (content, system) = if visual {
             let store = &self.config.store_platform;
             for usage in &transcript.perception_source_uses {
-                let Some(observation) =
-                    store.assert_perception_episode_replay_allowed_observation(&usage.source)?
+                let Some(observation) = store
+                    .perception_store()
+                    .assert_episode_replay_allowed_observation(&usage.source)?
                 else {
                     return Ok(());
                 };

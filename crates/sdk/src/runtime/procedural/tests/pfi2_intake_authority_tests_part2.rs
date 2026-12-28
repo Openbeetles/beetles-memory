@@ -5,7 +5,7 @@ use crate::runtime::recall_immutable_session_tests::recall_immutable_session_obs
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]
 fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
-    use crate::store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE;
+    use crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE;
     let base = platform();
     let a = shared_source_runtime(&base, "pfi2-agent", false);
     let b = shared_source_runtime(&base, "pfi2-agent-b", false);
@@ -32,32 +32,32 @@ fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
         },
     )
     .unwrap();
-    let foreign = base
+    let (foreign_key, _) = base
         .read_json_namespace(RUNTIME_SKILL_RECORD_NAMESPACE)
         .unwrap()
         .pop()
         .expect("real foreign owner positive");
-    let observer = Arc::new(ObservedStoreEngine::new(base.engine_for_test()));
-    let observed = base.with_engine_for_test(observer.clone());
+    let observer = Arc::new(ObservedStoreEngine::new(base.storage().backend()));
+    let observed = observer.wrap_platform(&base);
     let before = image(&base);
     observer.begin_source_read_observation();
-    let result = observed.commit_governed_memory_transaction(crate::StoreMutationBatch {
-        transaction_id: "foreign-skill-control".into(),
-        operation: "runtime_skill.retire".into(),
-        scope: a.memory_write_transaction_scope(),
-        mutations: vec![crate::StoreMutation::DeleteJson {
-            namespace: foreign.namespace.clone(),
-            key: foreign.key.clone(),
-            event_kind: crate::MemoryStoreEventKind::MemoryDelete,
-            plane: foreign.namespace.clone(),
-            record_key: foreign.key.clone(),
-        }],
-    });
+    let mut gplan = crate::runtime::scoped_adapters::governed_commit::GovernedMutationPlan::new(
+        "foreign-skill-control",
+        "runtime_skill.retire",
+        a.memory_write_transaction_scope(),
+    );
+    gplan
+        .mutations
+        .push(crate::storage::types::Mutation::DeleteJson {
+            namespace: RUNTIME_SKILL_RECORD_NAMESPACE.to_string(),
+            key: foreign_key.clone(),
+        });
+    let result = observed.commit_governed_mutation_plan(gplan);
     assert!(result.is_err(), "foreign control must fail closed");
     assert!(
         !observer
             .requested_json_keys()
-            .contains(&(foreign.namespace, foreign.key)),
+            .contains(&(RUNTIME_SKILL_RECORD_NAMESPACE.to_string(), foreign_key)),
         "foreign skill body must never be requested during planning"
     );
     assert_eq!(image(&base), before);
@@ -66,7 +66,7 @@ fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]
 fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
-    use crate::store_internal::schema::{
+    use crate::runtime::recall_store::{
         PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE as LEDGER,
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE, PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE as INDEX,
     };
@@ -135,20 +135,19 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             .unwrap();
         c.run_claimed_procedural_feedback_job(&claimed, "private-c-worker")
             .unwrap();
-        let completed =
-            crate::store_internal::procedural_feedback::read_job(&base, &claimed.job_id)
-                .unwrap()
-                .unwrap();
+        let completed = base
+            .procedural_store()
+            .read_job(&claimed.job_id)
+            .unwrap()
+            .unwrap();
         let c_materials = base
             .read_json_namespace(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
             .unwrap()
             .into_iter()
-            .filter(|document| {
-                serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(
-                    document.value.clone(),
-                )
-                .unwrap()
-                .owning_scope
+            .filter(|(_, value)| {
+                serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(value.clone())
+                    .unwrap()
+                    .owning_scope
                     == bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
                         mounted_subject_id: c.subject_id().into(),
                     }
@@ -164,14 +163,14 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             .unwrap()
             .pop()
             .unwrap()
-            .value;
+            .1;
         let c_key = c_producer.binding.spec.scope.scope_index_key().unwrap();
         let c_index: ProceduralFeedbackScopeIndexV2 = serde_json::from_value(
             base.read_json_docs_by_keys(INDEX, std::slice::from_ref(&c_key))
                 .unwrap()
                 .pop()
                 .unwrap()
-                .value,
+                .1,
         )
         .unwrap();
         let mut corrupted: ProceduralFeedbackScopeIndexV2 =
@@ -185,14 +184,19 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
                 .clone(),
         );
         corrupted.validate().unwrap();
-        base.tamper_json_document_for_nonproduction_harness(
-            INDEX,
-            &b_key,
-            serde_json::to_value(corrupted).unwrap(),
-        )
-        .unwrap();
-        let observer = Arc::new(ObservedStoreEngine::new(base.engine_for_test()));
-        let observed_platform = base.with_engine_for_test(observer.clone());
+        base.storage()
+            .commit(
+                crate::storage::types::WriteBatch::new("tamper-scope-index")
+                    .with_privilege(crate::storage::types::WritePrivilege::Standard)
+                    .with_mutation(crate::storage::types::Mutation::PutJson {
+                        namespace: INDEX.to_string(),
+                        key: b_key.clone(),
+                        value: serde_json::to_value(corrupted).unwrap(),
+                    }),
+            )
+            .unwrap();
+        let observer = Arc::new(ObservedStoreEngine::new(base.storage().backend()));
+        let observed_platform = observer.wrap_platform(&base);
         let observed_a = shared_source_runtime(&observed_platform, "pfi2-agent", false);
         let before = image(&base);
         observer.begin_source_read_observation();
@@ -221,8 +225,7 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
         );
         assert!(
             !requested.contains(&(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-                    .into(),
+                crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
                 transcript_key
             )),
             "foreign transcript body was requested"
@@ -231,9 +234,12 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             !requested.contains(&(LEDGER.into(), completed.job_id)),
             "foreign contribution ledger was requested"
         );
-        for document in c_materials {
+        for (doc_key, _) in c_materials {
             assert!(
-                !requested.contains(&(document.namespace, document.key)),
+                !requested.contains(&(
+                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
+                    doc_key
+                )),
                 "foreign learned body was requested"
             );
         }
@@ -241,7 +247,16 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             image(&base) == before,
             "read rejection cannot modify any owner or event"
         );
-        base.tamper_json_document_for_nonproduction_harness(INDEX, &b_key, before_index)
+        base.storage()
+            .commit(
+                crate::storage::types::WriteBatch::new("restore-scope-index")
+                    .with_privilege(crate::storage::types::WritePrivilege::Standard)
+                    .with_mutation(crate::storage::types::Mutation::PutJson {
+                        namespace: INDEX.to_string(),
+                        key: b_key,
+                        value: before_index,
+                    }),
+            )
             .unwrap();
         observed_a.write(shared_sources(&observed_a, 2)).unwrap();
     }
@@ -296,18 +311,18 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
         );
         memory.write(delete(1)).unwrap();
         assert!(platform
-            .read_json_namespace(crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
+            .read_json_namespace(crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
             .unwrap()
             .is_empty());
         let roots = platform
             .read_json_namespace(
-                crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
+                crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
             )
             .unwrap();
         assert!(!roots.is_empty());
-        for document in &roots {
+        for (_, value) in &roots {
             let root: ProceduralSourceDependentsRootV1 =
-                serde_json::from_value(document.value.clone()).unwrap();
+                serde_json::from_value(value.clone()).unwrap();
             root.validate().unwrap();
             assert_eq!(root.current, ProceduralSourcePostImageV1::Deleted);
             assert!(matches!(
@@ -325,7 +340,7 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
         assert_eq!(
             platform
                 .read_json_namespace(
-                    crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
+                    crate::runtime::recall_store::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
                 )
                 .unwrap(),
             roots
@@ -578,13 +593,13 @@ fn pfi2_human_confirmation_requires_the_actual_human_actor() {
 #[cfg(feature = "sqlite-store")]
 fn set_test_sqlite_document(
     db: &rusqlite::Connection,
-    doc: &crate::StoreSnapshotJsonDoc,
+    doc: &(String, String, serde_json::Value),
     raw: &str,
 ) {
     assert_eq!(
         db.execute(
-            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
-            (raw, &doc.namespace, &doc.key)
+            "UPDATE bm_kv SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+            (raw, &doc.0, &doc.1)
         )
         .unwrap(),
         1
@@ -592,10 +607,13 @@ fn set_test_sqlite_document(
 }
 
 #[cfg(feature = "sqlite-store")]
-fn test_sqlite_document(db: &rusqlite::Connection, doc: &crate::StoreSnapshotJsonDoc) -> String {
+fn test_sqlite_document(
+    db: &rusqlite::Connection,
+    doc: &(String, String, serde_json::Value),
+) -> String {
     db.query_row(
         "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-        (&doc.namespace, &doc.key),
+        (&doc.0, &doc.1),
         |row| row.get(0),
     )
     .unwrap()
@@ -703,21 +721,34 @@ fn pfi2_corrupt_sqlite_source_returns_only_safe_typed_error() {
             .unwrap()
             .committed
     );
-    let doc = platform
+    let (doc_key, doc_value) = platform
         .read_json_namespace(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
         .unwrap()
         .pop()
         .unwrap();
-    let mut corrupted = doc.value.clone();
+    let doc = (
+        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+        doc_key,
+        doc_value,
+    );
+    let mut corrupted = doc.2.clone();
     corrupted["authority"] = serde_json::Value::String(PRIVATE_MARKER.into());
     let db = rusqlite::Connection::open(root.0.join("store.db")).unwrap();
     let corrupted_bytes = serde_json::to_string(&corrupted).unwrap();
     set_test_sqlite_document(&db, &doc, &corrupted_bytes);
     let unaffected_image = || {
         (
-            crate::store_internal::schema::store_json_namespaces()
+            crate::storage::schema::JSON_NAMESPACES
+                .iter()
+                .map(|spec| spec.namespace)
                 .filter(|namespace| *namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
-                .flat_map(|namespace| platform.read_json_namespace(namespace).unwrap())
+                .flat_map(|namespace| {
+                    platform
+                        .read_json_namespace(namespace)
+                        .unwrap()
+                        .into_iter()
+                        .map(move |(key, value)| (namespace.to_string(), key, value))
+                })
                 .collect::<Vec<_>>(),
             platform.read_events().unwrap(),
         )
@@ -728,7 +759,7 @@ fn pfi2_corrupt_sqlite_source_returns_only_safe_typed_error() {
         .err()
         .unwrap();
     let rendered = format!("{error}\n{error:?}");
-    for denied in [PRIVATE_MARKER, locator, body, doc.key.as_str()] {
+    for denied in [PRIVATE_MARKER, locator, body, doc.1.as_str()] {
         assert!(
             !rendered.contains(denied),
             "source errors cannot disclose protected material or owner locators"
@@ -817,7 +848,9 @@ fn pfi2_public_procedural_sqlite_errors_preserve_classification_without_leaking(
     )));
     let platform = StorePlatform::open(
         crate::StoreBackendConfig::sqlite(root.0.join("store.db"), platform().config().profile)
-            .unwrap(),
+            .unwrap()
+            .with_sqlite_journal_mode(crate::SqliteJournalMode::DeleteStrict)
+            .with_lock_timeout(std::time::Duration::from_millis(40)),
     )
     .unwrap();
     let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
@@ -839,8 +872,8 @@ fn pfi2_public_procedural_sqlite_errors_preserve_classification_without_leaking(
         .0
         .iter()
         .find(|doc| {
-            doc.namespace == crate::store_internal::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE
-                && doc.key == reference.material_key()
+            doc.0 == crate::runtime::recall_store::PROCEDURAL_PRODUCER_BINDING_NAMESPACE
+                && doc.1 == reference.material_key()
         })
         .unwrap();
     let path = root.0.join("store.db");
@@ -1037,14 +1070,11 @@ fn pfi2_public_finalize_redacts_corrupt_transcript_intake_errors() {
     let doc = before
         .0
         .iter()
-        .find(|doc| {
-            doc.namespace
-                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-        })
+        .find(|doc| doc.0 == crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
         .unwrap();
     let db = rusqlite::Connection::open(root.0.join("store.db")).unwrap();
     let original = test_sqlite_document(&db, doc);
-    let mut corrupted = doc.value.clone();
+    let mut corrupted = doc.2.clone();
     const MARKER: &str = "synthetic-private-transcript-state-92653";
     corrupted["lifecycle_state"] = serde_json::Value::String(MARKER.into());
     let corrupted_bytes = serde_json::to_string(&corrupted).unwrap();
@@ -1270,7 +1300,7 @@ fn pfi2_failed_execution_applies_but_revocation_fences_a_claimed_job() {
         !materials.is_empty(),
         "failed execution is genuine evidence, not an empty success-only aggregate"
     );
-    assert!(materials.iter().any(|document| serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(document.value.clone()).is_ok_and(|material|
+    assert!(materials.iter().any(|(_, value)| serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(value.clone()).is_ok_and(|material|
             matches!(material.body, bm_core::skills::AgentToolExperienceBodyV1::Execution { counts, .. } if counts.failed == 1 && counts.succeeded == 0))));
     let second = claim("claimed-before-revoke");
     governor
@@ -1577,7 +1607,9 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
             memory = runtime(&platform, &default_agent_subject_id("pfi2-agent"));
             assert_eq!(
-                crate::store_internal::procedural_feedback::read_job(&platform, &job.job_id)
+                platform
+                    .procedural_store()
+                    .read_job(&job.job_id)
                     .unwrap()
                     .unwrap(),
                 blocked
@@ -1726,10 +1758,11 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
                 spec: fresh_spec,
             })
             .expect("capacity exhaustion must not prevent a later authority revocation");
-        let cancelled =
-            crate::store_internal::procedural_feedback::read_job(&platform, &newer.job_id)
-                .unwrap()
-                .unwrap();
+        let cancelled = platform
+            .procedural_store()
+            .read_job(&newer.job_id)
+            .unwrap()
+            .unwrap();
         assert_eq!(cancelled.status, ProceduralFeedbackJobStatusV1::Cancelled);
         assert_eq!(cancelled.work, blocked_epoch.work);
         let superseded_image = image(&platform);
@@ -1747,7 +1780,9 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
         if backend != "memory" {
             let reopened = StorePlatform::open(config).unwrap();
             assert_eq!(
-                crate::store_internal::procedural_feedback::read_job(&reopened, &job.job_id)
+                reopened
+                    .procedural_store()
+                    .read_job(&job.job_id)
                     .unwrap()
                     .unwrap(),
                 final_page.job
@@ -1755,8 +1790,15 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             if backend == "sqlite" {
                 let consumer = runtime(&reopened, &default_agent_subject_id("pfi2-agent"));
                 let connection = rusqlite::Connection::open(directory.0.join("sqlite.db")).unwrap();
-                assert_eq!(connection.execute("DELETE FROM bm_kv_rows WHERE namespace IN ('memory_mutation_receipts','memory_mutation_audits') AND key = ?1",
-                        [page.receipt.identity.storage_key()]).unwrap(), 2);
+                assert_eq!(
+                    connection
+                        .execute(
+                            "DELETE FROM bm_kv WHERE namespace = 'memory_mutation_receipts' AND key = ?1",
+                            [page.receipt.identity.storage_key()]
+                        )
+                        .unwrap(),
+                    1
+                );
                 let corrupt = image(&reopened);
                 assert!(
                     consumer
@@ -1911,16 +1953,17 @@ fn pfi2_authority_cancellation_is_atomic_and_survives_persistent_reopen() {
                 && report.job.receipt.is_none()
         );
         let verify = |platform: &StorePlatform| {
-            let stored = crate::store_internal::procedural_feedback::read_job(platform, &job_id)
+            let stored = platform
+                .procedural_store()
+                .read_job(&job_id)
                 .unwrap()
                 .unwrap();
             assert_eq!(stored, report.job);
-            let index = crate::store_internal::procedural_feedback::read_scope_index(
-                platform,
-                &stored.discovery_root_key,
-            )
-            .unwrap()
-            .unwrap();
+            let index = platform
+                .procedural_store()
+                .read_scope_index(&stored.discovery_root_key)
+                .unwrap()
+                .unwrap();
             assert!(!index.active_jobs.iter().any(|entry| entry.job_id == job_id));
             assert!(index
                 .recent_terminal_jobs

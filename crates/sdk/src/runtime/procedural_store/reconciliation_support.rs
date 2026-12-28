@@ -155,7 +155,7 @@ pub(crate) fn resume_reconciliation_capacity(
     now_secs: u64,
 ) -> Result<MemoryProceduralReconciliationResumeReport> {
     let stage = "procedural_reconciliation_resume";
-    budget.validate_for_admission(now_secs)?;
+    budget.validate_for_admission(super::current_unix_secs())?;
     if request.job_id.trim().is_empty()
         || request.job_id.trim() != request.job_id
         || request.expected_state_revision == 0
@@ -364,7 +364,9 @@ pub(crate) fn resume_reconciliation_capacity(
             after_job,
             receipt,
         } => {
-            let report = storage.commit(batch)?;
+            let report = storage
+                .commit(batch)
+                .map_err(super::map_sqlite_busy_error)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 return storage.with_snapshot(|snap| read_committed(snap, replayed_receipt));
             }

@@ -156,7 +156,7 @@ pub(crate) fn control_procedural_producer(
     now_secs: u64,
     source_preconditions: &[Precondition],
 ) -> Result<(ProceduralProducerBindingV1, MemoryMutationReceipt, bool)> {
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     if scope.memory_space_id != spec.scope.memory_space_id
         || scope.subject_id != spec.scope.mounted_subject_id
         || scope.channel != spec.scope.channel_id
@@ -451,7 +451,9 @@ pub(crate) fn control_procedural_producer(
             receipt,
             queued_reconciliation,
         } => {
-            let report = storage.commit(batch)?;
+            let report = storage
+                .commit(batch)
+                .map_err(super::map_sqlite_busy_error)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 return storage.with_snapshot(|snap| {
                     read_replayed_binding_in_snapshot(

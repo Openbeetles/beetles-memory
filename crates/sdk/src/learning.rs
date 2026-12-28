@@ -12,7 +12,7 @@ use bm_core::memory::{ProceduralFeedbackErrorClassV1, ProceduralFeedbackJobStatu
 use bm_core::{Error, Result};
 
 #[cfg(not(feature = "target-esp"))]
-use crate::store_internal::procedural_feedback::ProceduralFeedbackCompletionOutcome;
+use crate::runtime::procedural_store::completion::ProceduralFeedbackCompletionOutcome;
 #[cfg_attr(feature = "target-esp", path = "learning/procedural_lane_esp.rs")]
 mod procedural_lane;
 mod scheduling;
@@ -133,38 +133,9 @@ impl MemoryProceduralSubmissionCapability {
 
 /// Non-wire proof for exactly one admitted canonical turn. Kept out of the
 /// persistent record and out of every public Store mutation constructor.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProceduralIntakeAuthorization {
-    pub(crate) store_authority_digest: String,
-    pub(crate) store_incarnation: String,
-    pub(crate) current_head: bm_core::memory::ProceduralProducerHeadV1,
-    pub(crate) evidence: bm_core::memory::PostTurnLearningEvidenceV3,
-    pub(crate) source_preconditions: Vec<crate::StoreJsonPrecondition>,
-}
-
-impl ProceduralIntakeAuthorization {
-    pub(crate) fn authorizes(&self, record: &bm_core::memory::TranscriptTurnRecord) -> bool {
-        record.learning_evidence.as_ref() == Some(&self.evidence)
-            && record.canonical_turn_digest == self.evidence.canonical_turn_digest
-            && record.key.memory_space_id == self.evidence.memory_space_id
-            && record.subject == self.evidence.mounted_subject_id
-            && record.key.conversation_id == self.evidence.conversation_id
-            && record.turn_id == self.evidence.turn_id
-            && record.key.channel_id == self.current_head.scope.channel_id
-    }
-
-    pub(crate) fn authorizes_header(&self, header: &bm_core::memory::TranscriptTurnHeader) -> bool {
-        header.turn_phase.is_settled()
-            && header.learning_evidence.as_deref() == Some(&self.evidence)
-            && header.canonical_turn_digest.as_deref()
-                == Some(self.evidence.canonical_turn_digest.as_str())
-            && header.key.memory_space_id == self.evidence.memory_space_id
-            && header.mounted_subject_id == self.evidence.mounted_subject_id
-            && header.key.conversation_id == self.evidence.conversation_id
-            && header.turn_id == self.evidence.turn_id
-            && header.key.channel_id == self.current_head.scope.channel_id
-    }
-}
+#[cfg(not(feature = "target-esp"))]
+pub(crate) type ProceduralIntakeAuthorization =
+    crate::runtime::procedural_store::selection::ProceduralIntakeProof;
 
 pub trait MemoryLearningWakeSink: Send + Sync {
     fn wake(&self);

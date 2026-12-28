@@ -1,10 +1,11 @@
 //! Governed transcript compaction has one durable checkpoint per exact conversation owner.
 use super::*;
-use crate::store_internal::compaction::{
-    conflict, CompactionVisualSource, StoredCheckpoint, STAGE,
+use crate::runtime::scoped_adapters::governed_commit::{
+    GovernedCommitOutcome, GovernedMutationPlan, GovernedOperationSpec,
 };
-use crate::store_internal::{
-    StoreMutationOperationOutcome, StoreMutationOperationPlan, StoreMutationOperationPreflight,
+use crate::runtime::transcript_store::compaction::{
+    compaction_conflict as conflict, CompactionVisualSource, StoredCheckpoint,
+    COMPACTION_STAGE as STAGE,
 };
 use bm_core::memory::{
     ConversationCompactionFold, ConversationCompactionModel, MemoryConversationCompactionReport,
@@ -128,7 +129,9 @@ impl MemoryRuntime {
         let budget = self.runtime_budget();
         let platform = &self.config.store_platform;
         let subject = self.config.subject_id.as_str();
-        let source = platform.compaction_source(&req.key, subject)?;
+        let source = platform
+            .transcript_store()
+            .compaction_source(&req.key, subject)?;
         let source_scope = self.compaction_source_scope()?;
         if !source.catalog.exclusively_owned_by(&source_scope) {
             return Err(Error::config_code(STAGE, "compaction_scope_not_authorized"));
@@ -136,17 +139,17 @@ impl MemoryRuntime {
         if req.through_sequence > source.head.last_sequence {
             return Err(Error::config_code(STAGE, "compaction_prefix_out_of_range"));
         }
-        platform.visit_compaction_turns(
+        platform.transcript_store().visit_compaction_turns(
             &req.key,
             subject,
             req.through_sequence,
             req.through_sequence,
-            &budget,
             |turn| self.check_compaction_turn(&source_scope, &turn),
         )?;
         let intent = req.intent_digest()?;
-        let preflight = StoreMutationOperationPreflight::new(req.operation.clone(), &intent)?;
-        if let Some(receipt) = platform.preflight_memory_mutation_operation(&preflight)? {
+        if let Some(receipt) =
+            platform.preflight_governed_operation(&req.operation, Some(&intent))?
+        {
             return self.replay_compaction_report(&req, receipt, &budget);
         }
         let soul_id = self.compaction_soul_id();
@@ -194,7 +197,9 @@ impl MemoryRuntime {
         }
         let check_before_model = |links: &[CompactionVisualSource]| {
             self.authorize_compaction(&req)?;
-            let current = platform.compaction_source(&req.key, subject)?;
+            let current = platform
+                .transcript_store()
+                .compaction_source(&req.key, subject)?;
             if !current.catalog.exclusively_owned_by(&source_scope)
                 || current.incarnation != source.incarnation
                 || current.catalog.content_generation != source.catalog.content_generation
@@ -215,12 +220,11 @@ impl MemoryRuntime {
             }
             Ok(())
         };
-        platform.visit_compaction_turns(
+        platform.transcript_store().visit_compaction_turns(
             &req.key,
             subject,
             after.saturating_add(1),
             req.through_sequence,
-            &budget,
             |turn| {
                 self.check_compaction_turn(&source_scope, &turn)?;
                 let accepted =
@@ -264,12 +268,11 @@ impl MemoryRuntime {
         let mut verify = ConversationCompactionFold::new(None);
         verify.limit_summary_chars(0);
         let mut verified_sources = Vec::new();
-        platform.visit_compaction_turns(
+        platform.transcript_store().visit_compaction_turns(
             &req.key,
             subject,
             1,
             req.through_sequence,
-            &budget,
             |turn| {
                 self.check_compaction_turn(&source_scope, &turn)?;
                 let accepted =
@@ -314,65 +317,83 @@ impl MemoryRuntime {
         }
         let mut governance = None;
         if let Some(sequence) = governance_source {
-            platform.visit_compaction_turns(
+            platform.transcript_store().visit_compaction_turns(
                 &req.key,
                 subject,
                 sequence,
                 sequence,
-                &budget,
                 |turn| {
                     governance = Some(self.compaction_governance_job(&turn, now)?);
                     Ok(())
                 },
             )?;
         }
-        let edits = platform.plan_compaction_commit(
+        let edits = platform.transcript_store().plan_compaction_commit(
             &req,
             &source,
             next.as_ref(),
             governance.as_ref(),
-            now,
             visual_checks,
+            |snap, job, mutations, preconditions| {
+                crate::runtime::procedural_store::job_lifecycle::plan_compaction_governance_job_in_snapshot(
+                    snap,
+                    job,
+                    now,
+                    mutations,
+                    preconditions,
+                )
+            },
         )?;
         let count = edits.mutations.len();
-        let plan = StoreMutationOperationPlan::new(
-            req.operation.clone(),
-            intent,
-            if count == 0 {
+        let transaction_id = format!(
+            "sha256:{:x}",
+            Sha256::digest(
+                format!("compaction:{}:{intent}:{now}", req.operation.storage_key()).as_bytes()
+            )
+        );
+        let mut gplan = GovernedMutationPlan::new(
+            transaction_id.clone(),
+            "conversation.transcript.compact",
+            self.memory_write_transaction_scope()
+                .with_conversation(&req.key.conversation_id),
+        );
+        gplan.preconditions = edits.preconditions;
+        gplan.mutations = edits.mutations;
+        gplan.runtime_budget = Some(budget.clone());
+        gplan.timestamp_unix_secs = Some(now);
+        gplan.idempotency_operation = Some(GovernedOperationSpec {
+            identity: req.operation.clone(),
+            intent_digest: intent,
+            effect_plan_digest: None,
+            transaction_id,
+            effect: if count == 0 {
                 MemoryMutationEffect::Noop
             } else {
                 MemoryMutationEffect::Changed
             },
-            count,
-            &self.config.scoped_runtime.actor_subject_id,
-            now,
-        )?;
-        let batch = StoreMutationBatch {
-            operation: "conversation.transcript.compact".into(),
-            transaction_id: plan.transaction_id().into(),
-            scope: self
-                .memory_write_transaction_scope()
-                .with_conversation(&req.key.conversation_id),
-            mutations: edits.mutations,
-        };
-        match platform.commit_memory_mutation_operation_with_runtime_budget(
-            batch,
-            &edits.preconditions,
-            plan,
-            &budget,
-        )? {
-            StoreMutationOperationOutcome::Committed { receipt, report } => {
-                if report.learning_work_enqueued {
+            committed_at_unix_secs: now,
+            business_result: None,
+            quota: Some(budget.retention_quota_report().mutation_operation_receipts),
+            max_receipts: None,
+            changed_count_override: Some(count as u64),
+        });
+        match platform.commit_governed_mutation_plan(gplan)? {
+            GovernedCommitOutcome::Committed {
+                receipt,
+                batch_report,
+                ..
+            } => {
+                if batch_report.learning_work_enqueued {
                     self.notify_learning_wake_sinks();
                 }
                 Ok(MemoryConversationCompactionReport {
                     through_sequence: req.through_sequence,
                     replayed: false,
                     governance_requested: governance.is_some(),
-                    receipt,
+                    receipt: receipt.ok_or_else(conflict)?,
                 })
             }
-            StoreMutationOperationOutcome::Replayed { receipt } => {
+            GovernedCommitOutcome::Replayed { receipt } => {
                 self.replay_compaction_report(&req, receipt, &budget)
             }
         }
@@ -479,14 +500,16 @@ impl MemoryRuntime {
                 .projection_compaction(&req.key, crate::MemoryRecallTemporalOperation::Current)?
                 .is_some_and(|p| p.checkpoint.through_sequence >= req.through_sequence)
         {
-            if let Some(sequence) = platform.replay_compaction_governance(req)? {
+            if let Some(sequence) = platform
+                .transcript_store()
+                .replay_compaction_governance(req)?
+            {
                 let source_scope = self.compaction_source_scope()?;
-                platform.visit_compaction_turns(
+                platform.transcript_store().visit_compaction_turns(
                     &req.key,
                     self.config.subject_id.as_str(),
                     sequence,
                     sequence,
-                    budget,
                     |turn| {
                         self.check_compaction_turn(&source_scope, &turn)?;
                         let accepted = self.compaction_accept_visual(
@@ -604,11 +627,7 @@ pub(super) fn append_visible_sources(
         if delivered {
             for link in &row.visual_sources {
                 transcript_lineage.push(bm_core::memory::SessionMessageReplayLineage {
-                    message_id: link
-                        .message
-                        .message_id
-                        .clone()
-                        .ok_or_else(crate::store_internal::compaction::conflict)?,
+                    message_id: link.message.message_id.clone().ok_or_else(conflict)?,
                     transcript_ref: Some(link.message.clone()),
                     perception_sources: vec![link.source.clone()],
                 });

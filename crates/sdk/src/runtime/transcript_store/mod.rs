@@ -58,11 +58,8 @@ mod facade {
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use bm_core::memory::{
-        ConversationMeta, MemoryMutationReceipt, TranscriptItemRecord, TranscriptTurnHeader,
-    };
     use bm_core::{Error, Result};
-    use serde::{Deserialize, Serialize};
+    use serde::Serialize;
 
     use crate::storage::error::StoreMutationBatchReport;
     use crate::storage::MemoryStorage;
@@ -102,56 +99,12 @@ mod facade {
         }
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptDurableExecution<T> {
-        pub report: Option<T>,
-        pub receipt: MemoryMutationReceipt,
-        pub replayed: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptBeginTurnReport {
-        pub meta: ConversationMeta,
-        pub header: TranscriptTurnHeader,
-        pub items: Vec<TranscriptItemRecord>,
-        pub auto_interrupted_turn_id: Option<String>,
-        pub already_committed: bool,
-        pub mutation_report: Option<TranscriptBatchCommitReport>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptAppendTurnItemsReport {
-        pub header: TranscriptTurnHeader,
-        pub items: Vec<TranscriptItemRecord>,
-        pub skipped_duplicate_tool_results: usize,
-        pub already_applied: bool,
-        pub mutation_report: Option<TranscriptBatchCommitReport>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptFinishTurnReport {
-        pub meta: ConversationMeta,
-        pub header: TranscriptTurnHeader,
-        pub synthetic_orphan_items: Vec<TranscriptItemRecord>,
-        pub permits_post_turn_learning: bool,
-        pub mutation_report: TranscriptBatchCommitReport,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptTransitionLifecycleReport {
-        pub affected_turns: usize,
-        pub affected_items: usize,
-        pub mutation_report: TranscriptBatchCommitReport,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct TranscriptDeleteRawReport {
-        pub deleted_blobs: usize,
-        pub affected_items: usize,
-        pub affected_turns: usize,
-        pub invalidated_compaction_checkpoint: bool,
-        pub mutation_report: TranscriptBatchCommitReport,
-    }
+    pub(crate) type TranscriptDurableExecution<T> = crate::ops::V32DurableMutationExecution<T>;
+    pub(crate) type TranscriptBeginTurnReport = crate::ops::V32BeginTurnReport;
+    pub(crate) type TranscriptAppendTurnItemsReport = crate::ops::V32AppendTurnItemsReport;
+    pub(crate) type TranscriptFinishTurnReport = crate::ops::V32FinishTurnReport;
+    pub(crate) type TranscriptTransitionLifecycleReport = crate::ops::V32TransitionLifecycleReport;
+    pub(crate) type TranscriptDeleteRawReport = crate::ops::V32DeleteRawReport;
 
     /// Domain repository owning all unified conversation transcript reads, writes,
     /// indexing, lifecycle/DeleteRaw withdrawal, compaction checkpoints, and repair.

@@ -203,13 +203,6 @@ pub use local_knowledge_sync::{
 pub use local_time::{
     SystemUserLocalTimeProvider, UnavailableUserLocalTimeProvider, UserLocalTimeProvider,
 };
-#[cfg(not(feature = "target-esp"))]
-mod archive_thick_closure;
-#[cfg(not(feature = "target-esp"))]
-use archive_thick_closure::{
-    push_projected_json, rebuild_projected_facet_closure, rebuild_projected_graph_closure,
-    thick_snapshot_doc_requires_private_export,
-};
 mod mutation_capability;
 #[cfg_attr(feature = "target-esp", path = "perception_esp.rs")]
 mod perception;
@@ -240,29 +233,23 @@ pub use store::sharing::{
     ShareAction, ShareController, ShareDraft, ShareFactDraft, ShareReceipt, ShareRecipient,
     ShareReview, ShareSource,
 };
-// Stage S-1..S-2 staging gate; removed in Stage S-3 when runtime switches to `storage`.
+// Stage S-3a-3d: `crates/sdk/src/storage/` is frozen; replace with fine-grained
+// feature gates inside `storage/` in Stage S-3b when `storage/` unfreezes.
 #[allow(dead_code)]
 pub(crate) mod storage;
-mod store_internal;
 pub use conversation_lookup::ConversationIdResolution;
-
-#[cfg(not(feature = "target-esp"))]
-use ops::MemorySpaceScope;
 
 pub use governed_report::*;
 pub use mutation_capability::{
     MemoryMutationCapability, MemoryMutationCapabilityCatalog, MemoryMutationReliability,
     MemoryMutationSurface,
 };
-#[allow(unused_imports)]
-pub(crate) use store_internal::*;
 
 #[cfg(not(feature = "target-esp"))]
-use std::collections::{BTreeMap, BTreeSet};
-
-#[cfg(not(feature = "target-esp"))]
-use store_internal::StorePlatform;
-use store_internal::StoreSnapshot;
+pub(crate) type StorePlatform = crate::runtime::scoped_adapters::ScopedStoragePlatform;
+#[cfg(feature = "target-esp")]
+pub(crate) type StorePlatform = crate::runtime::esp_compact::store::CompactEspStore;
+pub(crate) use crate::storage::types::StoreSnapshot;
 
 pub use bm_core::agent::{ActiveWorkKind, ActiveWorkRecord, ForegroundWorkStatus};
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -668,30 +655,32 @@ pub use runtime::{
     SubjectCognitionStep, SubjectCognitionTurn, SubjectToolGuard, SubjectToolResult,
     SubjectToolResultKind, VerifiedSubjectEvidence,
 };
-#[cfg(feature = "nonproduction-replay-harness")]
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub use storage::error::SqliteCompactionReport;
+pub use storage::error::{
+    InMemoryMutationCapacity, SqliteMutationCapacity, StoreMutationBudgetReport,
+};
+#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 pub use store::NonproductionStorePreparation;
 pub use store::{
     profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo,
-    MemoryStoreHandle, SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
-    SqliteVerificationReport, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
-    StoreMountMode, StoreOpenReport, StorePathBudget, StoreRepairReport,
+    MemoryStoreHandle, SqliteJournalMode, SqliteOpenObservation, SqliteRepairOutcome,
+    SqliteVerificationFinding, SqliteVerificationReport, StoreBackendConfig, StoreBackendKind,
+    StoreCapacityBudget, StoreMountMode, StoreOpenReport, StorePathBudget, StoreRepairReport,
 };
-pub use store_internal::mutation::{
-    InMemoryMutationCapacity, SqliteMutationCapacity, StoreMutationBudgetReport,
-};
-#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
-pub use store_internal::SqliteCompactionReport;
 
 #[cfg(feature = "nonproduction-replay-harness")]
 pub mod nonproduction_replay_harness {
+    #[cfg(not(feature = "target-esp"))]
     pub fn soul_layer_address(
         owner: &bm_core::memory::SubjectSoulOwnerV1,
         namespace: &str,
         logical: &str,
     ) -> crate::Result<String> {
-        crate::store_internal::schema::soul_layer::key(owner, namespace, logical)
+        crate::runtime::soul_store::keys::soul_layer_key(owner, namespace, logical)
     }
 
+    #[cfg(not(feature = "target-esp"))]
     pub fn export_memory_space(
         handle: &crate::MemoryStoreHandle,
         request: crate::MemorySpaceExportRequest,
@@ -699,6 +688,7 @@ pub mod nonproduction_replay_harness {
         crate::export_memory_space_from_platform_with_budget(handle.platform(), request, None)
     }
 
+    #[cfg(not(feature = "target-esp"))]
     pub fn export_memory_space_with_visual_media(
         handle: &crate::MemoryStoreHandle,
         request: crate::MemorySpaceExportRequest,
@@ -710,6 +700,7 @@ pub mod nonproduction_replay_harness {
         )
     }
 
+    #[cfg(not(feature = "target-esp"))]
     pub fn import_memory_space(
         handle: &crate::MemoryStoreHandle,
         request: crate::MemorySpaceImportRequest,
@@ -717,57 +708,76 @@ pub mod nonproduction_replay_harness {
         crate::import_memory_space_from_platform_with_budget(handle.platform(), request, None)
     }
 
-    pub use crate::store::ReplayStoreHarness;
-    pub use crate::store_internal::schema::{
+    pub use crate::ops::{
+        V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport, V32FinishTurnReport,
+        V32TransitionLifecycleReport,
+    };
+    #[cfg(not(feature = "target-esp"))]
+    pub use crate::runtime::procedural_store::experience::{
+        AgentToolExperienceStoreLimitsV1, AgentToolExperienceStoreMutationOutcomeV1,
+        AgentToolExperienceStoreMutationPlanV1,
+    };
+    #[cfg(not(feature = "target-esp"))]
+    pub use crate::runtime::recall_store::evidence_manifest::{
         GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
     };
-    #[cfg(not(target_os = "espidf"))]
-    pub use crate::store_internal::InMemoryStoreEngine;
-    #[cfg(feature = "sqlite-store")]
-    pub use crate::store_internal::SqliteStoreEngine;
-    pub use crate::store_internal::{
-        AgentToolExperienceStoreLimitsV1, AgentToolExperienceStoreMutationOutcomeV1,
-        AgentToolExperienceStoreMutationPlanV1, EmbeddedStoreEngine, MemoryStoreEvent,
-        MemoryStoreEventKind, StoreBackendConfig, StoreBackendKind, StoreBlobAddress,
-        StoreCapacityBudget, StoreConsistentBlobRead, StoreConsistentJsonRead,
-        StoreConsistentReadRequest, StoreConsistentReadResult, StoreEngine, StoreEngineMutation,
-        StoreEventLog, StoreEventScope, StoreJsonAddress, StoreJsonPrecondition, StoreMountMode,
-        StoreMutation, StoreMutationBatch, StoreMutationBatchReport, StoreMutationBudgetReport,
-        StoreOpenReport, StorePathBudget, StorePhysicalOwningScope, StorePlatform,
-        StoreRepairReport, StoreSchemaManifest, StoreScopedProjectionReplaceReport,
-        StoreScopedProjectionReplaceRequest, StoreScopedProjectionScope, StoreSnapshot,
-        StoreSnapshotBlob, StoreSnapshotExportReport, StoreSnapshotImportReport,
-        StoreSnapshotJsonDoc, StoreSnapshotReplaceReport, StoreTransactionReport,
-        StoreTransactionRequest, V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport,
-        V32FinishTurnReport, V32TransitionLifecycleReport, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+    pub use crate::storage::config::{
+        StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StorePathBudget,
     };
+    pub use crate::storage::error::{
+        SqliteJournalMode, StoreMountMode, StoreMutationBatchReport, StoreMutationBudgetReport,
+        StoreOpenReport, StoreRepairReport,
+    };
+    pub use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+    pub use crate::storage::types::{
+        MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope, StorePhysicalOwningScope,
+        StoreSnapshot, StoreSnapshotExportReport,
+    };
+    #[cfg(not(feature = "target-esp"))]
+    pub use crate::store::ReplayStoreHarness;
+    #[cfg(not(feature = "target-esp"))]
+    pub type StorePlatform = crate::runtime::scoped_adapters::ScopedStoragePlatform;
+
+    #[cfg(not(feature = "target-esp"))]
     pub const CONVERSATION_META_NAMESPACE: &str =
-        crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE;
+        crate::storage::schema::CONVERSATION_META_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const CONVERSATION_TRANSCRIPT_TURN_NAMESPACE: &str =
-        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+        crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE: &str =
-        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE;
+        crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE: &str =
-        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
+        crate::storage::schema::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const GATEWAY_RESPONSE_TURN_MAP_NAMESPACE: &str =
-        crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE;
+        crate::storage::schema::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const LONG_TERM_HEAD_MANIFEST_NAMESPACE: &str =
-        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const LONG_TERM_VERSION_MATERIAL_NAMESPACE: &str =
-        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE: &str =
-        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+        crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE: &str =
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE;
+        crate::runtime::recall_store::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE: &str =
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE;
+        crate::runtime::recall_store::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE: &str =
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE;
+        crate::runtime::recall_store::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const RUNTIME_SKILL_RECORD_NAMESPACE: &str =
-        crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE;
+        crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE;
+    #[cfg(not(feature = "target-esp"))]
     pub const RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE: &str =
-        crate::store_internal::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE;
+        crate::runtime::recall_store::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE;
 }
 
 #[cfg(not(feature = "target-esp"))]
@@ -776,7 +786,16 @@ pub(crate) fn export_memory_space_from_platform_with_budget(
     request: MemorySpaceExportRequest,
     runtime_budget: Option<&RuntimeBudgetReport>,
 ) -> Result<MemorySpaceExportReport> {
-    export_memory_space_from_platform_impl(platform, request, runtime_budget, false)
+    let report =
+        crate::runtime::archive_engine::export_memory_space(platform, request, runtime_budget)?;
+    Ok(MemorySpaceExportReport {
+        projection_scope: MemorySpaceProjectionScope {
+            scope: report.scope,
+            private_material_policy: report.private_material_policy,
+        },
+        archive: MemorySpaceArchive::from_snapshot(report.archive.root, report.archive.snapshot),
+        privacy_redactions: report.privacy_redactions,
+    })
 }
 
 #[cfg(not(feature = "target-esp"))]
@@ -785,81 +804,18 @@ pub(crate) fn export_memory_space_with_visual_media_from_platform_with_budget(
     request: MemorySpaceExportRequest,
     runtime_budget: Option<&RuntimeBudgetReport>,
 ) -> Result<MemorySpaceExportReport> {
-    require_visual_archive_scope(&request)?;
-    export_memory_space_from_platform_impl(platform, request, runtime_budget, true)
-}
-
-#[cfg(not(feature = "target-esp"))]
-fn require_visual_archive_scope(request: &MemorySpaceExportRequest) -> Result<()> {
-    if request.private_material_policy != MemorySpacePrivateMaterialPolicy::IncludePrivate
-        || !matches!(request.scope, MemoryArchiveScope::Subject { .. })
-    {
-        return Err(Error::config(
-            "memory_space_export",
-            "explicit visual media export requires a private subject scope",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(feature = "target-esp"))]
-fn export_memory_space_from_platform_impl(
-    platform: &StorePlatform,
-    request: MemorySpaceExportRequest,
-    runtime_budget: Option<&RuntimeBudgetReport>,
-    include_visual_media: bool,
-) -> Result<MemorySpaceExportReport> {
-    request.scope.validate()?;
-    let scope = request.scope;
-    let private_material_policy = request.private_material_policy;
-    let store_scope = store_scoped_projection_scope(&scope)?;
-    let subject_scope = match &scope {
-        MemoryArchiveScope::Subject {
-            memory_space_id,
-            mounted_subject_id,
-        } => Some(MemorySpaceScope {
-            memory_space_id: memory_space_id.clone(),
-            mounted_subject_id: mounted_subject_id.clone(),
-        }),
-        MemoryArchiveScope::SharedProgram { .. } => None,
-    };
-    let (mut snapshot, projection_report) = platform.export_memory_space_projection_impl(
-        &store_scope,
+    let report = crate::runtime::archive_engine::export_memory_space_with_visual_media(
+        platform,
+        request,
         runtime_budget,
-        include_visual_media,
-        private_material_policy.includes_private(),
-    )?;
-    let (mut privacy_redactions, _) = if let Some(subject_scope) = &subject_scope {
-        project_subject_archive(
-            &mut snapshot,
-            subject_scope,
-            private_material_policy.includes_private(),
-            include_visual_media,
-            projection_report.operation_capacity,
-            projection_report.max_retained_long_term_revisions_per_owner,
-        )?
-    } else {
-        (
-            project_shared_program_snapshot(&mut snapshot, &store_scope, private_material_policy)?,
-            ArchiveEventDisclosure::default(),
-        )
-    };
-    if !private_material_policy.includes_private() {
-        privacy_redactions =
-            privacy_redactions.saturating_add(projection_report.omitted_private_entries);
-    }
-    let root = governed_scope_archive_root_from_snapshot(
-        &snapshot,
-        scope.clone(),
-        private_material_policy,
     )?;
     Ok(MemorySpaceExportReport {
         projection_scope: MemorySpaceProjectionScope {
-            scope,
-            private_material_policy,
+            scope: report.scope,
+            private_material_policy: report.private_material_policy,
         },
-        archive: MemorySpaceArchive::from_snapshot(root, snapshot),
-        privacy_redactions,
+        archive: MemorySpaceArchive::from_snapshot(report.archive.root, report.archive.snapshot),
+        privacy_redactions: report.privacy_redactions,
     })
 }
 
@@ -869,52 +825,33 @@ pub(crate) fn import_memory_space_from_platform_with_budget(
     request: MemorySpaceImportRequest,
     runtime_budget: Option<&RuntimeBudgetReport>,
 ) -> Result<MemorySpaceImportReport> {
-    request.scope.validate()?;
-    let scope = request.scope;
-    scope.validate_exact_identity(&request.archive.root().scope)?;
-    validate_public_procedural_archive_boundary(request.archive.snapshot())?;
-    if request.archive.root().private_material_policy != request.expected_private_material_policy {
-        return Err(Error::config(
-            "memory_space_import",
-            "archive private material policy does not match the expected policy",
-        ));
-    }
-    let recomputed_root = governed_scope_archive_root_from_snapshot(
-        request.archive.snapshot(),
-        scope.clone(),
+    let clean = crate::runtime::archive_engine::CleanScopedArchive {
+        root: request.archive.root().clone(),
+        snapshot: request.archive.snapshot().clone(),
+    };
+    let report = crate::runtime::archive_engine::import_memory_space(
+        platform,
+        request.scope,
         request.expected_private_material_policy,
-    )?;
-    if recomputed_root != *request.archive.root() {
-        return Err(Error::config(
-            "memory_space_import",
-            "archive root does not match its canonical payload closure",
-        ));
-    }
-    let store_scope = store_scoped_projection_scope(&scope)?;
-    ensure_archive_memory_space_identity_and_policy(
-        request.archive.snapshot(),
-        &scope,
-        request.expected_private_material_policy,
-    )?;
-    let archive_root = request.archive.root().clone();
-    let replace = platform.replace_memory_space_projection_with_report(
-        &store_scope,
-        request.archive.snapshot(),
+        clean,
         runtime_budget,
     )?;
     Ok(MemorySpaceImportReport {
-        imported_scope: scope,
-        archive_root,
-        deleted_json_docs: replace.deleted_json,
-        inserted_json_docs: replace.inserted_json,
-        deleted_events: replace.deleted_events,
-        inserted_events: replace.inserted_events,
+        imported_scope: report.imported_scope,
+        archive_root: report.archive_root,
+        deleted_json_docs: report.deleted_json_docs,
+        inserted_json_docs: report.inserted_json_docs,
+        deleted_events: report.deleted_events,
+        inserted_events: report.inserted_events,
     })
 }
 
+#[cfg(feature = "target-esp")]
 const MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID: &str = "beetle-memory.memory-space-archive.v1";
+#[cfg(feature = "target-esp")]
 const MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION: u32 = 1;
 
+#[cfg(feature = "target-esp")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerifiedMemorySpaceArchiveEnvelopeV1<R, S> {
@@ -924,45 +861,6 @@ struct VerifiedMemorySpaceArchiveEnvelopeV1<R, S> {
     snapshot: S,
 }
 
-#[cfg(not(feature = "target-esp"))]
-#[inline(never)]
-fn verify_memory_space_archive_closure(
-    root: &GovernedScopeArchiveRootV2,
-    snapshot: &StoreSnapshot,
-) -> Result<()> {
-    if root.schema_version != GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION
-        || root.store_schema_id != store_internal::STORE_SCHEMA_ID
-        || root.store_schema_version != store_internal::STORE_SCHEMA_VERSION
-        || snapshot.schema_id != store_internal::STORE_SCHEMA_ID
-        || snapshot.schema_manifest.schema_id != store_internal::STORE_SCHEMA_ID
-        || snapshot.schema_manifest.schema_version != store_internal::STORE_SCHEMA_VERSION
-    {
-        return Err(Error::config(
-            "memory_space_archive_codec",
-            "archive schema identity or version does not match current clean-break contract",
-        ));
-    }
-    root.scope.validate()?;
-    validate_public_procedural_archive_boundary(snapshot)?;
-    ensure_archive_memory_space_identity_and_policy(
-        snapshot,
-        &root.scope,
-        root.private_material_policy,
-    )?;
-    let recomputed_root = governed_scope_archive_root_from_snapshot(
-        snapshot,
-        root.scope.clone(),
-        root.private_material_policy,
-    )?;
-    if &recomputed_root != root {
-        return Err(Error::config(
-            "memory_space_archive_codec",
-            "archive root does not match its canonical payload closure",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(feature = "target-esp")]
 #[inline(never)]
 fn verify_memory_space_archive_closure(
@@ -970,11 +868,10 @@ fn verify_memory_space_archive_closure(
     snapshot: &StoreSnapshot,
 ) -> Result<()> {
     if root.schema_version != GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION
-        || root.store_schema_id != store_internal::STORE_SCHEMA_ID
-        || root.store_schema_version != store_internal::STORE_SCHEMA_VERSION
-        || snapshot.schema_id != store_internal::STORE_SCHEMA_ID
-        || snapshot.schema_manifest.schema_id != store_internal::STORE_SCHEMA_ID
-        || snapshot.schema_manifest.schema_version != store_internal::STORE_SCHEMA_VERSION
+        || root.store_schema_id != crate::storage::schema::STORE_SCHEMA_ID
+        || root.store_schema_version != crate::storage::schema::STORE_SCHEMA_VERSION
+        || snapshot.schema_id != crate::storage::schema::STORE_SCHEMA_ID
+        || snapshot.schema_version != crate::storage::schema::STORE_SCHEMA_VERSION
     {
         return Err(Error::config_code(
             "memory_space_archive_codec",
@@ -982,19 +879,25 @@ fn verify_memory_space_archive_closure(
         ));
     }
     root.scope.validate()?;
+    let json_count: usize = snapshot
+        .json
+        .values()
+        .map(std::collections::BTreeMap::len)
+        .sum();
+    let blob_count: usize = snapshot
+        .blobs
+        .values()
+        .map(std::collections::BTreeMap::len)
+        .sum();
     let mut entries = Vec::with_capacity(
-        snapshot
-            .json_docs
-            .len()
+        json_count
             .saturating_add(snapshot.events.len())
-            .saturating_add(snapshot.blobs.len()),
+            .saturating_add(blob_count),
     );
-    for document in &snapshot.json_docs {
-        entries.push(GovernedScopeArchiveEntry::json(
-            &document.namespace,
-            &document.key,
-            &document.value,
-        )?);
+    for (namespace, docs) in &snapshot.json {
+        for (key, value) in docs {
+            entries.push(GovernedScopeArchiveEntry::json(namespace, key, value)?);
+        }
     }
     for event in &snapshot.events {
         let val = bm_core::compact_runtime::json::to_value(event)
@@ -1005,12 +908,10 @@ fn verify_memory_space_archive_closure(
             &val,
         )?);
     }
-    for blob in &snapshot.blobs {
-        entries.push(GovernedScopeArchiveEntry::blob(
-            &blob.namespace,
-            &blob.key,
-            &blob.value,
-        )?);
+    for (namespace, blobs) in &snapshot.blobs {
+        for (key, value) in blobs {
+            entries.push(GovernedScopeArchiveEntry::blob(namespace, key, value)?);
+        }
     }
     let recomputed = GovernedScopeArchiveRootV2::build(
         root.scope.clone(),
@@ -1026,36 +927,46 @@ fn verify_memory_space_archive_closure(
     Ok(())
 }
 
+#[cfg(not(feature = "target-esp"))]
 pub(crate) fn encode_verified_memory_space_archive(
     archive: &MemorySpaceArchive,
 ) -> Result<Vec<u8>> {
-    let envelope = verified_archive_envelope(archive)?;
-    bm_core::compact_runtime::json::to_vec(&envelope)
-        .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))
+    let clean = crate::runtime::archive_engine::CleanScopedArchive {
+        root: archive.root().clone(),
+        snapshot: archive.snapshot().clone(),
+    };
+    crate::runtime::archive_engine::encode_verified_archive(&clean)
 }
 
-fn verified_archive_envelope(
+#[cfg(not(feature = "target-esp"))]
+pub(crate) fn decode_verified_memory_space_archive(bytes: &[u8]) -> Result<MemorySpaceArchive> {
+    let clean = crate::runtime::archive_engine::decode_verified_archive(bytes)?;
+    Ok(MemorySpaceArchive::from_snapshot(
+        clean.root,
+        clean.snapshot,
+    ))
+}
+
+#[cfg(feature = "target-esp")]
+pub(crate) fn encode_verified_memory_space_archive(
     archive: &MemorySpaceArchive,
-) -> Result<VerifiedMemorySpaceArchiveEnvelopeV1<&GovernedScopeArchiveRootV2, &StoreSnapshot>> {
+) -> Result<Vec<u8>> {
     verify_memory_space_archive_closure(archive.root(), archive.snapshot())?;
-    Ok(VerifiedMemorySpaceArchiveEnvelopeV1 {
+    let envelope = VerifiedMemorySpaceArchiveEnvelopeV1 {
         envelope_schema_id: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID.to_string(),
         envelope_schema_version: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION,
         root: archive.root(),
         snapshot: archive.snapshot(),
-    })
+    };
+    bm_core::compact_runtime::json::to_vec(&envelope)
+        .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))
 }
 
+#[cfg(feature = "target-esp")]
 pub(crate) fn decode_verified_memory_space_archive(bytes: &[u8]) -> Result<MemorySpaceArchive> {
     let envelope: VerifiedMemorySpaceArchiveEnvelopeV1<GovernedScopeArchiveRootV2, StoreSnapshot> =
         bm_core::compact_runtime::json::from_slice(bytes)
             .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))?;
-    admit_archive_envelope(envelope)
-}
-
-fn admit_archive_envelope(
-    envelope: VerifiedMemorySpaceArchiveEnvelopeV1<GovernedScopeArchiveRootV2, StoreSnapshot>,
-) -> Result<MemorySpaceArchive> {
     if envelope.envelope_schema_id != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID
         || envelope.envelope_schema_version != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION
     {
@@ -1070,8 +981,3 @@ fn admit_archive_envelope(
         envelope.snapshot,
     ))
 }
-
-#[cfg(not(feature = "target-esp"))]
-mod archive_projection_host;
-#[cfg(not(feature = "target-esp"))]
-use archive_projection_host::*;

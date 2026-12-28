@@ -2,7 +2,7 @@
 //! from ordinary subject projection and Store operator snapshots.
 
 use super::*;
-use crate::store_internal::perception::{
+use crate::runtime::perception_store::{
     perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PERCEPTION_EPISODE_NAMESPACE,
     PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
 };
@@ -287,7 +287,7 @@ impl MemoryRuntime {
         let episode_key = intake.episode.key()?;
         let episode_value = bm_core::compact_runtime::json::to_value(&intake.episode)
             .map_err(|error| invalid(error.to_string()))?;
-        if let Some(existing) = platform
+        if let Some((_, existing_value)) = platform
             .read_json_docs_by_keys(
                 PERCEPTION_EPISODE_NAMESPACE,
                 std::slice::from_ref(&episode_key),
@@ -295,7 +295,7 @@ impl MemoryRuntime {
             .into_iter()
             .next()
         {
-            if existing.value != episode_value {
+            if existing_value != episode_value {
                 return Err(invalid(
                     "independent visual episode differs from durable owner",
                 ));
@@ -304,7 +304,7 @@ impl MemoryRuntime {
             self.consolidate_visual_long_term_episode(&intake.episode.source_ref()?)?;
             return Ok(());
         }
-        let event_scope = crate::store_internal::StoreEventScope::new(
+        let event_scope = crate::storage::types::StoreEventScope::new(
             &self.config.identity.agent_id,
             &self.config.identity.owner_id,
             &self.config.scope.channel,
@@ -314,7 +314,7 @@ impl MemoryRuntime {
         .with_subject(&self.config.scoped_runtime.mounted_subject_id)
         .with_conversation(self.config.scope.conversation_id_or_chat_id());
         let transaction_id = format!("visual-independent:{}", intake.episode.episode_id);
-        let (_, source) = platform.persist_perception_episode(
+        let (_, source) = platform.perception_store().persist_perception_episode(
             intake.episode,
             intake.media_bytes,
             event_scope,
@@ -441,13 +441,13 @@ impl MemoryRuntime {
         {
             return Err(invalid("visual memory source was withdrawn"));
         }
-        let doc = platform
+        let (_, doc_value) = platform
             .read_json_docs_by_keys(PERCEPTION_EPISODE_NAMESPACE, &[key])?
             .into_iter()
             .next()
             .ok_or_else(|| invalid("visual memory source is absent"))?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(doc.value)
+            bm_core::compact_runtime::json::from_value(doc_value)
                 .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.source_ref()? != *source {
@@ -469,7 +469,7 @@ impl MemoryRuntime {
         self.require_visual_memory_requester(requester_subject_id)?;
         let platform = &self.config.store_platform;
         let mounted = self.subject_registry().active_ref(self.subject_id())?;
-        platform.list_visual_memory_entries(
+        platform.perception_store().list_visual_memory_entries(
             &self.config.memory_space_id,
             &self.config.scoped_runtime.mounted_subject_id,
             self.subject_id(),
@@ -501,6 +501,7 @@ impl MemoryRuntime {
         };
         let platform = &self.config.store_platform;
         let bytes = platform
+            .perception_store()
             .read_owned_perception_media_blob(&media.key)?
             .ok_or_else(|| invalid("visual media owner is missing its bytes"))?;
         if bytes.len() != media.byte_len

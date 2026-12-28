@@ -22,7 +22,6 @@ use sha2::{Digest, Sha256};
 use crate::storage::backend::{evaluate_existing_idempotency, StorageSnapshot, STORAGE_TX_STAGE};
 use crate::storage::types::{
     IdempotencySpec, Mutation, Precondition, StoreEventScope, StorePhysicalOwningScope, WriteBatch,
-    WriteCommitReport,
 };
 
 pub(crate) use super::experience_graph::validate_agent_tool_experience_post_image_in_snapshot;
@@ -395,10 +394,10 @@ pub(crate) fn combine_agent_tool_experience_plans(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum AgentToolExperienceStoreMutationOutcomeV1 {
+pub enum AgentToolExperienceStoreMutationOutcomeV1 {
     Committed {
         receipt: MemoryMutationReceipt,
-        report: WriteCommitReport,
+        report: crate::storage::error::StoreMutationBatchReport,
     },
     Replayed {
         receipt: MemoryMutationReceipt,
@@ -493,12 +492,24 @@ impl ProceduralStore {
             });
         }
 
-        let report = self.storage().commit(batch)?;
-        if let Some(replayed_receipt) = report.replayed_receipt {
+        let commit_report = self
+            .storage()
+            .commit(batch)
+            .map_err(super::map_sqlite_busy_error)?;
+        if let Some(replayed_receipt) = commit_report.replayed_receipt {
             return Ok(AgentToolExperienceStoreMutationOutcomeV1::Replayed {
                 receipt: replayed_receipt,
             });
         }
+        let applied = commit_report.applied_mutations;
+        let report = crate::storage::error::StoreMutationBatchReport::from_commit(
+            commit_report,
+            applied,
+            0,
+            applied,
+            0,
+            Vec::new(),
+        );
         Ok(AgentToolExperienceStoreMutationOutcomeV1::Committed { receipt, report })
     }
 }

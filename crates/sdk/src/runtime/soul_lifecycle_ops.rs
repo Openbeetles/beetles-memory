@@ -47,6 +47,7 @@ impl MemoryRuntime {
         let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         if let Some(report) = store
+            .soul_store()
             .preflight_relationship_source_operation(&identity, &intent_digest, &runtime_budget)
             .map_err(|error| map_relationship_source_store_failure(operation, error))?
         {
@@ -57,13 +58,20 @@ impl MemoryRuntime {
             RelationshipSourceExpectedStateV1::PristineAbsent {
                 closure_certificate_digest,
             } => {
-                let certificate = store.subject_soul_open_closure_certificate();
-                if closure_certificate_digest != certificate.digest()
-                    || !certificate.proves_zero_relationship_artifacts(
+                let current_digest = store
+                    .soul_store()
+                    .verify_pristine_absent_relationship(
                         &intent.memory_space_id,
                         &intent.relationship_id,
                     )
-                {
+                    .map_err(|_| {
+                        relationship_source_sdk_error(
+                            operation,
+                            RelationshipSourceControlErrorKeyV1::RevisionConflict,
+                            SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
+                        )
+                    })?;
+                if closure_certificate_digest != &current_digest {
                     return Err(relationship_source_sdk_error(
                         operation,
                         RelationshipSourceControlErrorKeyV1::RevisionConflict,
@@ -79,6 +87,7 @@ impl MemoryRuntime {
                 manifest_digest,
             } => {
                 let read = store
+                    .soul_store()
                     .read_verified_relationship_source(
                         &intent.memory_space_id,
                         &intent.relationship_id,
@@ -139,6 +148,7 @@ impl MemoryRuntime {
                 )
                 .map_err(|_| relationship_source_repair_error(operation))?;
             let soul_read = store
+                .soul_store()
                 .read_verified_subject_soul(
                     &intent.memory_space_id,
                     &soul_id,
@@ -200,7 +210,7 @@ impl MemoryRuntime {
                             post_manifest,
                         } => {
                             soul_projection_preconditions.extend([
-                                StoreJsonPrecondition::Exact {
+                                Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
                                     key: subject_soul_scope_key(
                                         &post_head.memory_space_id,
@@ -208,10 +218,10 @@ impl MemoryRuntime {
                                         &post_head.soul_id,
                                     )
                                     .map_err(|_| relationship_source_repair_error(operation))?,
-                                    value: serde_json::to_value(&snapshot.head)
+                                    expected: serde_json::to_value(&snapshot.head)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
-                                StoreJsonPrecondition::Exact {
+                                Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
                                     key: subject_soul_scope_key(
                                         &post_head.memory_space_id,
@@ -219,19 +229,19 @@ impl MemoryRuntime {
                                         &post_head.soul_id,
                                     )
                                     .map_err(|_| relationship_source_repair_error(operation))?,
-                                    value: serde_json::to_value(&snapshot.manifest)
+                                    expected: serde_json::to_value(&snapshot.manifest)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
                             ]);
                             soul_projection_preconditions.push(match existing.as_ref() {
-                                Some(prior) => StoreJsonPrecondition::Exact {
+                                Some(prior) => Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
                                         .to_string(),
                                     key: projection_key.clone(),
-                                    value: serde_json::to_value(prior)
+                                    expected: serde_json::to_value(prior)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
-                                None => StoreJsonPrecondition::Absent {
+                                None => Precondition::JsonAbsent {
                                     namespace: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
                                         .to_string(),
                                     key: projection_key.clone(),
@@ -244,34 +254,24 @@ impl MemoryRuntime {
                             )
                             .map_err(|_| relationship_source_repair_error(operation))?;
                             soul_projection_mutations.extend([
-                                StoreMutation::PutJson {
+                                Mutation::PutJson {
                                     namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
                                     key: soul_key.clone(),
                                     value: serde_json::to_value(post_head.as_ref())
                                         .map_err(|_| relationship_source_repair_error(operation))?,
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
-                                    record_key: soul_key.clone(),
                                 },
-                                StoreMutation::PutJson {
+                                Mutation::PutJson {
                                     namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                                    key: soul_key.clone(),
+                                    key: soul_key,
                                     value: serde_json::to_value(post_manifest.as_ref())
                                         .map_err(|_| relationship_source_repair_error(operation))?,
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                                    record_key: soul_key,
                                 },
-                                StoreMutation::PutJson {
+                                Mutation::PutJson {
                                     namespace: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
                                         .to_string(),
-                                    key: projection_key.clone(),
+                                    key: projection_key,
                                     value: serde_json::to_value(projection.as_ref())
                                         .map_err(|_| relationship_source_repair_error(operation))?,
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
-                                        .to_string(),
-                                    record_key: projection_key,
                                 },
                             ]);
                         }
@@ -289,53 +289,43 @@ impl MemoryRuntime {
                             )
                             .map_err(|_| relationship_source_repair_error(operation))?;
                             soul_projection_preconditions.extend([
-                                StoreJsonPrecondition::Exact {
+                                Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
                                     key: soul_key.clone(),
-                                    value: serde_json::to_value(&snapshot.head)
+                                    expected: serde_json::to_value(&snapshot.head)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
-                                StoreJsonPrecondition::Exact {
+                                Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
                                     key: soul_key.clone(),
-                                    value: serde_json::to_value(&snapshot.manifest)
+                                    expected: serde_json::to_value(&snapshot.manifest)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
-                                StoreJsonPrecondition::Exact {
+                                Precondition::JsonExact {
                                     namespace: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
                                         .to_string(),
                                     key: projection_key.clone(),
-                                    value: serde_json::to_value(prior)
+                                    expected: serde_json::to_value(prior)
                                         .map_err(|_| relationship_source_repair_error(operation))?,
                                 },
                             ]);
                             soul_projection_mutations.extend([
-                                StoreMutation::PutJson {
+                                Mutation::PutJson {
                                     namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
                                     key: soul_key.clone(),
                                     value: serde_json::to_value(post_head.as_ref())
                                         .map_err(|_| relationship_source_repair_error(operation))?,
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
-                                    record_key: soul_key.clone(),
                                 },
-                                StoreMutation::PutJson {
+                                Mutation::PutJson {
                                     namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                                    key: soul_key.clone(),
+                                    key: soul_key,
                                     value: serde_json::to_value(post_manifest.as_ref())
                                         .map_err(|_| relationship_source_repair_error(operation))?,
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                                    record_key: soul_key,
                                 },
-                                StoreMutation::DeleteJson {
+                                Mutation::DeleteJson {
                                     namespace: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
                                         .to_string(),
-                                    key: projection_key.clone(),
-                                    event_kind: MemoryStoreEventKind::MemoryControl,
-                                    plane: SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE
-                                        .to_string(),
-                                    record_key: projection_key,
+                                    key: projection_key,
                                 },
                             ]);
                         }
@@ -344,23 +334,22 @@ impl MemoryRuntime {
                 }
             }
         };
-        let operation_plan = StoreMutationOperationPlan::new(
-            identity.clone(),
-            canonical_mor_intent_digest_from_core_digest(&plan.intent_digest)
-                .map_err(|_| relationship_source_repair_error(operation))?,
-            MemoryMutationEffect::Changed,
-            2 + soul_projection_mutations.len(),
-            plan.actor_subject_id.clone(),
-            planned_at,
-        )
-        .map_err(|_| relationship_source_repair_error(operation))?;
-        let transaction_id = operation_plan.transaction_id().to_string();
+        let _ = soul_projection_plan;
+        let transaction_id = {
+            let mut h = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
+                "memory_mutation_operation_tx_v1",
+            );
+            h.write_str(&identity.storage_key());
+            h.write_str(&plan.intent_digest);
+            h.write_str(&plan.actor_subject_id);
+            format!("sha256:{}", h.finish_hex64())
+        };
         let event_id = format!("relationship-source-event:{}", identity.storage_key());
         let scope = self.memory_write_transaction_scope();
         let event = MemoryStoreEvent::new(
             &event_id,
             MemoryStoreEventKind::MemoryControl,
-            scope.clone(),
+            scope,
             planned_at,
         )
         .with_plane(RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE)
@@ -372,12 +361,12 @@ impl MemoryRuntime {
             "state",
             format!("{:?}", plan.post_source.state).to_ascii_lowercase(),
         );
-        let mut preconditions = vec![StoreJsonPrecondition::Absent {
+        let mut preconditions = vec![Precondition::JsonAbsent {
             namespace: RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE.to_string(),
             key: source_key.clone(),
         }];
         match previous.as_ref() {
-            None => preconditions.push(StoreJsonPrecondition::Absent {
+            None => preconditions.push(Precondition::JsonAbsent {
                 namespace: RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE.to_string(),
                 key: manifest_key.clone(),
             }),
@@ -388,64 +377,53 @@ impl MemoryRuntime {
                     read.source.revision,
                 )
                 .map_err(|_| relationship_source_repair_error(operation))?;
-                preconditions.push(StoreJsonPrecondition::Exact {
+                preconditions.push(Precondition::JsonExact {
                     namespace: RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE.to_string(),
                     key: prior_key,
-                    value: serde_json::to_value(&read.source)
+                    expected: serde_json::to_value(&read.source)
                         .map_err(|_| relationship_source_repair_error(operation))?,
                 });
-                preconditions.push(StoreJsonPrecondition::Exact {
+                preconditions.push(Precondition::JsonExact {
                     namespace: RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE.to_string(),
                     key: manifest_key.clone(),
-                    value: serde_json::to_value(&read.manifest)
+                    expected: serde_json::to_value(&read.manifest)
                         .map_err(|_| relationship_source_repair_error(operation))?,
                 });
             }
         }
         preconditions.extend(soul_projection_preconditions);
         let mut mutations = vec![
-            StoreMutation::PutJson {
+            Mutation::PutJson {
                 namespace: RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE.to_string(),
-                key: source_key.clone(),
+                key: source_key,
                 value: source_value,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE.to_string(),
-                record_key: source_key,
             },
-            StoreMutation::PutJson {
+            Mutation::PutJson {
                 namespace: RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                key: manifest_key.clone(),
+                key: manifest_key,
                 value: manifest_value,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE.to_string(),
-                record_key: manifest_key,
             },
         ];
         mutations.extend(soul_projection_mutations);
-        mutations.push(StoreMutation::AppendEvent {
-            event: Box::new(event),
-        });
-        let batch = StoreMutationBatch {
-            transaction_id,
-            operation: "relationship_source.control".to_string(),
-            scope,
-            mutations,
-        };
+        mutations.push(Mutation::AppendEvent(event));
         let store_plan = RelationshipSourceStoreMutationPlan::new(
-            plan,
-            soul_projection_plan,
-            batch,
+            identity,
+            plan.action,
+            transaction_id,
+            &plan.intent_digest,
+            intent.expected_state,
+            plan.post_source,
+            plan.post_manifest,
             preconditions,
-            operation_plan,
+            mutations,
+            planned_at,
         )
         .map_err(|error| map_relationship_source_store_failure(operation, error))?;
         let outcome = store
-            .commit_relationship_source_mutation_with_runtime_budget(store_plan, &runtime_budget)
+            .soul_store()
+            .commit_relationship_source_mutation(store_plan, &runtime_budget)
             .map_err(|error| map_relationship_source_store_failure(operation, error))?;
-        match outcome {
-            RelationshipSourceStoreMutationOutcome::Committed { result, .. }
-            | RelationshipSourceStoreMutationOutcome::Replayed { result, .. } => Ok(result),
-        }
+        Ok(outcome.report)
     }
 
     /// Reads relationship-root metadata for the exact mounted relationship.
@@ -469,7 +447,7 @@ impl MemoryRuntime {
                 .then_some(read.source.state),
             current_source_digest: read.manifest.current_digest,
             current_manifest_digest: read.manifest.closure_digest,
-            immutable_read_state_digest: read.receipt.state_digest,
+            immutable_read_state_digest: read.snapshot_state_digest,
         })
     }
 
@@ -515,6 +493,7 @@ impl MemoryRuntime {
         };
         let store = &self.config.store_platform;
         let read = store
+            .soul_store()
             .read_verified_relationship_source(
                 &request.memory_space_id,
                 &request.relationship_id,
@@ -848,7 +827,7 @@ impl MemoryRuntime {
                 .filesystem_headroom
                 .is_some_and(|space| space.writable_growth_bytes > 0)
         {
-            match store.selection_signer_for_mount(
+            match store.procedural_store().selection_signer_for_mount(
                 &self.config.memory_space_id,
                 self.config.clock.now_secs(),
                 &report,
@@ -859,8 +838,7 @@ impl MemoryRuntime {
                 }
                 Ok(None) => {}
                 Err(error)
-                    if error.stage()
-                        == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {}
+                    if error.stage() == crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE => {}
                 Err(error) => return Err(error),
             }
         }
@@ -876,7 +854,7 @@ impl MemoryRuntime {
 
     pub(super) fn long_term_inspection_owner(
         &self,
-        context: &mut crate::store_internal::recall_read::RecallImmutableReadContext<'_>,
+        context: &mut RecallReadContext<'_>,
         owner: &GovernedMemoryOwnerRef,
         max_retained_revisions_per_owner: usize,
     ) -> Result<Option<LongTermMemoryEntry>> {
@@ -939,31 +917,35 @@ impl MemoryRuntime {
         }
         let platform = &self.config.store_platform;
         let budget = self.runtime_budget();
-        let snapshot = platform.with_recall_immutable_read_session(&budget, |context| {
-            let entries = record_id
-                .map(|id| {
-                    let owner = GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::LongTerm,
-                        id.to_string(),
-                    );
-                    self.long_term_inspection_owner(
-                        context,
-                        &owner,
-                        budget
-                            .governed_state_budget
-                            .max_retained_long_term_revisions_per_owner,
-                    )
+        let snapshot = platform.recall_store().with_read_session(
+            &budget,
+            platform.subject_authority().map(Arc::as_ref),
+            |context| {
+                let entries = record_id
+                    .map(|id| {
+                        let owner = GovernedMemoryOwnerRef::new(
+                            GovernedMemoryOwnerPlane::LongTerm,
+                            id.to_string(),
+                        );
+                        self.long_term_inspection_owner(
+                            context,
+                            &owner,
+                            budget
+                                .governed_state_budget
+                                .max_retained_long_term_revisions_per_owner,
+                        )
+                    })
+                    .transpose()?
+                    .flatten()
+                    .into_iter()
+                    .collect();
+                Ok(long_term_sources::LongTermInspectionSnapshot {
+                    entries,
+                    operation_time: self.config.clock.now_secs(),
                 })
-                .transpose()?
-                .flatten()
-                .into_iter()
-                .collect();
-            Ok(long_term_sources::LongTermInspectionSnapshot {
-                entries,
-                operation_time: self.config.clock.now_secs(),
-            })
-        })?;
-        Ok(snapshot.output)
+            },
+        )?;
+        Ok(snapshot.value)
     }
 
     pub fn list_long_term_memory(
@@ -992,8 +974,10 @@ impl MemoryRuntime {
             view: request.view,
         };
         let operation_time = self.config.clock.now_secs();
-        let catalog =
-            platform.with_long_term_catalog_immutable_read_session(&budget, |context| {
+        let catalog = platform.recall_store().with_catalog_read_session(
+            &budget,
+            platform.subject_authority().map(Arc::as_ref),
+            |context| {
                 let Some(root) = context.pin_long_term_catalog_scope_root(space)? else {
                     return Ok((
                         bm_core::memory::plan_long_term_memory_control_page(
@@ -1067,11 +1051,12 @@ impl MemoryRuntime {
                     context.checkpoint_catalog_batch()?;
                 }
                 Ok((plan, page))
-            })?;
+            },
+        )?;
         bm_core::memory::finish_long_term_memory_control_page(
             core_request.view,
-            catalog.output.0,
-            catalog.output.1,
+            catalog.value.0,
+            catalog.value.1,
         )
     }
 
@@ -1209,7 +1194,7 @@ impl MemoryRuntime {
             .filter(|id| *id != mounted_subject_id)
             .map(str::to_string);
         let validate_exact_snapshot =
-            |exact: &crate::store_internal::StoreGovernedEvidenceExactReadResult,
+            |exact: &crate::runtime::recall_store::evidence_and_bindings::GovernedEvidenceExactReadResult,
              keys: &[String],
              allow_missing: bool|
              -> Result<()> {
@@ -1234,7 +1219,7 @@ impl MemoryRuntime {
                     .count();
                 let expected_entry_count =
                     1usize.saturating_add(requested_claim_count.saturating_mul(2));
-                let store_snapshot_consistent = exact.receipt.entry_count == expected_entry_count
+                let store_snapshot_consistent = exact.metrics.entry_count == expected_entry_count
                     && exact.scope_index.owner_count == exact_manifest.owner_count
                     && exact.scope_index.claim_count == exact_manifest.claim_count
                     && exact.scope_index.owner_keys_digest == exact_manifest.owner_keys_digest
@@ -1249,9 +1234,9 @@ impl MemoryRuntime {
                 Ok(())
             };
 
-        let exact = store.read_governed_evidence_exact(
+        let exact = store.recall_store().read_governed_evidence_exact(
             &runtime_budget,
-            StoreGovernedEvidenceExactReadRequest {
+            &GovernedEvidenceExactReadRequest {
                 memory_space_id: self.config.memory_space_id.clone(),
                 mounted_subject_id: mounted_subject_id.to_string(),
                 owner_keys: physical_keys.clone(),
@@ -1276,9 +1261,9 @@ impl MemoryRuntime {
         }
         if !remaining_keys.is_empty() {
             if let Some(governor_id) = governor_id {
-                let gov_exact = store.read_governed_evidence_exact(
+                let gov_exact = store.recall_store().read_governed_evidence_exact(
                     &runtime_budget,
-                    StoreGovernedEvidenceExactReadRequest {
+                    &GovernedEvidenceExactReadRequest {
                         memory_space_id: self.config.memory_space_id.clone(),
                         mounted_subject_id: governor_id,
                         owner_keys: remaining_keys.clone(),
@@ -1502,7 +1487,7 @@ impl MemoryRuntime {
                     None,
                 )
             } else {
-                let control_authority = LongTermControlAuthorization::issue(
+                let control_authority = LongTermControlAuthorization::from_mutations(
                     &self.config.memory_space_id,
                     &self.config.scoped_runtime.actor_subject_id,
                     &mutation_plan.mutations,
@@ -1520,7 +1505,7 @@ impl MemoryRuntime {
                             plan: mutation_plan,
                             changed_count: core_report.affected_records.len(),
                         },
-                        None,
+                        false,
                         None,
                         mutation_operation,
                         Some(control_authority),

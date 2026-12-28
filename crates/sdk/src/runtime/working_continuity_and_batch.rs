@@ -104,9 +104,9 @@ impl MemoryRuntime {
             &self.config.subject_id,
             &turn.turn_id,
         );
-        let Some(source) = store
+        let Some((_, source_value)) = store
             .read_json_docs_by_keys(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                 std::slice::from_ref(&source_key),
             )?
             .into_iter()
@@ -115,7 +115,7 @@ impl MemoryRuntime {
             return Ok(false);
         };
         let header: Box<bm_core::memory::TranscriptTurnHeader> =
-            bm_core::compact_runtime::json::from_value(source.value.clone())
+            bm_core::compact_runtime::json::from_value(source_value.clone())
                 .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
         if !header.turn_phase.is_settled()
             || !self.compaction_source_scope()?.permits_turn_header(&header)
@@ -128,12 +128,10 @@ impl MemoryRuntime {
         {
             return Ok(false);
         }
-        let source_precondition = StoreJsonPrecondition::Exact {
-            namespace:
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-                    .into(),
+        let source_precondition = Precondition::JsonExact {
+            namespace: crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
             key: source_key,
-            value: source.value,
+            expected: source_value,
         };
         let swc_key =
             subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
@@ -145,16 +143,16 @@ impl MemoryRuntime {
             .into_iter()
             .next();
         let (mut swc, precondition) = match existing_doc {
-            Some(doc) => {
+            Some((_, value)) => {
                 let decoded: SubjectWorkingContinuityV1 =
-                    bm_core::compact_runtime::json::from_value(doc.value.clone())
+                    bm_core::compact_runtime::json::from_value(value.clone())
                         .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
                 (
                     decoded,
-                    StoreJsonPrecondition::Exact {
+                    Precondition::JsonExact {
                         namespace: SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_owned(),
                         key: swc_key.clone(),
-                        value: doc.value,
+                        expected: value,
                     },
                 )
             }
@@ -163,7 +161,7 @@ impl MemoryRuntime {
                     &self.config.memory_space_id,
                     &self.config.subject_id,
                 ),
-                StoreJsonPrecondition::Absent {
+                Precondition::JsonAbsent {
                     namespace: SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_owned(),
                     key: swc_key.clone(),
                 },
@@ -178,25 +176,19 @@ impl MemoryRuntime {
         let next_val = bm_core::compact_runtime::json::to_value(&swc)
             .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
         let budget = self.runtime_budget();
-        let batch = StoreMutationBatch {
-            transaction_id: format!("swc-{}:{}", key.conversation_id, turn.turn_id),
-            operation: "subject_working_continuity.record".to_owned(),
-            scope: self.memory_write_transaction_scope(),
-            mutations: vec![StoreMutation::PutJson {
-                namespace: SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_owned(),
-                key: swc_key.clone(),
-                value: next_val,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_owned(),
-                record_key: swc_key,
-            }],
-        };
-        store.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget(
-            batch,
-            &[precondition, source_precondition],
-            &[],
-            &budget,
-        )?;
+        let mut gplan = GovernedMutationPlan::new(
+            format!("swc-{}:{}", key.conversation_id, turn.turn_id),
+            "subject_working_continuity.record",
+            self.memory_write_transaction_scope(),
+        );
+        gplan.preconditions = vec![precondition, source_precondition];
+        gplan.mutations = vec![Mutation::PutJson {
+            namespace: SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_owned(),
+            key: swc_key,
+            value: next_val,
+        }];
+        gplan.runtime_budget = Some(budget);
+        store.commit_governed_mutation_plan(gplan)?;
         Ok(true)
     }
 
@@ -206,7 +198,7 @@ impl MemoryRuntime {
         let store = &self.config.store_platform;
         let swc_key =
             subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
-        let Some(doc) = store
+        let Some((_, value)) = store
             .read_json_docs_by_keys(
                 SUBJECT_WORKING_CONTINUITY_NAMESPACE,
                 std::slice::from_ref(&swc_key),
@@ -216,7 +208,7 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        let swc: SubjectWorkingContinuityV1 = bm_core::compact_runtime::json::from_value(doc.value)
+        let swc: SubjectWorkingContinuityV1 = bm_core::compact_runtime::json::from_value(value)
             .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
         self.visible_working_continuity(
             Some(swc),
@@ -226,7 +218,7 @@ impl MemoryRuntime {
                 Ok(store
                     .read_json_docs_by_keys(ns, &[key.to_owned()])?
                     .pop()
-                    .map(|doc| doc.value))
+                    .map(|(_, value)| value))
             },
         )
     }
@@ -263,7 +255,7 @@ impl MemoryRuntime {
                 &p.source_turn_id,
             );
             let Some(value) = read(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                 &address,
             )?
             else {
@@ -294,7 +286,7 @@ impl MemoryRuntime {
             }
             for usage in &rec.perception_source_uses {
                 if !self.visual_sdk_profile_supported()
-                    || !crate::store_internal::compaction::compaction_visual_authority_with_reader(
+                    || !crate::runtime::perception_store::compaction_visual_authority_with_reader(
                         &usage.source,
                         store.capacity().kv_max_entries,
                         now,

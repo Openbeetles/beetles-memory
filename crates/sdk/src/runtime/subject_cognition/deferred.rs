@@ -1,7 +1,10 @@
 //! Encrypted source references for host-owned delayed effects. No scheduler,
 //! delivery permission, persistent activation state or replay cache lives here.
+use super::deferred_codec::{
+    check_deferred_source_lineage_in_storage, open_deferred_sources_in_storage,
+    seal_deferred_sources_in_storage, MAX_SEALED_DEFERRED_SOURCES_BYTES,
+};
 use super::{denied, MemoryRuntime, Result, SubjectCognitionTurn, ToolCall};
-use crate::store_internal::procedural_selection::MAX_SEALED_DEFERRED_SOURCES_BYTES;
 pub use bm_core::memory::authorization::Destination as DeferredDestination;
 use bm_core::memory::SubjectSoulSourceRefV1;
 use serde::{Deserialize, Serialize};
@@ -65,10 +68,14 @@ impl Attester for SubjectCognitionTurn<'_> {
                 issued_at: now,
                 sources: self.lineage.read_sources()?,
             };
-            store.check_deferred_source_lineage(&lineage.sources, &rt.runtime_budget(), now)?;
+            check_deferred_source_lineage_in_storage(
+                store.storage(),
+                &lineage.sources,
+                &rt.runtime_budget(),
+                now,
+            )?;
             let bytes = serde_json::to_vec(&lineage).map_err(|_| denied())?;
-            store
-                .seal_deferred_sources(rt.memory_space_id(), &bytes, &aad)
+            seal_deferred_sources_in_storage(store.storage(), rt.memory_space_id(), &bytes, &aad)
                 .map(DeferredSourceProof)
         })
         .map_err(|_| denied())
@@ -166,7 +173,12 @@ impl MemoryRuntime {
         }
         let store = &self.config.store_platform;
         let aad = self.deferred_binding(effect, base.generation)?;
-        let bytes = store.open_deferred_sources(self.memory_space_id(), proof.as_bytes(), &aad)?;
+        let bytes = open_deferred_sources_in_storage(
+            store.storage(),
+            self.memory_space_id(),
+            proof.as_bytes(),
+            &aad,
+        )?;
         let lineage: Lineage = serde_json::from_slice(&bytes).map_err(|_| denied())?;
         if lineage.issued_at == 0
             || lineage.issued_at > effect.not_before
@@ -182,7 +194,12 @@ impl MemoryRuntime {
         {
             return Err(denied());
         }
-        store.check_deferred_source_lineage(&lineage.sources, &self.runtime_budget(), now)?;
+        check_deferred_source_lineage_in_storage(
+            store.storage(),
+            &lineage.sources,
+            &self.runtime_budget(),
+            now,
+        )?;
         self.ensure_subject_authority()?;
         budget.admit(self, now)?;
         let finished = self.config.clock.now_secs();

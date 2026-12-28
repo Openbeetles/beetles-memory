@@ -399,6 +399,30 @@ mod standard {
         Ok(rows)
     }
 
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn map_sqlite_busy_error(error: Error) -> Error {
+        if let Error::Storage {
+            source: Some(ref src),
+            ..
+        } = error
+        {
+            if let Some(sql_err) = src.downcast_ref::<rusqlite::Error>() {
+                if matches!(
+                    sql_err.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) {
+                    return Error::config("store_transaction_busy", error.to_string());
+                }
+            }
+        }
+        error
+    }
+
+    #[cfg(not(feature = "sqlite-store"))]
+    pub(crate) fn map_sqlite_busy_error(error: Error) -> Error {
+        error
+    }
+
     pub(super) fn build_json_overlay(
         mutations: &[Mutation],
     ) -> BTreeMap<(String, String), Option<Value>> {

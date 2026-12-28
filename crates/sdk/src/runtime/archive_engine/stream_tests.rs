@@ -706,3 +706,60 @@ fn stream_multi_page_events_exceeding_128_items_preserve_all_events() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn mounted_stream_import_advances_superset_conversation_recall_manifest_and_pages() {
+    let dir = temp_dir("stream-superset-turns");
+    let space = "space-superset";
+    let subject = "subj-superset";
+    let src = open_sqlite_platform(&dir.join("src.db"), SqliteJournalMode::Wal);
+    let dst = open_sqlite_platform(&dir.join("dst.db"), SqliteJournalMode::Wal);
+
+    let hk1 = super::tests::seed_settled_turn(&dst, space, subject, "conv-s", "t-1", 1, "turn-1");
+    let _ = super::tests::seed_settled_turn(&src, space, subject, "conv-s", "t-1", 1, "turn-1");
+    let hk2 = super::tests::seed_settled_turn(&src, space, subject, "conv-s", "t-2", 2, "turn-2");
+
+    let arc = dir.join("superset.bmscope");
+    export_memory_space_stream_impl(
+        &src,
+        MemorySpaceExportRequest {
+            scope: subj_scope(space, subject),
+            private_material_policy: MemorySpacePrivateMaterialPolicy::IncludePrivate,
+        },
+        &arc,
+        false,
+        None,
+        |_| ControlFlow::Continue(()),
+    )
+    .expect("export superset conversation archive");
+
+    import_memory_space_stream(
+        &dst,
+        subj_scope(space, subject),
+        MemorySpacePrivateMaterialPolicy::IncludePrivate,
+        &arc,
+        None,
+        |_| ControlFlow::Continue(()),
+    )
+    .expect(
+        "mounted streaming import of superset conversation must update recall manifest and pages",
+    );
+
+    assert!(dst
+        .storage()
+        .get_json(
+            crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &hk1
+        )
+        .unwrap()
+        .is_some());
+    assert!(dst
+        .storage()
+        .get_json(
+            crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &hk2
+        )
+        .unwrap()
+        .is_some());
+    let _ = fs::remove_dir_all(dir);
+}

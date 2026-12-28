@@ -3,7 +3,7 @@ use bm_core::memory::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::store_internal::StoreMutationBatchReport;
+use crate::storage::error::StoreMutationBatchReport;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V32DurableMutationExecution<T> {

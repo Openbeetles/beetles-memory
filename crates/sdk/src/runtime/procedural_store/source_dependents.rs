@@ -11,7 +11,8 @@ use bm_core::memory::{
     GovernedMemoryOwnerRef, GovernedOwnerRevisionRef, GovernedSourceLifecycleError,
     LongTermMemoryControlRevision, LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial,
     LongTermMemoryVersionScopeManifest, MemoryMutationOperationIdentity, PostTurnGovernanceJob,
-    PostTurnGovernanceJobStatusV2, ProceduralMethodSourceDependentV1, ProceduralProducerBindingV1,
+    PostTurnGovernanceJobStatusV2, ProceduralFeedbackJobRefV2, ProceduralFeedbackJobV2,
+    ProceduralFeedbackScopeIndexV2, ProceduralMethodSourceDependentV1, ProceduralProducerBindingV1,
     ProceduralProducerSourceAuthorityV1, ProceduralReconciliationTriggerV1,
     ProceduralSourceDependentsRootV1 as Root, ProceduralSourcePostImageV1 as Image,
     ProceduralSourceTransitionV1, ProceduralSubjectScopeV1, ProceduralSubjectValidityRootV1,
@@ -45,6 +46,7 @@ pub(crate) use super::source_dependents_verify::{
 use super::{
     build_json_overlay, encode, merge_preconditions_with_stage, put_json,
     AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+    PROCEDURAL_FEEDBACK_JOB_NAMESPACE, PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE,
     PROCEDURAL_PRODUCER_BINDING_NAMESPACE as PRODUCER, PROCEDURAL_PRODUCER_HEAD_NAMESPACE as HEAD,
     PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE as ROOT, PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
 };
@@ -392,6 +394,48 @@ pub(crate) fn source_dependent_addresses(
 
 /// Appends derived `PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE` updates and cross-subject
 /// `SourceChange` reconciliation invalidations to `batch` inside a single snapshot.
+fn validate_affected_subject_scope_indexes(
+    reader: &mut BoundedSnapshotReader<'_>,
+    root: &ProceduralSubjectValidityRootV1,
+) -> Result<()> {
+    for producer_scope in &root.producer_scopes {
+        let scope_key = producer_scope.scope_index_key()?;
+        let Some(raw) = reader.before(PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE, &scope_key)?
+        else {
+            continue;
+        };
+        let index: ProceduralFeedbackScopeIndexV2 = parse(&raw)?;
+        if index.validate().is_err()
+            || index.scope_index_key != scope_key
+            || index.memory_space_id != root.scope.memory_space_id
+            || index.mounted_subject_id != root.scope.mounted_subject_id
+        {
+            return Err(repair());
+        }
+        for reference in index.active_jobs.iter().chain(&index.recent_terminal_jobs) {
+            let job_raw = reader
+                .before(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, &reference.job_id)?
+                .ok_or_else(repair)?;
+            let job: ProceduralFeedbackJobV2 = parse(&job_raw)?;
+            if job.validate().is_err() || job.discovery_root_key != index.scope_index_key {
+                return Err(repair());
+            }
+            let Ok(source) = job.feedback_source() else {
+                return Err(repair());
+            };
+            if source.identity.memory_space_id != index.memory_space_id
+                || source.identity.mounted_subject_id != index.mounted_subject_id
+                || source.identity.channel_id != index.channel_id
+                || source.identity.chat_id != index.chat_id
+                || ProceduralFeedbackJobRefV2::from_job(&job) != *reference
+            {
+                return Err(repair());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn append_source_dependents_in_snapshot(
     snap: &dyn StorageSnapshot,
     scope: &StoreEventScope,
@@ -587,6 +631,7 @@ pub(crate) fn append_source_dependents_in_snapshot(
                 .before(PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE, &key)?
                 .ok_or_else(repair)?,
         )?;
+        validate_affected_subject_scope_indexes(&mut reader, &before)?;
         let (after, jobs, conditions) = plan_subject_reconciliation_in_snapshot(
             snap,
             &before,

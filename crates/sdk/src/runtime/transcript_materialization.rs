@@ -96,7 +96,7 @@ pub(super) fn materialize_transcript_window(
                 })?;
             validate_recall_index_entry_namespaces(
                 &page,
-                &[crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE],
+                &[crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE],
                 &[],
             )?;
             for entry in &page.entries {
@@ -130,20 +130,20 @@ pub(super) fn materialize_transcript_window(
                     continue;
                 }
                 if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
-                    let item_addresses: Vec<(String, String)> =
-                        (header.first_item_seq..=header.last_item_seq)
-                            .map(|seq| {
-                                (
-                                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-                                        .to_string(),
-                                    bm_core::memory::TranscriptItemRecord::storage_key_for(
-                                        &header.key,
-                                        mounted_subject_id,
-                                        seq,
-                                    ),
-                                )
-                            })
-                            .collect();
+                    let item_addresses: Vec<(String, String)> = (header.first_item_seq
+                        ..=header.last_item_seq)
+                        .map(|seq| {
+                            (
+                                crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                                    .to_string(),
+                                bm_core::memory::TranscriptItemRecord::storage_key_for(
+                                    &header.key,
+                                    mounted_subject_id,
+                                    seq,
+                                ),
+                            )
+                        })
+                        .collect();
                     let item_reads = context.read_json_values(&item_addresses)?;
                     for ((_, _), raw_item) in item_reads {
                         let Some(val) = raw_item else {
@@ -156,7 +156,7 @@ pub(super) fn materialize_transcript_window(
                         if item.turn_id == header.turn_id {
                             for blob_key in item.owned_blob_keys() {
                                 let _ = context.read_blob(
-                                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                    crate::storage::schema::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
                                     &blob_key,
                                 )?;
                             }

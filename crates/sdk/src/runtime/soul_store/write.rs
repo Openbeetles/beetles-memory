@@ -267,6 +267,21 @@ impl SubjectSoulStoreMutationPlan {
         Ok(())
     }
 
+    /// Binds an external composite operation intent digest (e.g. erasure/withdrawal request digest)
+    /// onto the MOR receipt and idempotency spec while keeping `durable_result` bound to core intent.
+    pub(crate) fn with_external_receipt_intent_digest(
+        mut self,
+        intent_digest: String,
+    ) -> std::result::Result<Self, SubjectSoulStoreFailure> {
+        self.receipt.intent_digest = intent_digest.clone();
+        validate_commit_soul_receipt(&self.receipt, &self.durable_result)?;
+        if let Some(idem) = self.batch.idempotency.as_mut() {
+            idem.intent_digest = intent_digest;
+            idem.receipt = self.receipt.clone();
+        }
+        Ok(self)
+    }
+
     /// Rebinds transaction ID and full intent digest across receipt, batch, and durable result
     /// when composed with post-turn governance job completion.
     pub(crate) fn bind_governance_completion(

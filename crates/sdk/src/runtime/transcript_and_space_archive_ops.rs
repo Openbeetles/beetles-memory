@@ -233,6 +233,7 @@ impl MemoryRuntime {
         )?;
         self.config
             .store_platform
+            .transcript_store()
             .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let transcript = if request.dry_run {
@@ -362,9 +363,17 @@ impl MemoryRuntime {
             request.conversation_id,
         )?;
         let access = self.transcript_access_scope()?;
+        let runtime_budget = self.runtime_budget();
+        let hooks =
+            crate::runtime::scoped_adapters::lifecycle_hooks::SdkTranscriptLifecycleHooks::new(
+                self.config.store_platform.storage().clone(),
+                self.memory_write_transaction_scope(),
+                runtime_budget.clone(),
+            );
         let (mut transcript, _, _, batch) = self
             .config
             .store_platform
+            .transcript_store()
             .apply_scoped_transcript_lifecycle(
                 &self.config.scoped_runtime.mounted_subject_id,
                 &CoreTranscriptLifecycleRequest {
@@ -375,13 +384,14 @@ impl MemoryRuntime {
                     requested_by: self.config.scoped_runtime.actor_subject_id.clone(),
                     requested_at: self.config.clock.now_secs(),
                 },
+                &runtime_budget.transcript_governance_budget,
                 Some(&access),
+                &hooks,
             )?;
         sanitize_transcript_lifecycle_report_for_view(
             &mut transcript,
             TranscriptReplayView::OperatorAudit,
         );
-        let runtime_budget = self.runtime_budget();
         apply_transcript_lifecycle_budget(
             &mut transcript,
             runtime_budget.transcript_governance_budget,
@@ -425,6 +435,7 @@ impl MemoryRuntime {
         )?;
         self.config
             .store_platform
+            .transcript_store()
             .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let mut transcript =
@@ -628,7 +639,6 @@ impl MemoryRuntime {
             mutation_plan.merge(MemoryStoreMutationPlan {
                 mutations,
                 preconditions,
-                blob_preconditions: Vec::new(),
             })?;
         }
 
@@ -902,8 +912,7 @@ impl MemoryRuntime {
             Ok(()) => finished.audit_event_id = Some(finished.event_id.clone()),
             Err(error)
                 if capacity_limited_read
-                    && error.stage()
-                        == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {}
+                    && error.stage() == crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE => {}
             Err(error) => return Err(error),
         }
         Ok(finished)
@@ -1456,11 +1465,11 @@ pub(super) fn semantic_report_from_atomic_refresh(
 }
 
 pub(super) fn bind_control_audit_transaction_id(
-    mutations: &mut [StoreMutation],
+    mutations: &mut [Mutation],
     transaction_id: &str,
 ) -> Result<()> {
     for mutation in mutations {
-        let StoreMutation::PutJson {
+        let Mutation::PutJson {
             namespace, value, ..
         } = mutation
         else {
@@ -1483,13 +1492,13 @@ pub(super) fn bind_control_audit_transaction_id(
 
 pub(super) fn reconcile_bound_long_term_control_report(
     report: &mut bm_core::memory::MemoryLongTermMutationReport,
-    mutations: &[StoreMutation],
+    mutations: &[Mutation],
 ) -> Result<()> {
     let mut revisions = BTreeMap::new();
     let mut tombstones = BTreeMap::new();
     let mut audits = Vec::new();
     for mutation in mutations {
-        let StoreMutation::PutJson {
+        let Mutation::PutJson {
             namespace, value, ..
         } = mutation
         else {

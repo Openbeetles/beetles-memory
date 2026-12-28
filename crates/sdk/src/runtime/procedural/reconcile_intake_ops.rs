@@ -6,11 +6,11 @@ impl MemoryRuntime {
         &self,
         job: &ProceduralFeedbackJobV2,
         source_record: &bm_core::memory::TranscriptTurnRecord,
-        mutations: &[StoreMutation],
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        mutations: &[Mutation],
+        preconditions: &mut Vec<Precondition>,
         observed_at: u64,
     ) -> Result<Vec<RuntimeSkillOwnerRecord>> {
-        use crate::store_internal::schema::{
+        use crate::runtime::recall_store::{
             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE, PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
         };
         use bm_core::memory::{
@@ -23,7 +23,7 @@ impl MemoryRuntime {
         let materials = mutations
             .iter()
             .filter_map(|mutation| match mutation {
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
                 } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => Some(value),
                 _ => None,
@@ -51,7 +51,7 @@ impl MemoryRuntime {
             limits.max_retained_runtime_skill_owners_per_scope,
         )?;
         preconditions.push(json_precondition(
-            crate::store_internal::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+            crate::runtime::recall_store::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
             &runtime_snapshot.manifest_key,
             runtime_snapshot.manifest_value.clone(),
         ));
@@ -74,10 +74,10 @@ impl MemoryRuntime {
                 .iter()
                 .find(|record| record.creation_ref == creation_ref);
             if let Some(existing) = existing {
-                preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE.into(),
+                preconditions.push(Precondition::JsonExact {
+                    namespace: crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE.into(),
                     key: existing.physical_key.clone(),
-                    value: bm_core::compact_runtime::json::to_value(existing).map_err(|_| {
+                    expected: bm_core::compact_runtime::json::to_value(existing).map_err(|_| {
                         feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                     })?,
                 });
@@ -111,7 +111,7 @@ impl MemoryRuntime {
                 let head = mutations
                     .iter()
                     .find_map(|mutation| match mutation {
-                        StoreMutation::PutJson {
+                        Mutation::PutJson {
                             namespace, value, ..
                         } if namespace == AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
                             bm_core::compact_runtime::json::from_value::<
@@ -127,14 +127,19 @@ impl MemoryRuntime {
                     })?;
                 let mut source_ids = BTreeSet::from([job.job_id.clone()]);
                 for source_key in source_keys {
-                    let document = store.read_json_docs_by_keys(
-                        crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                        std::slice::from_ref(&source_key))?.pop().ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+                    let (doc_key, doc_value) = store
+                        .read_json_docs_by_keys(
+                            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                            std::slice::from_ref(&source_key),
+                        )?
+                        .pop()
+                        .ok_or_else(|| {
+                            feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                        })?;
                     let ledger: ProceduralFeedbackApplicationLedgerV3 =
-                        bm_core::compact_runtime::json::from_value(document.value.clone())
-                            .map_err(|_| {
-                                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                            })?;
+                        bm_core::compact_runtime::json::from_value(doc_value.clone()).map_err(
+                            |_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired),
+                        )?;
                     if ledger.identity.memory_space_id
                         != job.feedback_source()?.identity.memory_space_id
                         || ledger.identity.mounted_subject_id
@@ -173,11 +178,11 @@ impl MemoryRuntime {
                             feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                         })?;
                     if sources.len() >= limits.max_agent_tool_experience_evidence_refs_per_owner {
-                        return Err(crate::store_internal::store_budget_error(
+                        return Err(crate::storage::config::budget_error(
                             "promotion source evidence capacity is exhausted",
                         ));
                     }
-                    let source_material_doc = store
+                    let (source_material_key, source_material_value) = store
                         .read_json_docs_by_keys(
                             AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
                             std::slice::from_ref(&retained.material_key),
@@ -187,10 +192,8 @@ impl MemoryRuntime {
                             feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                         })?;
                     let historical: AgentToolExperienceRevisionMaterialV4 =
-                        bm_core::compact_runtime::json::from_value(
-                            source_material_doc.value.clone(),
-                        )
-                        .map_err(|_| {
+                        bm_core::compact_runtime::json::from_value(source_material_value.clone())
+                            .map_err(|_| {
                             feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                         })?;
                     if AgentToolExperienceRetainedRevisionDigestV3::from_material(&historical)?
@@ -200,7 +203,7 @@ impl MemoryRuntime {
                             crate::ProceduralLearningErrorKeyV1::RepairRequired,
                         ));
                     }
-                    let source_job_doc = store
+                    let (source_job_key, source_job_value) = store
                         .read_json_docs_by_keys(
                             PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
                             std::slice::from_ref(&ledger.job_id),
@@ -210,7 +213,7 @@ impl MemoryRuntime {
                             feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                         })?;
                     let source_job: ProceduralFeedbackJobV2 =
-                        bm_core::compact_runtime::json::from_value(source_job_doc.value.clone())
+                        bm_core::compact_runtime::json::from_value(source_job_value.clone())
                             .map_err(|_| {
                                 feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                             })?;
@@ -258,31 +261,37 @@ impl MemoryRuntime {
                             crate::ProceduralLearningErrorKeyV1::RepairRequired,
                         ));
                     }
-                    let current = crate::store_internal::procedural_feedback::read_authorized_procedural_evidence(
-                        store, source_evidence, &bm_core::memory::ProceduralProducerScopeV1 {
-                            memory_space_id: ledger.identity.memory_space_id.clone(), mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
-                            channel_id: ledger.identity.channel_id.clone(), chat_id: ledger.identity.chat_id.clone(),
-                        })?;
+                    let current = store
+                        .procedural_store()
+                        .read_authorized_procedural_evidence(
+                            source_evidence,
+                            &bm_core::memory::ProceduralProducerScopeV1 {
+                                memory_space_id: ledger.identity.memory_space_id.clone(),
+                                mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
+                                channel_id: ledger.identity.channel_id.clone(),
+                                chat_id: ledger.identity.chat_id.clone(),
+                            },
+                        )?;
                     self.validate_procedural_current_governance(
                         &current.historical,
                         &current.current,
                         crate::ProceduralLearningSdkOperation::ApplyFeedback,
                     )?;
-                    merge_json_preconditions(
+                    merge_all_preconditions(
                         &mut source_preconditions,
                         self.resolve_procedural_source_authority(
                             &current.historical.spec.source_authority,
                             crate::ProceduralLearningSdkOperation::ApplyFeedback,
                         )?,
                     )?;
-                    merge_json_preconditions(
+                    merge_all_preconditions(
                         &mut source_preconditions,
-                        vec![StoreJsonPrecondition::Exact {
+                        vec![Precondition::JsonExact {
                             namespace:
-                                crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
+                                crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
                                     .into(),
                             key: current.head.binding_key.clone(),
-                            value: bm_core::compact_runtime::json::to_value(&current.head)
+                            expected: bm_core::compact_runtime::json::to_value(&current.head)
                                 .map_err(|_| {
                                     feedback_error(
                                         crate::ProceduralLearningErrorKeyV1::RepairRequired,
@@ -299,8 +308,8 @@ impl MemoryRuntime {
                         ));
                     }
                     let turn_fence =
-                        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
-                            store,
+                        crate::runtime::transcript_store::catalog_state::TranscriptTurnCasFence::load_settled(
+                            store.storage(),
                             &key,
                             &ledger.identity.mounted_subject_id,
                             &ledger.identity.turn_id,
@@ -316,27 +325,27 @@ impl MemoryRuntime {
                             crate::ProceduralLearningErrorKeyV1::RepairRequired,
                         ));
                     }
-                    for (namespace, key, value) in [
+                    for (namespace, key, expected) in [
                         (
                             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                            document.key.clone(),
-                            document.value.clone(),
+                            doc_key.clone(),
+                            doc_value.clone(),
                         ),
                         (
                             AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-                            source_material_doc.key,
-                            source_material_doc.value,
+                            source_material_key,
+                            source_material_value,
                         ),
                         (
                             PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
-                            source_job_doc.key,
-                            source_job_doc.value,
+                            source_job_key,
+                            source_job_value,
                         ),
                     ] {
-                        source_preconditions.push(StoreJsonPrecondition::Exact {
+                        source_preconditions.push(Precondition::JsonExact {
                             namespace: namespace.into(),
                             key,
-                            value,
+                            expected,
                         });
                     }
                     source_preconditions.push(turn_fence.into_exact_precondition());
@@ -346,10 +355,10 @@ impl MemoryRuntime {
             let adopted = sources
                 .iter()
                 .map(|(_, transcript)| {
-                    crate::store_internal::procedural_feedback::read_method_adopted_materials(
+                    crate::runtime::procedural_store::method_promotion::read_method_adopted_materials_for_record_with(
                         transcript,
                         |namespace, key| {
-                            let document = store
+                            let (doc_key, doc_value) = store
                                 .read_json_docs_by_keys(namespace, &[key.into()])?
                                 .pop()
                                 .ok_or_else(|| {
@@ -357,15 +366,15 @@ impl MemoryRuntime {
                                         crate::ProceduralLearningErrorKeyV1::RepairRequired,
                                     )
                                 })?;
-                            merge_json_preconditions(
+                            merge_all_preconditions(
                                 &mut source_preconditions,
-                                [StoreJsonPrecondition::Exact {
-                                    namespace: document.namespace,
-                                    key: document.key,
-                                    value: document.value.clone(),
+                                [Precondition::JsonExact {
+                                    namespace: namespace.to_owned(),
+                                    key: doc_key,
+                                    expected: doc_value.clone(),
                                 }],
                             )?;
-                            Ok(document.value)
+                            Ok(doc_value)
                         },
                     )
                 })
@@ -391,7 +400,7 @@ impl MemoryRuntime {
                 },
             )? {
                 RuntimeSkillToolPromotionDecision::Promote { record, .. } => {
-                    merge_json_preconditions(preconditions, source_preconditions)?;
+                    merge_all_preconditions(preconditions, source_preconditions)?;
                     promoted.push(*record);
                 }
                 RuntimeSkillToolPromotionDecision::Observe { .. }
@@ -473,8 +482,8 @@ impl MemoryRuntime {
             return Ok(false);
         }
         let store = &self.config.store_platform;
-        crate::store_internal::procedural_feedback::discover_subject_procedural_feedback_step(
-            store,
+        crate::runtime::procedural_store::discovery::discover_subject_procedural_feedback_step(
+            store.storage(),
             &bm_core::memory::ProceduralSubjectScopeV1 {
                 memory_space_id: self.config.memory_space_id.clone(),
                 mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
@@ -496,7 +505,7 @@ impl MemoryRuntime {
         }
         let store = &self.config.store_platform;
         discover_procedural_feedback_jobs(
-            store,
+            store.storage(),
             exact_scope,
             &bm_core::memory::ProceduralSubjectScopeV1 {
                 memory_space_id: self.config.memory_space_id.clone(),
@@ -523,10 +532,9 @@ impl MemoryRuntime {
             ));
         }
         let store = &self.config.store_platform;
-        let relationship =
-            crate::store_internal::procedural_feedback::procedural_feedback_mounted_relationship(
-                store, job,
-            )
+        let relationship = store
+            .procedural_store()
+            .mounted_relationship(job)
             .ok()
             .flatten();
         self.runtime_for_subject_learning_scope(
@@ -568,8 +576,8 @@ impl MemoryRuntime {
         }
         let store = &self.config.store_platform;
         claim_procedural_feedback_job(
-            store,
-            self.memory_write_transaction_scope(),
+            store.storage(),
+            &self.memory_write_transaction_scope(),
             &self.runtime_budget(),
             job_id,
             lease_owner,
@@ -586,8 +594,8 @@ impl MemoryRuntime {
     ) -> Result<ProceduralFeedbackJobV2> {
         let store = &self.config.store_platform;
         retry_procedural_feedback_job(
-            store,
-            self.memory_write_transaction_scope(),
+            store.storage(),
+            &self.memory_write_transaction_scope(),
             &self.runtime_budget(),
             &job.job_id,
             lease_owner,
@@ -605,8 +613,8 @@ impl MemoryRuntime {
     ) -> Result<ProceduralFeedbackJobV2> {
         let store = &self.config.store_platform;
         terminate_procedural_feedback_job(
-            store,
-            self.memory_write_transaction_scope(),
+            store.storage(),
+            &self.memory_write_transaction_scope(),
             &self.runtime_budget(),
             &job.job_id,
             lease_owner,

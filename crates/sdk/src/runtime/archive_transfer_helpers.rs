@@ -1090,7 +1090,7 @@ pub(super) fn render_eval_recall_block_preview(
 }
 
 pub(super) struct TemporalMemoryGraphPlannedMutations {
-    pub(super) mutations: Vec<StoreMutation>,
+    pub(super) mutations: Vec<Mutation>,
     pub(super) index_count: usize,
     pub(super) manifest_generation: u64,
     pub(super) graph_revision: String,
@@ -1099,27 +1099,25 @@ pub(super) struct TemporalMemoryGraphPlannedMutations {
 
 pub(super) fn evidence_document_put_mutation(
     document: &GovernedEvidenceDocument,
-) -> Result<StoreMutation> {
-    Ok(StoreMutation::put_json(
-        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-        document.physical_key.clone(),
-        serde_json::to_value(document)
+) -> Result<Mutation> {
+    Ok(Mutation::PutJson {
+        namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+        key: document.physical_key.clone(),
+        value: serde_json::to_value(document)
             .map_err(|error| Error::config("evidence_document_write", error.to_string()))?,
-        MemoryStoreEventKind::MemoryWrite,
-    ))
+    })
 }
 
 pub(super) fn evidence_source_ref_put_mutation(
     document: &GovernedEvidenceDocument,
-) -> Result<StoreMutation> {
+) -> Result<Mutation> {
     let source_ref = governed_evidence_source_ref_from_document(document)?;
-    Ok(StoreMutation::put_json(
-        GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-        source_ref.physical_key.clone(),
-        serde_json::to_value(&source_ref)
+    Ok(Mutation::PutJson {
+        namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+        key: source_ref.physical_key.clone(),
+        value: serde_json::to_value(&source_ref)
             .map_err(|error| Error::config("evidence_source_ref_write", error.to_string()))?,
-        MemoryStoreEventKind::MemoryWrite,
-    ))
+    })
 }
 
 pub(super) fn temporal_memory_graph_plan_mutations(
@@ -1239,15 +1237,13 @@ pub(super) fn temporal_memory_graph_plan_mutations(
         let replacement_addresses = mutations
             .iter()
             .filter_map(|mutation| match mutation {
-                StoreMutation::PutJson { namespace, key, .. } => {
-                    Some((namespace.clone(), key.clone()))
-                }
+                Mutation::PutJson { namespace, key, .. } => Some((namespace.clone(), key.clone())),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
         let mut stale_deletes = memory_graph_closure_delete_mutations(previous);
         stale_deletes.retain(|mutation| match mutation {
-            StoreMutation::DeleteJson { namespace, key, .. } => {
+            Mutation::DeleteJson { namespace, key } => {
                 !replacement_addresses.contains(&(namespace.clone(), key.clone()))
             }
             _ => true,
@@ -1278,36 +1274,38 @@ pub(super) fn graph_put_json<T: serde::Serialize>(
     key: &str,
     value: &T,
     _record_key: &str,
-) -> Result<StoreMutation> {
-    Ok(StoreMutation::put_json(
-        namespace,
-        key,
-        serde_json::to_value(value)
+) -> Result<Mutation> {
+    Ok(Mutation::PutJson {
+        namespace: namespace.to_string(),
+        key: key.to_string(),
+        value: serde_json::to_value(value)
             .map_err(|error| Error::config("memory_graph_serialize", error.to_string()))?,
-        MemoryStoreEventKind::MemoryWrite,
-    ))
+    })
 }
 
-pub(super) fn graph_delete_json(namespace: &str, key: &str, _record_key: &str) -> StoreMutation {
-    StoreMutation::delete_json(namespace, key, MemoryStoreEventKind::MemoryDelete)
+pub(super) fn graph_delete_json(namespace: &str, key: &str, _record_key: &str) -> Mutation {
+    Mutation::DeleteJson {
+        namespace: namespace.to_string(),
+        key: key.to_string(),
+    }
 }
 
 pub(super) fn memory_graph_manifest_precondition(
     manifest: Option<&MemoryGraphScopeManifest>,
     memory_space_id: &str,
     mounted_subject_id: &str,
-) -> Result<StoreJsonPrecondition> {
+) -> Result<Precondition> {
     let namespace = MEMORY_GRAPH_MANIFEST_NAMESPACE.to_string();
     let key = memory_graph_scope_manifest_key(memory_space_id, mounted_subject_id);
     match manifest {
-        Some(manifest) => Ok(StoreJsonPrecondition::Exact {
+        Some(manifest) => Ok(Precondition::JsonExact {
             namespace,
             key,
-            value: serde_json::to_value(manifest).map_err(|error| {
+            expected: serde_json::to_value(manifest).map_err(|error| {
                 Error::config("memory_graph_manifest_precondition", error.to_string())
             })?,
         }),
-        None => Ok(StoreJsonPrecondition::Absent { namespace, key }),
+        None => Ok(Precondition::JsonAbsent { namespace, key }),
     }
 }
 
@@ -1315,7 +1313,7 @@ pub(super) fn memory_graph_closure_preconditions(
     closure: Option<&LoadedMemoryGraphClosure>,
     memory_space_id: &str,
     mounted_subject_id: &str,
-) -> Result<Vec<StoreJsonPrecondition>> {
+) -> Result<Vec<Precondition>> {
     let mut preconditions = vec![memory_graph_manifest_precondition(
         closure.map(|closure| &closure.manifest),
         memory_space_id,
@@ -1323,10 +1321,10 @@ pub(super) fn memory_graph_closure_preconditions(
     )?];
     if let Some(closure) = closure {
         for membership in &closure.node_memberships {
-            preconditions.push(StoreJsonPrecondition::Exact {
+            preconditions.push(Precondition::JsonExact {
                 namespace: MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE.to_string(),
                 key: membership.membership_key.clone(),
-                value: serde_json::to_value(membership).map_err(|error| {
+                expected: serde_json::to_value(membership).map_err(|error| {
                     Error::config("memory_graph_membership_precondition", error.to_string())
                 })?,
             });
@@ -1337,7 +1335,7 @@ pub(super) fn memory_graph_closure_preconditions(
 
 pub(super) fn memory_graph_closure_delete_mutations(
     closure: &LoadedMemoryGraphClosure,
-) -> Vec<StoreMutation> {
+) -> Vec<Mutation> {
     let mut mutations = Vec::new();
     mutations.extend(closure.node_memberships.iter().map(|membership| {
         graph_delete_json(

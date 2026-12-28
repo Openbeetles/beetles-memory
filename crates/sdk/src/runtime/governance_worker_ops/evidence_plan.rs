@@ -15,15 +15,12 @@ impl MemoryRuntime {
             std::mem::take(&mut planned_batch.next_bindings).into_values(),
             capacity,
         )?;
-        owner_mutations.push(StoreMutation::PutJson {
+        owner_mutations.push(Mutation::PutJson {
             namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
             key: next_manifest.physical_key.clone(),
             value: serde_json::to_value(&next_manifest).map_err(|error| {
                 Error::config("evidence_document_write_manifest", error.to_string())
             })?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            record_key: next_manifest.physical_key,
         });
         let facet_plan = self.plan_governed_owner_facet_index_changes(
             std::mem::take(&mut planned_batch.facet_changes),
@@ -37,12 +34,11 @@ impl MemoryRuntime {
         let mut planned = MemoryStoreMutationPlan {
             mutations: owner_mutations,
             preconditions: std::mem::take(&mut planned_batch.preconditions),
-            blob_preconditions: Vec::new(),
         };
         planned.mutations.extend(facet_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
+        merge_all_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
         planned.mutations.extend(graph_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
+        merge_all_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
         Ok((planned, next_manifest.closure_digest))
     }
 
@@ -66,12 +62,12 @@ impl MemoryRuntime {
         empty.preconditions.push(json_precondition(
             GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
             &manifest_key,
-            manifest.as_ref().map(|doc| doc.value.clone()),
+            manifest.as_ref().map(|(_, value)| value.clone()),
         ));
-        let Some(raw) = manifest else {
+        let Some((_, raw_value)) = manifest else {
             return Ok((0, empty));
         };
-        let manifest: GovernedEvidenceSourceClaimManifest = serde_json::from_value(raw.value)
+        let manifest: GovernedEvidenceSourceClaimManifest = serde_json::from_value(raw_value)
             .map_err(|e| Error::config("retired_evidence", e.to_string()))?;
         if manifest.memory_space_id != target.space_id
             || manifest.mounted_subject_id != target_subject_id

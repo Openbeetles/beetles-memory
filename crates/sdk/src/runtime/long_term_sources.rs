@@ -106,7 +106,7 @@ impl LongTermSourceContext<'_> {
     fn load_perception_observation(
         &self,
         source: &PerceptionEpisodeSourceRef,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<(
         bm_core::memory::VisualObservation,
         bm_core::memory::PerceptionSourceKind,
@@ -117,13 +117,15 @@ impl LongTermSourceContext<'_> {
                 "episode Store owner is required",
             )
         })?;
-        platform.load_durable_perception_observation_for_long_term(
-            source,
-            self.memory_space_id,
-            self.mounted_subject_id,
-            self.mounted_relationship_id,
-            preconditions,
-        )
+        platform
+            .perception_store()
+            .load_durable_perception_observation_for_long_term(
+                source,
+                self.memory_space_id,
+                self.mounted_subject_id,
+                self.mounted_relationship_id,
+                preconditions,
+            )
     }
 
     #[cfg(feature = "target-esp")]
@@ -131,7 +133,7 @@ impl LongTermSourceContext<'_> {
         &self,
         refs: &[bm_core::memory::GovernedOwnerRevisionRef],
         _subject_visibility: &bm_core::memory::MemorySubjectVisibilityPolicy,
-        _preconditions: &mut Vec<StoreJsonPrecondition>,
+        _preconditions: &mut Vec<Precondition>,
     ) -> Result<Vec<bm_core::memory::GovernedOwnerRevisionRef>> {
         if refs.is_empty() {
             return Ok(Vec::new());
@@ -147,7 +149,7 @@ impl LongTermSourceContext<'_> {
         &self,
         refs: &[bm_core::memory::GovernedOwnerRevisionRef],
         subject_visibility: &bm_core::memory::MemorySubjectVisibilityPolicy,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<Vec<bm_core::memory::GovernedOwnerRevisionRef>> {
         use bm_core::memory::{
             evidence_document_visible_to_subject, scoped_governed_evidence_document_key,
@@ -186,9 +188,9 @@ impl LongTermSourceContext<'_> {
                 self.memory_space_id,
                 &ev_ref.owner_ref.owner_id,
             )?;
-            let doc_entry = platform
+            let (_, raw) = platform
                 .read_json_docs_by_keys(
-                    crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                    crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                     std::slice::from_ref(&key),
                 )?
                 .into_iter()
@@ -199,7 +201,6 @@ impl LongTermSourceContext<'_> {
                         "long_term_governed_evidence_missing",
                     )
                 })?;
-            let raw = doc_entry.value;
             let doc: GovernedEvidenceDocument =
                 bm_core::compact_runtime::json::from_value(raw.clone()).map_err(|_| {
                     Error::config(
@@ -255,10 +256,10 @@ impl LongTermSourceContext<'_> {
                     "long_term_governed_evidence_revision_mismatch",
                 ));
             }
-            merge_json_preconditions(
+            merge_all_preconditions(
                 preconditions,
                 vec![json_precondition(
-                    crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                    crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                     &key,
                     Some(raw),
                 )],
@@ -271,7 +272,7 @@ impl LongTermSourceContext<'_> {
     pub(super) fn admit_visual_draft(
         &self,
         visual: &VisualLongTermDraft,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<PerceptionEpisodeSourceRef> {
         let (ref observation, source_kind) =
             self.load_perception_observation(&visual.source, preconditions)?;
@@ -301,7 +302,7 @@ impl LongTermSourceContext<'_> {
         &self,
         entry: &LongTermMemoryEntry,
         source: &PerceptionEpisodeSourceRef,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         let (ref observation, source_kind) =
             self.load_perception_observation(source, preconditions)?;
@@ -369,6 +370,7 @@ impl LongTermSourceContext<'_> {
             &source.conversation_id,
         )?;
         let record = platform
+            .transcript_store()
             .get_turn(&key, self.mounted_subject_id, &source.turn_id)?
             .ok_or_else(|| {
                 Error::config(
@@ -413,7 +415,7 @@ impl LongTermSourceContext<'_> {
     pub fn authority(
         &self,
         citations: &[String],
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<(Vec<TranscriptEvidenceRef>, Option<u64>)> {
         // A durable job has one immutable factual input. Historic grounding does
         // not advance the authority of that input, nor veto a genuinely new turn.
@@ -456,7 +458,7 @@ impl LongTermSourceContext<'_> {
         &self,
         entry: &mut LongTermMemoryEntry,
         prior: Option<&LongTermMemoryEntry>,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         if let Some(private) = entry.subject_visibility.private_scope() {
             if private != &bm_core::memory::PrivateFactScope::resolve(self.registry, self.runtime)?
@@ -548,14 +550,14 @@ impl LongTermSourceContext<'_> {
 fn append_source_precondition(
     platform: Option<&StorePlatform>,
     record: &TranscriptTurnRecord,
-    preconditions: &mut Vec<StoreJsonPrecondition>,
+    preconditions: &mut Vec<Precondition>,
 ) -> Result<()> {
     let Some(platform) = platform else {
         return Ok(());
     };
     let fence =
-        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
-            platform,
+        crate::runtime::transcript_store::catalog_state::TranscriptTurnCasFence::load_settled(
+            platform.storage(),
             &record.key,
             &record.subject,
             &record.turn_id,
@@ -569,7 +571,7 @@ fn append_source_precondition(
             "canonical transcript source changed before fact admission",
         ));
     }
-    merge_json_preconditions(preconditions, vec![fence.into_exact_precondition()])
+    merge_all_preconditions(preconditions, vec![fence.into_exact_precondition()])
 }
 
 /// A durable job reads its original canonical turn, not a moving live session.
@@ -677,54 +679,5 @@ impl LongTermMemoryReadStore for LongTermInspectionSnapshot {
 }
 
 /// Not serializable and not constructible by hosts or automatic learning plans.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LongTermControlAuthorization {
-    memory_space_id: String,
-    actor_subject_id: String,
-    revision_digests: BTreeSet<String>,
-}
-impl LongTermControlAuthorization {
-    pub(super) fn issue(space: &str, actor: &str, mutations: &[StoreMutation]) -> Result<Self> {
-        let mut revision_digests = BTreeSet::new();
-        for mutation in mutations {
-            if let StoreMutation::PutJson {
-                namespace, value, ..
-            } = mutation
-            {
-                if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE {
-                    let revision: bm_core::memory::LongTermMemoryControlRevision =
-                        bm_core::compact_runtime::json::from_value(value.clone()).map_err(
-                            |error| Error::config("long_term_control_authority", error.to_string()),
-                        )?;
-                    revision.validate_contract()?;
-                    if revision.memory_space_id != space
-                        || revision.actor_subject_id.as_deref() != Some(actor)
-                        || !matches!(
-                            revision.basis,
-                            bm_core::memory::LongTermTransitionBasis::ExplicitControl
-                        )
-                    {
-                        return Err(Error::config(
-                            "long_term_control_authority",
-                            "control plan differs from authorized actor or operation",
-                        ));
-                    }
-                    revision_digests.insert(revision.content_digest);
-                }
-            }
-        }
-        Ok(Self {
-            memory_space_id: space.into(),
-            actor_subject_id: actor.into(),
-            revision_digests,
-        })
-    }
-    pub(crate) fn authorizes(
-        &self,
-        revision: &bm_core::memory::LongTermMemoryControlRevision,
-    ) -> bool {
-        revision.memory_space_id == self.memory_space_id
-            && revision.actor_subject_id.as_deref() == Some(self.actor_subject_id.as_str())
-            && self.revision_digests.contains(&revision.content_digest)
-    }
-}
+pub(crate) type LongTermControlAuthorization =
+    crate::runtime::scoped_adapters::extended_validators::LongTermControlRevisionAuthorizer;

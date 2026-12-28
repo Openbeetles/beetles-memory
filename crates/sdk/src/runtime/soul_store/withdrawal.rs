@@ -369,7 +369,8 @@ impl SoulStore {
         recorded_at: u64,
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<bool> {
-        runtime_budget.validate_for_admission(recorded_at)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         let op_id = operation_id.into();
         let actor = actor_subject_id.into();
         self.storage.with_snapshot(|snap| {

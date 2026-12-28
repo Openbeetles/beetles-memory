@@ -482,7 +482,7 @@ fn run_lifecycle_parity(storage: MemoryStorage) {
     assert_eq!(done_replay.receipt, done.receipt);
 
     // 6. Second job: retry -> block -> permission resume -> dead_letter & cancel terminal index cleanup
-    let budget = storage.runtime_budget(now + 30);
+    let budget = storage.runtime_budget(current_secs());
     let (rec2, job2) =
         seed_turn_and_job(&storage, "space-g", "subj-g", "conv-g", "t-2", 2, now + 30);
     gov.reconcile_governance_intents(scope.clone(), &budget, &[job2.clone()], &rec2, now + 30)
@@ -576,7 +576,7 @@ fn run_lifecycle_parity(storage: MemoryStorage) {
     assert_eq!(idx.recent_terminal_jobs.len(), 2);
 
     // 7. Cancel on third job directly
-    let budget = storage.runtime_budget(now + 40);
+    let budget = storage.runtime_budget(current_secs());
     let (rec3, job3) =
         seed_turn_and_job(&storage, "space-g", "subj-g", "conv-g", "t-3", 3, now + 40);
     gov.reconcile_governance_intents(

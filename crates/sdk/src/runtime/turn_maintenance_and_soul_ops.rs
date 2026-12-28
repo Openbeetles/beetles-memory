@@ -29,7 +29,7 @@ impl MemoryRuntime {
         let window = if checkpoint.is_some() || as_of.is_some() {
             Some((
                 self.config.store_platform.clone(),
-                crate::store_internal::compaction::SessionWindow::Projection {
+                crate::runtime::transcript_store::compaction::SessionWindow::Projection {
                     through: checkpoint.map_or(0, |p| p.checkpoint.through_sequence),
                     as_of,
                 },
@@ -73,7 +73,7 @@ impl MemoryRuntime {
                     "projection recall closure is missing its verified Subject Soul read",
                 )
             })?;
-            if read.receipt.state_digest.trim().is_empty() {
+            if read.snapshot_state_digest.trim().is_empty() {
                 return Err(Error::config(
                     "subject_soul_projection_read",
                     "verified Subject Soul read has no immutable-session receipt",
@@ -259,7 +259,7 @@ impl MemoryRuntime {
         }
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        if store_platform.has_perception_taint_in_session(
+        if store_platform.perception_store().has_taint_in_session(
             &self.config.memory_space_id,
             &self.config.subject_id,
             self.subject_registry()
@@ -299,9 +299,8 @@ impl MemoryRuntime {
                 .data_path()
                 .filter(|_| store_platform.config().backend() == crate::StoreBackendKind::Sqlite)
             {
-                super::archive_stream::reclaim_workspace_for(path)?;
+                super::archive_engine::reclaim_workspace_for(path)?;
             }
-            store_platform.reclaim_retired_archive_batch()?;
         }
         let platform = self.config.platform.as_ref();
         let transcript = platform.conversation_transcript_store();
@@ -324,7 +323,7 @@ impl MemoryRuntime {
             TranscriptReplayView::ModelContext,
             Some((
                 store_platform.clone(),
-                crate::store_internal::compaction::SessionWindow::Maintenance,
+                crate::runtime::transcript_store::compaction::SessionWindow::Maintenance,
             )),
         );
         let memory_store = platform.memory_store();
@@ -445,8 +444,9 @@ impl MemoryRuntime {
             .mutations
             .iter()
             .filter(|mutation| match mutation {
-                StoreMutation::PutJson { namespace, .. }
-                | StoreMutation::DeleteJson { namespace, .. } => namespace == "long_term",
+                Mutation::PutJson { namespace, .. } | Mutation::DeleteJson { namespace, .. } => {
+                    namespace == "long_term"
+                }
                 _ => false,
             })
             .count();
@@ -552,7 +552,8 @@ impl MemoryRuntime {
         let prior_visual_session = self
             .config
             .store_platform
-            .has_other_perception_taint_in_session(
+            .perception_store()
+            .has_other_taint_in_session(
                 &self.config.memory_space_id,
                 &self.config.subject_id,
                 self.subject_registry()
@@ -675,6 +676,7 @@ impl MemoryRuntime {
                     store_incarnation: self
                         .config
                         .store_platform
+                        .procedural_store()
                         .procedural_store_incarnation(&self.config.memory_space_id)?,
                     current_head: context.head.clone(),
                     evidence: learning_evidence.clone(),
@@ -714,19 +716,32 @@ impl MemoryRuntime {
                 now_secs: self.config.clock.now_secs(),
             },
         )?;
+        let max_entries = self.config.store_platform.capacity().kv_max_entries;
         let core_report = plan.commit_with(|intent| {
-            if let Some(authority) = intake_authority.as_ref() {
+            let mut perception_hook = |snap: &dyn crate::storage::backend::StorageSnapshot| {
+                crate::runtime::perception_store::episodes::plan_perception_episode_intake_in_snapshot(
+                    snap,
+                    &intent.transcript.record,
+                    &perception_episodes,
+                    max_entries,
+                )
+            };
+            let hook_opt: Option<
+                crate::runtime::transcript_store::write_finish::PerceptionIntakeHook<'_>,
+            > = if !perception_episodes.is_empty() || has_visual_source_uses {
+                Some(&mut perception_hook)
+            } else {
+                None
+            };
+            if intake_authority.is_some() || hook_opt.is_some() {
                 self.config
                     .store_platform
-                    .append_authorized_canonical_turn_with_perception(
+                    .append_authorized_canonical_turn_with_proof_and_perception(
                         intent,
-                        authority,
-                        &perception_episodes,
+                        intake_authority.as_ref(),
+                        Vec::new(),
+                        hook_opt,
                     )
-            } else if !perception_episodes.is_empty() || has_visual_source_uses {
-                self.config
-                    .store_platform
-                    .append_canonical_turn_with_perception(intent, &perception_episodes)
             } else {
                 transcript_store.append_canonical_turn_intent(intent)
             }
@@ -912,6 +927,7 @@ impl MemoryRuntime {
             .as_ref()
             .map(|scope| scope.relationship_id.as_str());
         let verified = store
+            .soul_store()
             .read_verified_subject_soul_for_autonomous_cycle(
                 &owner.memory_space_id,
                 &owner.soul_id,
@@ -988,7 +1004,9 @@ impl MemoryRuntime {
             return Ok(false);
         };
         let store = &self.config.store_platform;
-        store.verify_procedural_selection_receipt(receipt)?;
+        store
+            .procedural_store()
+            .verify_procedural_selection_receipt(receipt)?;
         if receipt.identity.memory_space_id != self.config.memory_space_id
             || receipt.identity.mounted_subject_id != request.turn.subject
             || receipt.identity.channel != request.turn.conversation.channel
@@ -1123,7 +1141,7 @@ impl MemoryRuntime {
                 mut manifest,
             } => {
                 for entry in &mut manifest {
-                    entry.store_key = crate::store_internal::schema::soul_layer::key(
+                    entry.store_key = crate::runtime::soul_store::keys::soul_layer_key(
                         &base.owner,
                         "private_garden",
                         &entry.path,

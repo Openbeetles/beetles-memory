@@ -2,21 +2,12 @@
 //!
 //! Compiled strictly under `#[cfg(any(test, feature = "nonproduction-replay-harness"))]`.
 
-use std::sync::Arc;
-
-use bm_core::memory::{
-    long_term_version_scope_manifest_key, scoped_long_term_control_storage_prefix,
-    scoped_long_term_memory_storage_prefix, LongTermMemoryControlReadStore,
-    LongTermMemoryReadStore, MemoryStore, LONG_TERM_CONTROL_REVISION_NAMESPACE,
-};
+use bm_core::memory::MemoryStore;
 use bm_core::Result;
 use serde_json::Value;
 
 use crate::storage::types::{Mutation, WriteBatch, WritePrivilege};
 
-use super::long_term_read_stores::{
-    ScopedLongTermMemoryControlReadStore, ScopedLongTermMemoryStore,
-};
 use super::ScopedStoragePlatform;
 
 impl ScopedStoragePlatform {
@@ -60,38 +51,6 @@ impl ScopedStoragePlatform {
         namespace: &str,
     ) -> Result<Vec<(String, Value)>> {
         self.storage().list_json_prefix(namespace, "")
-    }
-
-    /// Opens a read-only `LongTermMemoryReadStore` scoped to `memory_space_id`.
-    pub fn memory_space_long_term_memory_read_store(
-        &self,
-        memory_space_id: &str,
-    ) -> Result<Arc<dyn LongTermMemoryReadStore>> {
-        let memory_space_id = memory_space_id.trim().to_string();
-        scoped_long_term_memory_storage_prefix(&memory_space_id)?;
-        long_term_version_scope_manifest_key(&memory_space_id, &memory_space_id)?;
-        Ok(Arc::new(ScopedLongTermMemoryStore::new(
-            self.clone(),
-            memory_space_id.clone(),
-            memory_space_id,
-        )))
-    }
-
-    /// Opens a read-only `LongTermMemoryControlReadStore` scoped to `memory_space_id`.
-    pub fn memory_space_long_term_memory_control_read_store(
-        &self,
-        memory_space_id: &str,
-    ) -> Result<Arc<dyn LongTermMemoryControlReadStore>> {
-        let memory_space_id = memory_space_id.trim().to_string();
-        scoped_long_term_control_storage_prefix(
-            &memory_space_id,
-            LONG_TERM_CONTROL_REVISION_NAMESPACE,
-        )?;
-        Ok(Arc::new(ScopedLongTermMemoryControlReadStore::new(
-            self.clone(),
-            memory_space_id.clone(),
-            memory_space_id,
-        )))
     }
 
     /// Writes a daily note through the canonical `MemoryStore` archive-indexed blob path.

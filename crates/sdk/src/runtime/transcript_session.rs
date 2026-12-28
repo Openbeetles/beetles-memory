@@ -13,7 +13,7 @@ pub(super) struct TranscriptBackedSessionStore {
     pub(super) view: TranscriptReplayView,
     pub(super) session_window: Option<(
         StorePlatform,
-        crate::store_internal::compaction::SessionWindow,
+        crate::runtime::transcript_store::compaction::SessionWindow,
     )>,
     pub(super) catalog_query: bm_core::memory::TranscriptCatalogQuery,
 }
@@ -45,7 +45,13 @@ impl TranscriptBackedSessionStore {
         let slice = if let Some((platform, window)) =
             self.session_window.as_ref().filter(|_| key == self.key)
         {
-            platform.governed_session_window(&key, &self.scope, self.view, *window, limit)?
+            platform.transcript_store().governed_session_window(
+                &key,
+                &self.scope,
+                self.view,
+                *window,
+                limit,
+            )?
         } else {
             self.transcript_store
                 .recent_session_slice(&key, &self.scope, self.view, limit)?

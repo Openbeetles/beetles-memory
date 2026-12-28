@@ -78,7 +78,7 @@ use crate::runtime::soul_store::SoulStore;
 use crate::runtime::subject_authority_store::SubjectAuthorityStore;
 use crate::runtime::transcript_store::cursor::MountCursorSeed;
 use crate::runtime::transcript_store::TranscriptStore;
-use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
+use crate::storage::config::{StoreBackendConfig, StoreBackendKind, StoreCapacityBudget};
 use crate::storage::error::StoreOpenReport;
 use crate::storage::types::{
     MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
@@ -241,6 +241,17 @@ impl ScopedStoragePlatform {
         firmware_probe: Option<Arc<dyn RuntimeResourceProbe>>,
     ) -> Result<Self> {
         let storage = MemoryStorage::open_with_firmware_resource_probe(config, firmware_probe)?;
+        if storage.config().backend() == StoreBackendKind::InMemory
+            && storage
+                .runtime_budget(current_unix_secs().max(1))
+                .volatile_memory_headroom
+                .is_none()
+        {
+            return Err(Error::config(
+                crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE,
+                "in-memory store requires measured volatile memory headroom",
+            ));
+        }
         Self::from_storage(storage)
     }
 
@@ -346,6 +357,38 @@ impl ScopedStoragePlatform {
         control_owner_id: impl Into<String>,
     ) -> ScopedLongTermMemoryControlReadStore {
         ScopedLongTermMemoryControlReadStore::new(self.clone(), memory_space_id, control_owner_id)
+    }
+
+    /// Opens a read-only `LongTermMemoryReadStore` scoped to `memory_space_id`.
+    pub fn memory_space_long_term_memory_read_store(
+        &self,
+        memory_space_id: &str,
+    ) -> Result<Arc<dyn bm_core::memory::LongTermMemoryReadStore>> {
+        let memory_space_id = memory_space_id.trim().to_string();
+        bm_core::memory::scoped_long_term_memory_storage_prefix(&memory_space_id)?;
+        bm_core::memory::long_term_version_scope_manifest_key(&memory_space_id, &memory_space_id)?;
+        Ok(Arc::new(ScopedLongTermMemoryStore::new(
+            self.clone(),
+            memory_space_id.clone(),
+            memory_space_id,
+        )))
+    }
+
+    /// Opens a read-only `LongTermMemoryControlReadStore` scoped to `memory_space_id`.
+    pub fn memory_space_long_term_memory_control_read_store(
+        &self,
+        memory_space_id: &str,
+    ) -> Result<Arc<dyn bm_core::memory::LongTermMemoryControlReadStore>> {
+        let memory_space_id = memory_space_id.trim().to_string();
+        bm_core::memory::scoped_long_term_control_storage_prefix(
+            &memory_space_id,
+            bm_core::memory::LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        )?;
+        Ok(Arc::new(ScopedLongTermMemoryControlReadStore::new(
+            self.clone(),
+            memory_space_id.clone(),
+            memory_space_id,
+        )))
     }
 
     #[allow(clippy::too_many_arguments)]

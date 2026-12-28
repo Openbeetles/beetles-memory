@@ -60,54 +60,62 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::store_internal::agent_tool_experience::{
+use crate::runtime::procedural_store::experience::{
     combine_agent_tool_experience_plans, AgentToolExperienceStoreMutationPlanV1,
 };
 
-use crate::store_internal::merge_json_preconditions;
-
-use crate::store_internal::recall_index::{
+use crate::runtime::recall_store::evidence_and_bindings::GovernedEvidenceExactReadRequest;
+use crate::runtime::recall_store::evidence_manifest::{
+    governed_evidence_source_claim_manifest_key, GovernedEvidenceOwnerClaimBinding,
+    GovernedEvidenceSourceClaimManifest, GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+};
+use crate::runtime::recall_store::index::{
     decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallAddress,
     ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
     ConversationTranscriptPageIndex, RecallIndexAddressKind, TaskLearningByChatIndex,
     TypedRecallIndex,
 };
-
-use crate::store_internal::recall_read::{
-    RecallImmutableReadContext, RecallReadSetClosureEvidence, RecallReadView,
+use crate::runtime::recall_store::manifests::{
+    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
 };
-
-use crate::store_internal::schema::{
-    canonical_mor_intent_digest_from_core_digest, is_relationship_source_protected_json_namespace,
-    is_subject_soul_protected_json_namespace, relationship_source_revision_key,
+use crate::runtime::recall_store::{
+    RecallReadContext, RecallReadMetrics, RecallReadView, AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+};
+use crate::runtime::scoped_adapters::governed_commit::{
+    GovernedCommitOutcome, GovernedMutationPlan, GovernedOperationSpec,
+};
+use crate::runtime::scoped_adapters::owner_planners::ScopedOwnerMutationPlan;
+use crate::runtime::scoped_adapters::{
+    materialize_runtime_lifecycle_store_event, RuntimeLifecycleStoreBinding,
+};
+use crate::runtime::soul_store::keys::{
+    canonical_subject_soul_full_intent_digest, relationship_source_revision_key,
     relationship_source_scope_key, subject_soul_generation_tombstone_key,
     subject_soul_relationship_projection_key, subject_soul_revision_material_key,
-    subject_soul_scope_key, AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-    RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE, RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
-    SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-    SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE, SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
-    SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+    subject_soul_scope_key, RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE,
+    RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE, SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
+    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
+    SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE, SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
 };
-
-use crate::store_internal::subject_soul::{
-    RelationshipSourceStoreMutationOutcome, RelationshipSourceStoreMutationPlan,
-    RelationshipSourceVerifiedStoreRead, SubjectSoulStoreFailure, SubjectSoulStoreFailureStage,
-    SubjectSoulStoreMutationOutcome, SubjectSoulStoreMutationPlan, SubjectSoulStorePostImage,
-    SubjectSoulVerifiedStoreRead,
+use crate::runtime::soul_store::read::{
+    RelationshipSourceVerifiedStoreRead, SubjectSoulVerifiedStoreRead,
 };
-
-use crate::store_internal::{
-    canonical_subject_soul_full_intent_digest, governed_evidence_source_claim_manifest_key,
-    materialize_runtime_lifecycle_store_event, GovernedEvidenceOwnerClaimBinding,
-    GovernedEvidenceSourceClaimManifest, GraphRepairAuthority, MemoryStoreEvent,
-    MemoryStoreEventKind, RuntimeLifecycleStoreBinding, StoreBackendKind, StoreBlobPrecondition,
-    StoreEventScope, StoreGovernedEvidenceExactReadRequest, StoreJsonPrecondition, StoreMutation,
-    StoreMutationBatch, StoreMutationBatchReport, StoreMutationBudgetReport,
-    StoreMutationOperationOutcome, StoreMutationOperationPlan, StoreMutationOperationPreflight,
-    StoreOwnerMutationPlan, StorePlatform, StoreReadReceipt, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-    GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+use crate::runtime::soul_store::withdrawal::merge_json_preconditions;
+use crate::runtime::soul_store::write::{
+    RelationshipSourceStoreMutationPlan, SubjectSoulStoreMutationPlan, SubjectSoulStorePostImage,
 };
+use crate::runtime::soul_store::{SubjectSoulStoreFailure, SubjectSoulStoreFailureStage};
+use crate::storage::config::StoreBackendKind;
+use crate::storage::error::{StoreMutationBatchReport, StoreMutationBudgetReport};
+use crate::storage::schema::{
+    is_relationship_protected_namespace as is_relationship_source_protected_json_namespace,
+    is_soul_protected_namespace as is_subject_soul_protected_json_namespace,
+};
+use crate::storage::types::{
+    MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope,
+};
+use crate::StorePlatform;
 
 use bm_core::budget::{RuntimeBudgetAuthority, RuntimeBudgetReport, TranscriptGovernanceBudget};
 
@@ -325,38 +333,10 @@ use crate::ops::{
     SubjectSoulSdkError, SubjectSoulSdkOperation, SubjectSoulSdkResult,
 };
 
-#[cfg(any(
-    all(test, feature = "sqlite-store"),
-    feature = "nonproduction-replay-harness"
-))]
-use crate::store_internal::post_turn_governance::reconcile_governance_intents;
-#[cfg(feature = "nonproduction-replay-harness")]
-use crate::store_internal::post_turn_governance::renew_governance_job_lease;
-use crate::store_internal::post_turn_governance::{
-    block_claimed_governance_job, block_governance_job, cancel_governance_job,
-    claim_governance_job, complete_governance_job_with_memory_plan,
-    complete_governance_job_with_subject_soul_plan, dead_letter_governance_job,
-    ensure_binding_snapshot, governance_completion_transaction_id,
-    governance_recovery_operation_was_committed, read_binding_snapshot,
-    read_job as read_governance_job, read_scope_index as read_governance_scope_index,
-    resume_governance_job, resume_governance_job_for_credential,
-    resume_governance_job_for_provider_permission, retry_governance_job,
-    GovernanceIntentEnsureOutcome,
-};
+use crate::runtime::governance_store::binding_and_index::governance_completion_transaction_id;
 
-#[cfg(any(
-    all(test, feature = "sqlite-store"),
-    feature = "nonproduction-replay-harness"
-))]
 #[allow(unused_imports)]
-use crate::store_internal::procedural_feedback::reconcile_procedural_feedback_intents;
-#[allow(unused_imports)]
-use crate::store_internal::procedural_feedback::{
-    claim_procedural_feedback_job, discover_procedural_feedback_jobs,
-    ensure_post_turn_learning_intents as ensure_durable_post_turn_learning_intents,
-    read_scope_index as read_procedural_feedback_scope_index, retry_procedural_feedback_job,
-    terminate_procedural_feedback_job, ProceduralIntentEnsureOutcome,
-};
+use crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome;
 
 use crate::{
     Error, LlmClient, MemoryArchiveScope, MemoryCapabilityCatalog, MemoryCapabilityPolicy,
@@ -434,14 +414,14 @@ pub use crate::runtime_facade_types::{
 
 #[cfg(test)]
 fn open_test_store_platform(
-    config: crate::store_internal::StoreBackendConfig,
+    config: crate::storage::config::StoreBackendConfig,
 ) -> Result<StorePlatform> {
     StorePlatform::open(config)
 }
 
 #[cfg(test)]
 fn open_test_memory_store(
-    config: crate::store_internal::StoreBackendConfig,
+    config: crate::storage::config::StoreBackendConfig,
 ) -> Result<MemoryStoreHandle> {
     open_test_store_platform(config).map(MemoryStoreHandle::from_platform)
 }
@@ -545,9 +525,8 @@ pub struct MemoryRuntimeConfig {
     long_term_memory_read_store: Arc<dyn LongTermMemoryReadStore>,
     long_term_memory_control_store: Arc<dyn LongTermMemoryControlReadStore>,
     pub(crate) store_platform: StorePlatform,
-    procedural_selection_signer: Arc<
-        std::sync::OnceLock<crate::store_internal::procedural_selection::ProceduralSelectionSigner>,
-    >,
+    procedural_selection_signer:
+        Arc<std::sync::OnceLock<crate::runtime::procedural_store::ProceduralSelectionSigner>>,
     pub llm: Option<Arc<dyn LlmClient>>,
     subject_model_transport: Option<autonomy_review::Transport>,
     subject_cognition: Option<subject_cognition::Driver>,
@@ -796,13 +775,13 @@ impl MemoryRuntime {
 
     fn long_term_control_affected_facet_docs(
         &self,
-        facet_index_mutations: &[StoreMutation],
+        facet_index_mutations: &[crate::storage::types::Mutation],
     ) -> Result<Vec<MemoryLongTermAffectedFacetDoc>> {
         let mut affected = Vec::new();
         let mut delete_keys = Vec::new();
         for mutation in facet_index_mutations {
             match mutation {
-                StoreMutation::PutJson {
+                crate::storage::types::Mutation::PutJson {
                     namespace, value, ..
                 } if namespace == MEMORY_FACET_INDEX_NAMESPACE => {
                     let doc = serde_json::from_value::<MemoryFacetIndexDoc>(value.clone())
@@ -811,7 +790,7 @@ impl MemoryRuntime {
                         })?;
                     affected.push(memory_long_term_affected_facet_doc("upsert", &doc));
                 }
-                StoreMutation::DeleteJson { namespace, key, .. }
+                crate::storage::types::Mutation::DeleteJson { namespace, key }
                     if namespace == MEMORY_FACET_INDEX_NAMESPACE =>
                 {
                     delete_keys.push(key.clone());
@@ -829,9 +808,9 @@ impl MemoryRuntime {
             .map_err(|error| {
                 Error::config("memory_facet_index_control_report", error.to_string())
             })?;
-        for doc in docs {
+        for (_, doc_value) in docs {
             let facet_doc =
-                serde_json::from_value::<MemoryFacetIndexDoc>(doc.value).map_err(|error| {
+                serde_json::from_value::<MemoryFacetIndexDoc>(doc_value).map_err(|error| {
                     Error::config("memory_facet_index_control_report", error.to_string())
                 })?;
             affected.push(memory_long_term_affected_facet_doc("delete", &facet_doc));
@@ -931,26 +910,30 @@ impl MemoryRuntime {
         }
         let budget = self.runtime_budget();
         let store = &self.config.store_platform;
-        let outcome = store.with_recall_immutable_read_session(&budget, |context| {
-            context.materialize_runtime_skill_scope(
-                &self.config.memory_space_id,
-                owning_scope,
-                budget
-                    .governed_state_budget
-                    .max_retained_runtime_skill_owners_per_scope,
-            )?;
-            let view = context.take_materialized_view();
-            let closure = view
-                .runtime_skill_scope(&self.config.memory_space_id, owning_scope)
-                .ok_or_else(|| {
-                    Error::config(
-                        "runtime_skill_inspection",
-                        "exact scope was not materialized",
-                    )
-                })?;
-            Ok((closure.read_availability(), closure.records().to_vec()))
-        })?;
-        Ok(outcome.output)
+        let outcome = store.recall_store().with_read_session(
+            &budget,
+            store.subject_authority().map(Arc::as_ref),
+            |context| {
+                context.materialize_runtime_skill_scope(
+                    &self.config.memory_space_id,
+                    owning_scope,
+                    budget
+                        .governed_state_budget
+                        .max_retained_runtime_skill_owners_per_scope,
+                )?;
+                let view = context.take_materialized_view();
+                let closure = view
+                    .runtime_skill_scope(&self.config.memory_space_id, owning_scope)
+                    .ok_or_else(|| {
+                        Error::config(
+                            "runtime_skill_inspection",
+                            "exact scope was not materialized",
+                        )
+                    })?;
+                Ok((closure.read_availability(), closure.records().to_vec()))
+            },
+        )?;
+        Ok(outcome.value)
     }
 
     pub fn list_runtime_skills(
@@ -1281,7 +1264,10 @@ use self::soul_store_adapters::map_relationship_source_store_failure;
 #[allow(unused_imports)]
 use self::soul_store_adapters::map_subject_soul_store_failure;
 #[allow(unused_imports)]
-use self::soul_store_adapters::merge_blob_preconditions;
+use self::soul_store_adapters::{merge_all_preconditions, RecallSessionReceipt};
+#[cfg(not(feature = "target-esp"))]
+pub(super) type RecallImmutableReadContext<'a> =
+    crate::runtime::recall_store::RecallReadContext<'a>;
 #[allow(unused_imports)]
 use self::soul_store_adapters::relationship_source_error_disposition;
 #[allow(unused_imports)]
@@ -1420,10 +1406,7 @@ pub(crate) mod subject_authority_store;
 #[allow(unused_imports)]
 use self::runtime_core_ops::render_governed_subject_soul_summary;
 #[cfg(feature = "sqlite-store")]
-mod archive_stream;
-mod recall_closure_and_graph_ops;
-#[cfg(feature = "sqlite-store")]
-pub use archive_stream::MemorySpaceArchiveStreamReport;
+pub use archive_engine::MemorySpaceArchiveStreamReport;
 mod conversation_catalog;
 mod formatting_helpers;
 mod governance_worker_ops;
@@ -1431,6 +1414,7 @@ mod governed_knowledge_ops;
 mod post_turn_governance_ops;
 mod projection_audit_helpers;
 mod projection_execution_ops;
+mod recall_closure_and_graph_ops;
 mod recall_execution_ops;
 mod soul_lifecycle_ops;
 mod transcript_and_control_ops;

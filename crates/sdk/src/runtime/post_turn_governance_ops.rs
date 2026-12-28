@@ -151,7 +151,7 @@ impl MemoryRuntime {
                 })?;
             let store = &self.config.store_platform;
             let outcome = store
-                .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &self.runtime_budget())
+                .commit_subject_soul_mutation_governed(soul_plan, &self.runtime_budget())
                 .map_err(|error| {
                     Error::config(
                         "post_turn.subject_soul",
@@ -186,7 +186,9 @@ impl MemoryRuntime {
             let session_store = long_term_sources::GovernanceTurnSession::new(
                 &self.config.scope.chat_id,
                 &transcript,
-                store.governance_source_message_count(&transcript)?,
+                store
+                    .transcript_store()
+                    .governance_source_message_count(&transcript)?,
             );
             let draft_admission_policy =
                 self.long_term_draft_admission_policy(self.config.clock.now_secs())?;
@@ -353,17 +355,21 @@ impl MemoryRuntime {
         let scope = self
             .memory_write_transaction_scope()
             .with_conversation(key.conversation_id.clone());
-        let (semantic_outcome, procedural_outcome) = ensure_durable_post_turn_learning_intents(
-            store_platform,
-            scope,
-            &self.runtime_budget(),
-            &semantic_job,
-            procedural_job.as_ref(),
-            now_secs,
-            &[],
-        )?;
-        if semantic_outcome == GovernanceIntentEnsureOutcome::Created
-            || procedural_outcome == Some(ProceduralIntentEnsureOutcome::Created)
+        let (semantic_outcome, procedural_outcome) =
+            crate::runtime::procedural_store::job_lifecycle::ensure_post_turn_learning_intents(
+                store_platform.storage(),
+                &scope,
+                &self.runtime_budget(),
+                &semantic_job,
+                procedural_job.as_ref(),
+                now_secs,
+                &[],
+            )?;
+        if semantic_outcome == crate::runtime::governance_store::GovernanceIntentEnsureOutcome::Created
+            || procedural_outcome
+                == Some(
+                    crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome::Created,
+                )
         {
             self.notify_learning_wake_sinks();
         }
@@ -371,8 +377,10 @@ impl MemoryRuntime {
             state: MemoryConsolidationState::Queued,
             job_id: Some(semantic_job.job_id),
             reason: match semantic_outcome {
-                GovernanceIntentEnsureOutcome::Created => "governance_intent_created",
-                GovernanceIntentEnsureOutcome::AlreadyPresent => {
+                crate::runtime::governance_store::GovernanceIntentEnsureOutcome::Created => {
+                    "governance_intent_created"
+                }
+                crate::runtime::governance_store::GovernanceIntentEnsureOutcome::AlreadyPresent => {
                     "governance_intent_already_present"
                 }
             }
@@ -383,8 +391,8 @@ impl MemoryRuntime {
                 state: MemoryConsolidationState::Queued,
                 job_id: Some(job.job_id),
                 reason: match outcome {
-                    ProceduralIntentEnsureOutcome::Created => "procedural_intent_created",
-                    ProceduralIntentEnsureOutcome::AlreadyPresent => {
+                    crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome::Created => "procedural_intent_created",
+                    crate::runtime::procedural_store::job_lifecycle::ProceduralIntentEnsureOutcome::AlreadyPresent => {
                         "procedural_intent_already_present"
                     }
                 }
@@ -490,9 +498,7 @@ impl MemoryRuntime {
             request.provider_permission_generation,
             now_secs,
         )?;
-        let snapshot = ensure_binding_snapshot(
-            store_platform,
-            self.memory_write_transaction_scope(),
+        let snapshot = store_platform.governance_store().ensure_binding_snapshot(
             &self.runtime_budget(),
             &snapshot,
             now_secs,
@@ -561,15 +567,12 @@ impl MemoryRuntime {
                 request.provider_permission_generation,
                 now_secs,
             )?;
-            let snapshot = match read_binding_snapshot(
-                store_platform,
-                &snapshot.binding_id,
-                snapshot.binding_revision,
-            )? {
+            let snapshot = match store_platform
+                .governance_store()
+                .read_binding_snapshot(&snapshot.binding_id, snapshot.binding_revision)?
+            {
                 Some(existing) => existing,
-                None => ensure_binding_snapshot(
-                    store_platform,
-                    self.memory_write_transaction_scope(),
+                None => store_platform.governance_store().ensure_binding_snapshot(
                     &self.runtime_budget(),
                     &snapshot,
                     now_secs,
@@ -609,7 +612,10 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        read_binding_snapshot(&self.config.store_platform, &binding_id, binding_revision)
+        self.config
+            .store_platform
+            .governance_store()
+            .read_binding_snapshot(&binding_id, binding_revision)
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn crate::MemoryLearningWakeSink>) {
@@ -682,7 +688,10 @@ impl MemoryRuntime {
             conversation_id,
             "scope-report",
         )?;
-        let Some(index) = read_governance_scope_index(store_platform, &identity.scope_id())? else {
+        let Some(index) = store_platform
+            .governance_store()
+            .read_scope_index(&identity.scope_id())?
+        else {
             return Ok(DeferredGovernanceQueueReport::default());
         };
         let mut jobs = Vec::new();
@@ -691,12 +700,15 @@ impl MemoryRuntime {
             .iter()
             .chain(index.recent_terminal_jobs.iter())
         {
-            let job = read_governance_job(store_platform, &reference.job_id)?.ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_report",
-                    "scope index references a missing governance job",
-                )
-            })?;
+            let job = store_platform
+                .governance_store()
+                .read_job(&reference.job_id)?
+                .ok_or_else(|| {
+                    Error::config(
+                        "post_turn_governance_report",
+                        "scope index references a missing governance job",
+                    )
+                })?;
             self.validate_governance_job_runtime_scope(&job)?;
             if reference.state_revision != job.state_revision || reference.status != job.status {
                 return Err(Error::conflict(
@@ -743,7 +755,10 @@ impl MemoryRuntime {
             "runtime-scope-job-query",
             "runtime-scope-job-query",
         )?;
-        let Some(index) = read_governance_scope_index(store_platform, &identity.scope_id())? else {
+        let Some(index) = store_platform
+            .governance_store()
+            .read_scope_index(&identity.scope_id())?
+        else {
             return Ok(MemoryGovernanceActiveJobsReport {
                 jobs: Vec::new(),
                 has_more: false,
@@ -752,12 +767,15 @@ impl MemoryRuntime {
         let has_more = index.active_jobs.len() > request.limit;
         let mut jobs = Vec::with_capacity(index.active_jobs.len());
         for reference in &index.active_jobs {
-            let job = read_governance_job(store_platform, &reference.job_id)?.ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_active_jobs",
-                    "runtime scope index references a missing governance job",
-                )
-            })?;
+            let job = store_platform
+                .governance_store()
+                .read_job(&reference.job_id)?
+                .ok_or_else(|| {
+                    Error::config(
+                        "post_turn_governance_active_jobs",
+                        "runtime scope index references a missing governance job",
+                    )
+                })?;
             self.validate_governance_job_runtime_scope(&job)?;
             if reference.state_revision != job.state_revision || reference.status != job.status {
                 return Err(Error::conflict(
@@ -790,12 +808,15 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceAttemptAuthorityReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let job = read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
-            Error::not_found(
-                "post_turn_governance_attempt_authority",
-                "governance job not found",
-            )
-        })?;
+        let job = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
+                Error::not_found(
+                    "post_turn_governance_attempt_authority",
+                    "governance job not found",
+                )
+            })?;
         self.validate_governance_job_runtime_scope(&job)?;
         if job.runtime_binding_digest != self.current_runtime_binding_digest() {
             return Err(Error::conflict(
@@ -862,8 +883,10 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceJobBlockReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_block", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
@@ -876,10 +899,7 @@ impl MemoryRuntime {
             }
             MemoryGovernanceBlockKind::Policy => PostTurnGovernanceJobStatusV2::BlockedPolicy,
         };
-        let job = block_governance_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
+        let job = store_platform.governance_store().block_governance_job(
             &self.runtime_budget(),
             &before.job_id,
             status,
@@ -906,15 +926,14 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_resume", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
-        let job = resume_governance_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
+        let job = store_platform.governance_store().resume_governance_job(
             &self.runtime_budget(),
             &before.job_id,
             self.config.clock.now_secs(),
@@ -988,15 +1007,17 @@ impl MemoryRuntime {
             "post_turn_governance_credential_resume",
             |job, event_scope| {
                 if job.status != PostTurnGovernanceJobStatusV2::BlockedConfiguration {
-                    if governance_recovery_operation_was_committed(
-                        store_platform,
-                        &job,
-                        &request.operation_id,
-                        &recovery_actor_subject_id,
-                        MemoryMutationOperationKind::GovernanceCredentialRecovery,
-                        &request.credential_ref_safe_id,
-                        request.new_generation,
-                    )? {
+                    if store_platform
+                        .governance_store()
+                        .governance_recovery_operation_was_committed(
+                            &job,
+                            &request.operation_id,
+                            &recovery_actor_subject_id,
+                            MemoryMutationOperationKind::GovernanceCredentialRecovery,
+                            &request.credential_ref_safe_id,
+                            request.new_generation,
+                        )?
+                    {
                         already_applied_jobs = already_applied_jobs.saturating_add(1);
                     }
                     return Ok(());
@@ -1008,17 +1029,18 @@ impl MemoryRuntime {
                 }) {
                     return Ok(());
                 }
-                let outcome = resume_governance_job_for_credential(
-                    store_platform,
-                    event_scope,
-                    &self.runtime_budget(),
-                    &job.job_id,
-                    &request.credential_ref_safe_id,
-                    request.new_generation,
-                    &request.operation_id,
-                    &recovery_actor_subject_id,
-                    self.config.clock.now_secs(),
-                )?;
+                let outcome = store_platform
+                    .governance_store()
+                    .resume_governance_job_for_credential(
+                        event_scope,
+                        &self.runtime_budget(),
+                        &job.job_id,
+                        &request.credential_ref_safe_id,
+                        request.new_generation,
+                        &request.operation_id,
+                        &recovery_actor_subject_id,
+                        self.config.clock.now_secs(),
+                    )?;
                 if outcome.replayed {
                     already_applied_jobs = already_applied_jobs.saturating_add(1);
                 } else {
@@ -1081,15 +1103,17 @@ impl MemoryRuntime {
             "post_turn_governance_permission_resume",
             |job, event_scope| {
                 if job.status != PostTurnGovernanceJobStatusV2::BlockedPolicy {
-                    if governance_recovery_operation_was_committed(
-                        store_platform,
-                        &job,
-                        &request.operation_id,
-                        &recovery_actor_subject_id,
-                        MemoryMutationOperationKind::GovernanceProviderPermissionRecovery,
-                        &request.binding_id,
-                        request.new_generation,
-                    )? {
+                    if store_platform
+                        .governance_store()
+                        .governance_recovery_operation_was_committed(
+                            &job,
+                            &request.operation_id,
+                            &recovery_actor_subject_id,
+                            MemoryMutationOperationKind::GovernanceProviderPermissionRecovery,
+                            &request.binding_id,
+                            request.new_generation,
+                        )?
+                    {
                         already_applied_jobs = already_applied_jobs.saturating_add(1);
                     }
                     return Ok(());
@@ -1102,18 +1126,19 @@ impl MemoryRuntime {
                 }) {
                     return Ok(());
                 }
-                let outcome = resume_governance_job_for_provider_permission(
-                    store_platform,
-                    event_scope,
-                    &self.runtime_budget(),
-                    &job.job_id,
-                    &request.binding_id,
-                    request.binding_revision,
-                    request.new_generation,
-                    &request.operation_id,
-                    &recovery_actor_subject_id,
-                    self.config.clock.now_secs(),
-                )?;
+                let outcome = store_platform
+                    .governance_store()
+                    .resume_governance_job_for_provider_permission(
+                        event_scope,
+                        &self.runtime_budget(),
+                        &job.job_id,
+                        &request.binding_id,
+                        request.binding_revision,
+                        request.new_generation,
+                        &request.operation_id,
+                        &recovery_actor_subject_id,
+                        self.config.clock.now_secs(),
+                    )?;
                 if outcome.replayed {
                     already_applied_jobs = already_applied_jobs.saturating_add(1);
                 } else {
@@ -1139,7 +1164,10 @@ impl MemoryRuntime {
         mut visit: impl FnMut(PostTurnGovernanceJob, StoreEventScope) -> Result<()>,
     ) -> Result<()> {
         let mut inspect_scope_key = |scope_key: &str| -> Result<()> {
-            let Some(index) = read_governance_scope_index(store_platform, scope_key)? else {
+            let Some(index) = store_platform
+                .governance_store()
+                .read_scope_index(scope_key)?
+            else {
                 return Ok(());
             };
             if index.memory_space_id != self.config.memory_space_id
@@ -1155,7 +1183,10 @@ impl MemoryRuntime {
                 .into_iter()
                 .chain(index.recent_terminal_jobs)
             {
-                let Some(job) = read_governance_job(store_platform, &reference.job_id)? else {
+                let Some(job) = store_platform
+                    .governance_store()
+                    .read_job(&reference.job_id)?
+                else {
                     return Err(Error::config(
                         stage,
                         "scope index references a missing governance job",
@@ -1195,12 +1226,14 @@ impl MemoryRuntime {
         }
         let mut after = String::new();
         loop {
-            let keys = store_platform.governance_scope_keys_page(
-                &self.config.memory_space_id,
-                &self.config.subject_id,
-                &after,
-                16,
-            )?;
+            let keys = store_platform
+                .governance_store()
+                .governance_scope_keys_page(
+                    &self.config.memory_space_id,
+                    &self.config.subject_id,
+                    (!after.is_empty()).then_some(after.as_str()),
+                    16,
+                )?;
             let Some(last) = keys.last().cloned() else {
                 break;
             };
@@ -1263,8 +1296,10 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceClaimedJobBlockReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found(
                     "post_turn_governance_block_claimed",
                     "governance job not found",
@@ -1280,19 +1315,18 @@ impl MemoryRuntime {
             }
             MemoryGovernanceBlockKind::Policy => PostTurnGovernanceJobStatusV2::BlockedPolicy,
         };
-        let job = block_claimed_governance_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
-            &self.runtime_budget(),
-            &before.job_id,
-            &request.lease_owner,
-            request.lease_epoch,
-            status,
-            &request.reason,
-            request.execution_block_authority,
-            self.config.clock.now_secs(),
-        )?;
+        let job = store_platform
+            .governance_store()
+            .block_claimed_governance_job(
+                &self.runtime_budget(),
+                &before.job_id,
+                &request.lease_owner,
+                request.lease_epoch,
+                status,
+                &request.reason,
+                request.execution_block_authority,
+                self.config.clock.now_secs(),
+            )?;
         Ok(MemoryGovernanceClaimedJobBlockReport { job })
     }
 
@@ -1302,25 +1336,26 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceJobFailReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_fail", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
-        let job = dead_letter_governance_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
-            &self.runtime_budget(),
-            &before.job_id,
-            &request.lease_owner,
-            request.lease_epoch,
-            request.error_class,
-            request.failure_stage,
-            request.failure_code,
-            &request.reason,
-            self.config.clock.now_secs(),
-        )?;
+        let job = store_platform
+            .governance_store()
+            .dead_letter_governance_job(
+                &self.runtime_budget(),
+                &before.job_id,
+                &request.lease_owner,
+                request.lease_epoch,
+                request.error_class,
+                request.failure_stage,
+                request.failure_code,
+                &request.reason,
+                self.config.clock.now_secs(),
+            )?;
         Ok(MemoryGovernanceJobFailReport { job })
     }
 
@@ -1379,8 +1414,9 @@ impl MemoryRuntime {
             &conversation_id,
             "reconciliation-scope",
         )?;
-        let before_semantic_index =
-            read_governance_scope_index(store_platform, &semantic_scope_identity.scope_id())?;
+        let before_semantic_index = store_platform
+            .governance_store()
+            .read_scope_index(&semantic_scope_identity.scope_id())?;
         let semantic_existing_cursor = before_semantic_index
             .as_ref()
             .and_then(|index| index.reconciliation_cursor(&conversation_id));
@@ -1416,10 +1452,12 @@ impl MemoryRuntime {
                 semantic_cursor.as_deref(),
                 request.limit,
             )?;
-        let before_procedural_index = read_procedural_feedback_scope_index(
-            store_platform,
-            &procedural_scope_identity.scope_id(),
-        )?;
+        let before_procedural_index = store_platform.storage().with_snapshot(|snap| {
+            crate::runtime::procedural_store::feedback_common::read_scope_index_in_snapshot(
+                snap,
+                &procedural_scope_identity.scope_id(),
+            )
+        })?;
         let procedural_existing_cursor = before_procedural_index
             .as_ref()
             .and_then(|index| index.reconciliation_cursor(&conversation_id));
@@ -1488,15 +1526,16 @@ impl MemoryRuntime {
             })
             .collect::<Result<Vec<_>>>()?;
         let semantic_created = if let Some(cursor_source) = semantic_page.turns.last() {
-            reconcile_governance_intents(
-                store_platform,
-                self.memory_write_transaction_scope()
-                    .with_conversation(conversation_id.clone()),
-                &self.runtime_budget(),
-                &semantic_jobs,
-                cursor_source,
-                now_secs,
-            )?
+            store_platform
+                .governance_store()
+                .reconcile_governance_intents(
+                    self.memory_write_transaction_scope()
+                        .with_conversation(conversation_id.clone()),
+                    &self.runtime_budget(),
+                    &semantic_jobs,
+                    cursor_source,
+                    now_secs,
+                )?
         } else {
             0
         };
@@ -1514,9 +1553,10 @@ impl MemoryRuntime {
             }
         }
         let procedural_created = if let Some(last) = procedural_page.turns.last() {
-            reconcile_procedural_feedback_intents(
-                store_platform,
-                self.memory_write_transaction_scope()
+            crate::runtime::procedural_store::job_lifecycle::reconcile_procedural_feedback_intents(
+                store_platform.storage(),
+                &self
+                    .memory_write_transaction_scope()
                     .with_conversation(conversation_id.clone()),
                 &self.runtime_budget(),
                 &procedural_scope_identity,
@@ -1564,9 +1604,12 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceJobStatusReport> {
         self.ensure_visible("inspect.governance_job", self.capabilities.inspection)?;
         let store_platform = &self.config.store_platform;
-        let job = read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
-            Error::not_found("post_turn_governance_status", "governance job not found")
-        })?;
+        let job = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
+                Error::not_found("post_turn_governance_status", "governance job not found")
+            })?;
         self.validate_governance_job_runtime_scope(&job)?;
         Ok(MemoryGovernanceJobStatusReport { job })
     }
@@ -1587,18 +1630,15 @@ impl MemoryRuntime {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         reject_legacy_governance_queue(self.config.platform.as_ref())?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_claim", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
         self.ensure_governance_transcript_claimable(store_platform, &before)?;
-        let scope = self
-            .memory_write_transaction_scope()
-            .with_conversation(before.identity.conversation_id.clone());
-        let job = claim_governance_job(
-            store_platform,
-            scope,
+        let job = store_platform.governance_store().claim_governance_job(
             &self.runtime_budget(),
             &before.job_id,
             &request.lease_owner,
@@ -1628,15 +1668,14 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_retry", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
-        let job = retry_governance_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
+        let job = store_platform.governance_store().retry_governance_job(
             &self.runtime_budget(),
             &before.job_id,
             &request.lease_owner,
@@ -1657,22 +1696,23 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceJobRenewReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_renew", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
-        let job = renew_governance_job_lease(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
-            &self.runtime_budget(),
-            &before.job_id,
-            &request.lease_owner,
-            request.lease_epoch,
-            request.lease_until,
-            self.config.clock.now_secs(),
-        )?;
+        let job = store_platform
+            .governance_store()
+            .renew_governance_job_lease(
+                &self.runtime_budget(),
+                &before.job_id,
+                &request.lease_owner,
+                request.lease_epoch,
+                request.lease_until,
+                self.config.clock.now_secs(),
+            )?;
         Ok(MemoryGovernanceJobRenewReport { job })
     }
 }

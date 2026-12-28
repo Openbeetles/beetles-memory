@@ -934,7 +934,7 @@ pub(super) fn transcript_redaction_reasons(
     reasons
 }
 
-pub(super) use crate::store_internal::transcript_window::{
+pub(super) use crate::runtime::transcript_store::message_index::{
     redacted_transcript_slice_to_session_messages, session_message_from_transcript_message,
 };
 
@@ -998,7 +998,7 @@ pub(super) fn plan_private_garden_derived_memory_ref_mutations(
     turn: &CanonicalTurnDelta,
     manifest: &[PrivateGardenGovernanceManifestEntry],
     now_secs: u64,
-) -> Result<Vec<StoreMutation>> {
+) -> Result<Vec<Mutation>> {
     if manifest.is_empty() {
         return Ok(Vec::new());
     }
@@ -1035,7 +1035,7 @@ pub(super) fn plan_soul_handoff_derived_memory_ref_mutations(
     subject_id: &str,
     candidates: &[MemoryWriteCandidate],
     now_secs: u64,
-) -> Result<Vec<StoreMutation>> {
+) -> Result<Vec<Mutation>> {
     let mut mutations = Vec::new();
     for candidate in candidates {
         let target = candidate.governed_target().unwrap_or(&candidate.target);
@@ -1071,7 +1071,7 @@ pub(super) fn candidate_derived_memory_ref_mutation(
     subject_id: &str,
     source: TranscriptEvidenceRef,
     now_secs: u64,
-) -> Result<StoreMutation> {
+) -> Result<Mutation> {
     let key = ConversationKey::new(
         source.memory_space_id.clone(),
         source.channel_id.clone(),
@@ -1086,15 +1086,12 @@ pub(super) fn candidate_derived_memory_ref_mutation(
     };
     validate_planned_derived_ref_matches_key(&key, &derived)?;
     let record_key = transcript_derived_ref_storage_key(&key, subject_id, &derived)?;
-    Ok(StoreMutation::PutJson {
+    Ok(Mutation::PutJson {
         namespace: "conversation_transcript_derived_ref".to_string(),
-        key: record_key.clone(),
+        key: record_key,
         value: serde_json::to_value(&derived).map_err(|error| {
             Error::config("conversation_transcript_derived_ref", error.to_string())
         })?,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: "conversation_transcript_derived_ref".to_string(),
-        record_key,
     })
 }
 
@@ -1131,7 +1128,11 @@ pub(super) fn transcript_derived_ref_storage_key(
     mounted_subject_id: &str,
     derived: &DerivedMemoryRef,
 ) -> Result<String> {
-    crate::store_internal::transcript_derived_ref_storage_key(key, mounted_subject_id, derived)
+    crate::runtime::transcript_store::keys::transcript_derived_ref_storage_key(
+        key,
+        mounted_subject_id,
+        derived,
+    )
 }
 
 pub(super) fn memory_write_transaction_report(
@@ -1159,8 +1160,8 @@ pub(super) fn memory_write_transaction_report(
 pub(super) struct MemoryLongTermExtractionTransactionPlan {
     pub(super) changed: usize,
     pub(super) shared_fact_governance: Option<SharedMemoryWriteOutcome>,
-    pub(super) mutations: Vec<StoreMutation>,
-    pub(super) preconditions: Vec<StoreJsonPrecondition>,
+    pub(super) mutations: Vec<Mutation>,
+    pub(super) preconditions: Vec<Precondition>,
 }
 
 pub(super) struct LongTermMemoryRefreshTransactionContext<'a> {
@@ -1491,10 +1492,9 @@ mod persisted_revision_tests {
             GovernedEvidenceDocument, LongTermMemoryEntry, MaterializedLongTermRecallState,
             MemoryFacetIndexDoc, PlanningLongTermVersionIntent,
         };
-        use crate::store_internal::recall_read::{
-            MaterializedAgentToolExperienceScopeClosure, MaterializedLongTermOwnerClosure,
-            MaterializedRuntimeSkillScopeClosure,
-        };
+        use crate::runtime::recall_store::long_term::MaterializedLongTermOwnerClosure;
+        use crate::runtime::recall_store::procedural::MaterializedAgentToolExperienceScopeClosure;
+        use crate::runtime::recall_store::runtime_skills::MaterializedRuntimeSkillScopeClosure;
 
         // Xtensa 12-bit movi signed immediate ceiling is 2047 bytes; BTreeMap
         // InternalNode packs 11 keys + 11 values inline before `edges`, so
@@ -1513,7 +1513,7 @@ mod persisted_revision_tests {
 
 #[derive(Default)]
 pub(super) struct PlanningLongTermState {
-    pub(super) source_preconditions: Vec<StoreJsonPrecondition>,
+    pub(super) source_preconditions: Vec<Precondition>,
     pub(super) factual_authorities: BTreeMap<String, Vec<TranscriptEvidenceRef>>,
     pub(super) changes: BTreeMap<String, PlanningLongTermVersionIntent>,
     pub(super) read_set: BTreeMap<String, Option<Box<LongTermMemoryEntry>>>,

@@ -246,7 +246,8 @@ pub(crate) fn ensure_binding_snapshot(
     snapshot: &PostTurnGovernanceBindingSnapshotV1,
     now_secs: u64,
 ) -> Result<PostTurnGovernanceBindingSnapshotV1> {
-    runtime_budget.validate_for_admission(now_secs)?;
+    runtime_budget
+        .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
     snapshot.validate()?;
     let key = snapshot.storage_key();
 

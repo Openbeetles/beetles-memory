@@ -1,6 +1,6 @@
 //! The recipient index is a locator, never an authorization cache.
 use super::*;
-use crate::{store_internal::StorePlatform, MemoryRecallRequest, MemoryRecallTemporalOperation};
+use crate::{MemoryRecallRequest, MemoryRecallTemporalOperation, StorePlatform};
 use std::collections::BTreeMap;
 
 pub(crate) const INDEX_PREFIX: &str = "fact-reader:";

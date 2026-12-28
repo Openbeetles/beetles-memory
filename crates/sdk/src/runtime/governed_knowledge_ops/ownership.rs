@@ -348,7 +348,7 @@ impl MemoryRuntime {
         budget: &bm_core::budget::RuntimeBudgetReport,
         mutations: &[MemoryEvidenceDocumentMutation],
         existing: &BTreeMap<String, GovernedEvidenceDocument>,
-    ) -> Result<Vec<StoreJsonPrecondition>> {
+    ) -> Result<Vec<Precondition>> {
         let space = &self.config.memory_space_id;
         let mut excluded = BTreeSet::new();
         let mut predecessor_keys = BTreeSet::new();
@@ -410,6 +410,7 @@ impl MemoryRuntime {
         }
         if !predecessor_keys.is_empty()
             && !store
+                .recall_store()
                 .read_governed_evidence_owners_by_keys(
                     budget,
                     &predecessor_keys.into_iter().collect::<Vec<_>>(),
@@ -428,7 +429,6 @@ impl MemoryRuntime {
         let mut rows = store
             .read_json_docs_by_keys(ns, &keys)?
             .into_iter()
-            .map(|d| (d.key, d.value))
             .collect::<BTreeMap<_, _>>();
         for key in keys {
             let value = rows.remove(&key);

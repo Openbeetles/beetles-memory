@@ -16,6 +16,8 @@ pub(crate) mod types;
 #[cfg(all(feature = "sqlite-store", windows))]
 mod private_dir_windows;
 #[cfg(feature = "sqlite-store")]
+mod runtime_ops;
+#[cfg(feature = "sqlite-store")]
 pub(crate) mod staging;
 #[cfg(feature = "sqlite-store")]
 mod staging_lease;
@@ -52,9 +54,11 @@ pub(crate) use stream_export::export_memory_space_stream_impl;
 pub(crate) use stream_import::{
     import_memory_space_stream, restore_memory_space_stream_to_new_sqlite,
 };
+#[cfg(feature = "sqlite-store")]
+pub use types::MemorySpaceArchiveStreamReport;
 #[allow(unused_imports)]
 pub(crate) use types::{
     build_v37_archive_root, decode_verified_archive, encode_verified_archive,
     CleanArchiveExportReport, CleanArchiveImportReport, CleanArchiveStreamReport,
-    CleanScopedArchive, MemorySpaceArchiveStreamReport,
+    CleanScopedArchive,
 };

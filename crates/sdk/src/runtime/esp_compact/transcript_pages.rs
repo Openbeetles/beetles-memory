@@ -7,7 +7,7 @@ use super::store::CompactMutation;
 use super::transcript_head::{Head, NS_ORDER, NS_SCOPE};
 use super::turn_transcript_ops::{NS_TX_ATTR, NS_TX_CONV};
 use super::MemoryRuntime;
-use crate::store_internal::transcript_cursor::*;
+use crate::runtime::transcript_store::cursor::*;
 use crate::{MemoryConversationListRequest, MemoryOperationVisibility};
 use bm_core::memory::{
     ConversationCatalogEntry, ConversationCatalogPage, ConversationKey, ConversationMeta,

@@ -2,7 +2,8 @@
 #![allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
 
-use crate::store_internal::{StoreMutationBudgetReport, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+use crate::storage::error::StoreMutationBudgetReport;
+use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 
 use bm_core::memory::IngressKind;
 
@@ -158,7 +159,6 @@ pub use self::governance_and_soul_ops::MemorySpaceImportReport;
 pub use self::governance_and_soul_ops::MemorySpaceImportRequest;
 pub use self::governance_and_soul_ops::MemorySpacePrivateMaterialPolicy;
 pub use self::governance_and_soul_ops::MemorySpaceProjectionScope;
-pub(crate) use self::governance_and_soul_ops::MemorySpaceScope;
 pub use self::governance_and_soul_ops::MemoryTranscriptActivityReport;
 pub use self::governance_and_soul_ops::MemoryTranscriptActivityRequest;
 pub use self::governance_and_soul_ops::MemoryTranscriptAttrWriteReport;

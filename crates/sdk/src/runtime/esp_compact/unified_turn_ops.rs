@@ -15,8 +15,8 @@ use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
 use crate::ops::{V32AppendTurnItemsReport, V32BeginTurnReport};
-use crate::store_internal::event::MemoryStoreEventKind;
-use crate::store_internal::mutation::StoreMutationBatchReport;
+use crate::storage::error::StoreMutationBatchReport;
+use crate::storage::types::MemoryStoreEventKind;
 
 use super::compact_turn_doc::{
     into_turn_record_boxed, put_stored_turn_boxed, CompactStoredTurnV1, CompactTurnBodyV1,

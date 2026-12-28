@@ -1,7 +1,6 @@
 use bm_sdk::{
-    default_agent_subject_id, GovernedRuntimeSkillWriteInput, MemoryPrivacyClass,
-    MemoryStoreHandle, ProfileId, RuntimeSkillCreationRef, RuntimeSkillOwningScope,
-    RuntimeSkillWrite, StoreBackendConfig,
+    default_agent_subject_id, GovernedRuntimeSkillWriteInput, MemoryPrivacyClass, ProfileId,
+    RuntimeSkillCreationRef, RuntimeSkillOwningScope, RuntimeSkillWrite, StoreBackendConfig,
 };
 
 use crate::{
@@ -16,7 +15,7 @@ pub struct MemoryHarnessReport {
 }
 
 pub fn build_sdk_memory_harness_fixture(profile: ProfileId) -> bm_core::Result<ReplayFixture> {
-    let platform = MemoryStoreHandle::open_in_memory(StoreBackendConfig::in_memory(profile)?)?;
+    let platform = crate::runner::open_replay_store(StoreBackendConfig::in_memory(profile)?)?;
     let config = ReplayRunnerConfig::for_backend(platform.config().clone())?;
     // A replay fixture captures one prepared Store incarnation, including its
     // randomly generated protected authority, before any backend executes it.

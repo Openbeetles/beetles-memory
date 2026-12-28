@@ -361,12 +361,6 @@ pub struct MemoryTranscriptExportReport {
     pub lifecycle_report: RuntimeLifecycleReport,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MemorySpaceScope {
-    pub memory_space_id: String,
-    pub mounted_subject_id: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryArchiveScope {
@@ -838,20 +832,24 @@ impl MemorySpaceArchive {
 
     pub fn contains_json_namespace(&self, namespace: &str) -> bool {
         self.snapshot
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == namespace)
+            .json
+            .get(namespace)
+            .is_some_and(|docs| !docs.is_empty())
     }
 
     pub fn contains_json_address(&self, namespace: &str, key: &str) -> bool {
         self.snapshot
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == namespace && doc.key == key)
+            .json
+            .get(namespace)
+            .is_some_and(|docs| docs.contains_key(key))
     }
 
     pub fn json_doc_count(&self) -> usize {
-        self.snapshot.json_docs.len()
+        self.snapshot
+            .json
+            .values()
+            .map(std::collections::BTreeMap::len)
+            .sum()
     }
 
     pub fn contains_event_plane(&self, plane: &str) -> bool {

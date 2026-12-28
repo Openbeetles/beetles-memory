@@ -200,7 +200,8 @@ impl GovernanceStore {
         cursor_source: &TranscriptTurnRecord,
         now_secs: u64,
     ) -> Result<usize> {
-        runtime_budget.validate_for_admission(now_secs)?;
+        runtime_budget
+            .validate_for_admission(crate::runtime::scoped_adapters::current_unix_secs().max(1))?;
         let identity = PostTurnGovernanceIdentityV2::new(
             &scope.memory_space_id,
             &scope.subject_id,

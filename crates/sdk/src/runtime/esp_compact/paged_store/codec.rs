@@ -103,7 +103,7 @@ impl Root {
     pub fn encode(self) -> Vec<u8> {
         let mut out = Vec::with_capacity(ROOT_SIZE);
         out.extend_from_slice(ROOT_MAGIC);
-        out.extend_from_slice(&crate::store_internal::manifest::STORE_SCHEMA_VERSION.to_be_bytes());
+        out.extend_from_slice(&crate::storage::schema::STORE_SCHEMA_VERSION.to_be_bytes());
         out.extend_from_slice(&self.binding);
         out.extend_from_slice(&self.incarnation);
         out.extend_from_slice(&self.generation.to_be_bytes());
@@ -118,7 +118,7 @@ impl Root {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut input = checked(bytes)?;
         if take(&mut input, 4)? != ROOT_MAGIC
-            || read_u32(&mut input)? != crate::store_internal::manifest::STORE_SCHEMA_VERSION
+            || read_u32(&mut input)? != crate::storage::schema::STORE_SCHEMA_VERSION
         {
             return Err(corrupt("unsupported_page_root"));
         }

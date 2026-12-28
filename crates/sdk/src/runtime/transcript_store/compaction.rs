@@ -270,7 +270,10 @@ pub(crate) fn visible_compaction_with_reader(
     visual: bool,
     as_of: Option<u64>,
     read_json: &mut dyn FnMut(&str, &str) -> Result<Option<Value>>,
-    mut check_visual_authority: impl FnMut(&PerceptionEpisodeSourceRef) -> Result<bool>,
+    mut check_visual_authority: impl FnMut(
+        &mut dyn FnMut(&str, &str) -> Result<Option<Value>>,
+        &PerceptionEpisodeSourceRef,
+    ) -> Result<bool>,
 ) -> Result<Option<StoredCheckpoint>> {
     let subject = scope.mounted().subject_id.as_str();
     let Some(row) = stored_compaction_with_reader(key, subject, read_json)? else {
@@ -307,7 +310,7 @@ pub(crate) fn visible_compaction_with_reader(
         return Ok(None);
     }
     for source in &row.visual_sources {
-        if !visual || !check_visual_authority(&source.source)? {
+        if !visual || !check_visual_authority(read_json, &source.source)? {
             return Ok(None);
         }
     }

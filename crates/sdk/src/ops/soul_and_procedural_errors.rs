@@ -175,7 +175,7 @@ impl ProceduralLearningSdkError {
             })
         };
         let (key, disposition) = match error {
-            error if error.stage() == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {
+            error if error.stage() == crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE => {
                 (Key::BudgetExceeded, Disposition::CapacityRejected)
             }
             Error::Other { source, .. } => {

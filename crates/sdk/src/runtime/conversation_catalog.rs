@@ -208,17 +208,17 @@ impl MemoryRuntime {
                 })
                 .collect();
             let docs = store_platform.read_json_docs_by_keys(
-                crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                crate::storage::schema::CONVERSATION_META_NAMESPACE,
                 &meta_keys,
             )?;
             let mut by_key: std::collections::BTreeMap<String, bm_core::memory::ConversationMeta> =
                 std::collections::BTreeMap::new();
-            for doc in docs {
+            for (key, value) in docs {
                 let meta: bm_core::memory::ConversationMeta =
-                    bm_core::compact_runtime::json::from_value(doc.value).map_err(|error| {
+                    bm_core::compact_runtime::json::from_value(value).map_err(|error| {
                         Error::config("query.transcript.catalog", error.to_string())
                     })?;
-                by_key.insert(doc.key, meta);
+                by_key.insert(key, meta);
             }
             for (entry, meta_key) in conversations.iter_mut().zip(meta_keys.iter()) {
                 if let Some(meta) = by_key.get(meta_key) {
@@ -234,13 +234,8 @@ impl MemoryRuntime {
                     entry.title = meta.title.clone();
                     if let Some(active) = &meta.active_turn_id {
                         let header = store_platform
-                            .v32_read_turn_items_page(
-                                mounted_subject_id,
-                                &entry.key,
-                                active,
-                                None,
-                                0,
-                            )?
+                            .transcript_store()
+                            .read_turn_items_page(mounted_subject_id, &entry.key, active, None, 0)?
                             .header;
                         if scope.permits_turn_header(&header) {
                             entry.active_turn_id = Some(active.clone());
@@ -255,13 +250,15 @@ impl MemoryRuntime {
             let store_platform = &self.config.store_platform;
             let existing_keys: std::collections::BTreeSet<String> =
                 conversations.iter().map(|e| e.key.storage_key()).collect();
-            let metas = store_platform.v32_list_blank_conversation_metas(
-                &scope,
-                &self.config.memory_space_id,
-                query.channel_id.as_deref(),
-                include_archived,
-                query.limit.saturating_sub(conversations.len()),
-            )?;
+            let metas = store_platform
+                .transcript_store()
+                .list_blank_conversation_metas(
+                    &scope,
+                    &self.config.memory_space_id,
+                    query.channel_id.as_deref(),
+                    include_archived,
+                    query.limit.saturating_sub(conversations.len()),
+                )?;
             for meta in metas {
                 if existing_keys.contains(&meta.key.storage_key()) {
                     continue;

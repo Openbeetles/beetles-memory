@@ -345,7 +345,7 @@ pub(super) fn render_governed_subject_soul_summary(
 }
 
 impl MemoryRuntime {
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub fn replay_harness(&self) -> crate::store::ReplayStoreHarness<'_> {
         crate::store::ReplayStoreHarness::new(&self.config.store_platform)
     }
@@ -542,7 +542,7 @@ impl MemoryRuntime {
             },
             operation,
         )?;
-        if read.receipt.state_digest.trim().is_empty() {
+        if read.snapshot_state_digest.trim().is_empty() {
             return Err(subject_soul_sdk_error(
                 operation,
                 SubjectSoulLifecycleErrorKey::RepairRequired,
@@ -570,7 +570,7 @@ impl MemoryRuntime {
                 ),
                 soul_material_digest,
                 relationship_source_digest: None,
-                immutable_read_state_digest: read.receipt.state_digest,
+                immutable_read_state_digest: read.snapshot_state_digest,
             });
         };
         self.ensure_relationship_source_membership(
@@ -656,7 +656,7 @@ impl MemoryRuntime {
             governed_text,
             soul_material_digest,
             relationship_source_digest: Some(source.content_digest),
-            immutable_read_state_digest: read.receipt.state_digest,
+            immutable_read_state_digest: read.snapshot_state_digest,
         })
     }
 
@@ -690,6 +690,7 @@ impl MemoryRuntime {
         })?;
         let store = &self.config.store_platform;
         store
+            .soul_store()
             .read_verified_subject_soul(
                 &self.config.memory_space_id,
                 &soul_id,
@@ -1056,6 +1057,7 @@ impl MemoryRuntime {
                     })?;
                 let runtime_budget = self.runtime_budget();
                 if let Some(report) = store
+                    .soul_store()
                     .preflight_subject_soul_operation(&identity, &intent_digest, &runtime_budget)
                     .map_err(|error| map_subject_soul_store_failure(operation, error))?
                 {
@@ -1064,20 +1066,18 @@ impl MemoryRuntime {
                 Some((identity, intent_digest, runtime_budget))
             }
         };
-        let certificate = store.subject_soul_open_closure_certificate();
-        if !certificate.proves_zero_artifacts(
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.soul_id,
-        ) {
-            return Err(subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::AlreadyInitialized,
-                SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            ));
-        }
+        let closure_certificate_digest = store
+            .soul_store()
+            .verify_pristine_absent_soul(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)
+            .map_err(|_| {
+                subject_soul_sdk_error(
+                    operation,
+                    SubjectSoulLifecycleErrorKey::AlreadyInitialized,
+                    SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
+                )
+            })?;
         let expected_state = SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: certificate.digest().to_string(),
+            closure_certificate_digest,
         };
         let revision_addresses = match &intent {
             SubjectSoulProvisionIntentV1::Unseeded => None,
@@ -1147,28 +1147,15 @@ impl MemoryRuntime {
                 SoulGovernanceSdkErrorDisposition::RepairRequired,
             ));
         }
-        let actor_subject_id = identity.actor_subject_id().to_string();
-        let operation_plan = StoreMutationOperationPlan::new(
-            identity.clone(),
-            canonical_mor_intent_digest_from_core_digest(&intent_digest).map_err(|_| {
-                subject_soul_sdk_error(
-                    operation,
-                    SubjectSoulLifecycleErrorKey::RepairRequired,
-                    SoulGovernanceSdkErrorDisposition::RepairRequired,
-                )
-            })?,
-            MemoryMutationEffect::Changed,
-            5,
-            &actor_subject_id,
-            planned_at,
-        )
-        .map_err(|_| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let transaction_id = {
+            let mut h = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
+                "memory_mutation_operation_tx_v1",
+            );
+            h.write_str(&identity.storage_key());
+            h.write_str(&intent_digest);
+            h.write_str(identity.actor_subject_id());
+            format!("sha256:{}", h.finish_hex64())
+        };
         let scope_key =
             subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)
                 .map_err(|_| {
@@ -1183,7 +1170,7 @@ impl MemoryRuntime {
         let event = MemoryStoreEvent::new(
             &event_id,
             MemoryStoreEventKind::MemoryControl,
-            scope.clone(),
+            scope,
             planned_at,
         )
         .with_plane(SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE)
@@ -1236,10 +1223,7 @@ impl MemoryRuntime {
         ];
         let mut mutations = Vec::with_capacity(6);
         for (namespace, key, value) in puts {
-            mutations.push(StoreMutation::PutJson {
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: namespace.clone(),
-                record_key: key.clone(),
+            mutations.push(Mutation::PutJson {
                 namespace,
                 key,
                 value: value.map_err(|_| {
@@ -1251,39 +1235,32 @@ impl MemoryRuntime {
                 })?,
             });
         }
-        mutations.push(StoreMutation::AppendEvent {
-            event: Box::new(event),
-        });
+        mutations.push(Mutation::AppendEvent(event));
         let preconditions = vec![
-            StoreJsonPrecondition::Absent {
+            Precondition::JsonAbsent {
                 namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
                 key: scope_key.clone(),
             },
-            StoreJsonPrecondition::Absent {
+            Precondition::JsonAbsent {
                 namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(),
                 key: scope_key,
             },
-            StoreJsonPrecondition::Absent {
+            Precondition::JsonAbsent {
                 namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.to_string(),
                 key: material_key,
             },
-            StoreJsonPrecondition::Absent {
+            Precondition::JsonAbsent {
                 namespace: core_document.namespace.clone(),
                 key: core_document.physical_key.clone(),
             },
-            StoreJsonPrecondition::Absent {
+            Precondition::JsonAbsent {
                 namespace: revision_ledger_document.namespace.clone(),
                 key: revision_ledger_document.physical_key.clone(),
             },
         ];
-        let batch = StoreMutationBatch {
-            transaction_id: operation_plan.transaction_id().to_string(),
-            operation: "subject_soul.provision".to_string(),
-            scope,
-            mutations,
-        };
         let store_plan = SubjectSoulStoreMutationPlan::new(
-            &intent_digest,
+            identity,
+            transaction_id,
             &intent_digest,
             expected_state,
             SubjectSoulStorePostImage {
@@ -1295,20 +1272,20 @@ impl MemoryRuntime {
                 current_ledger: Some(*revision_ledger),
                 current_ledger_document: Some(*revision_ledger_document),
             },
-            batch,
+            crate::storage::types::WritePrivilege::SoulGovernance,
             preconditions,
-            operation_plan,
+            mutations,
+            Vec::new(),
+            Vec::new(),
+            planned_at,
         )
         .map_err(|error| map_subject_soul_store_failure(operation, error))?;
         let outcome = store
-            .commit_subject_soul_mutation_with_runtime_budget(store_plan, &runtime_budget)
+            .commit_subject_soul_mutation_governed(store_plan, &runtime_budget)
             .map_err(|error| map_subject_soul_store_failure(operation, error))?;
         if outcome.learning_work_enqueued() {
             self.notify_learning_wake_sinks();
         }
-        match outcome {
-            SubjectSoulStoreMutationOutcome::Committed { result, .. }
-            | SubjectSoulStoreMutationOutcome::Replayed { result, .. } => Ok(result),
-        }
+        Ok(outcome.report)
     }
 }

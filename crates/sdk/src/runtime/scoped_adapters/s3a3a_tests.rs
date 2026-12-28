@@ -1583,3 +1583,102 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
         "expected dangling visual source rejection when touching head, got: {res_err}"
     );
 }
+
+#[test]
+fn visual_turn_without_intake_authority_enforces_observed_turn_count_cas() {
+    let space = "space:f2-visual-cas";
+    let subject = "agent:f2-visual-cas";
+    let p = open_mem_platform();
+    let scope = sample_scope(space, subject);
+    let key = ConversationKey::new(space, "cli", "chat-f2").unwrap();
+    let now = current_unix_secs().max(2_000);
+    let make_record = |turn_id: &str, seq: u64| {
+        let delta = CanonicalTurnDelta {
+            turn_id: turn_id.into(),
+            conversation: ConversationScope {
+                channel: "cli".into(),
+                chat_id: "chat-f2".into(),
+                conversation_id: Some("chat-f2".into()),
+            },
+            subject: subject.into(),
+            delivery_status: MemoryTurnDeliveryStatus::Delivered,
+            source: MemoryTurnSource {
+                ingress: IngressKind::User,
+                channel: "cli".into(),
+                provider: None,
+                protocol: MemoryTurnProtocol::Native,
+                endpoint: None,
+                model_alias: None,
+                model_resolved: None,
+                request_id: None,
+                client_conversation_hint: None,
+            },
+            actor: None,
+            input_messages: vec![TranscriptInputMessage::user(format!("u-{seq}"))],
+            assistant_messages: vec![TranscriptAssistantMessage::complete(
+                TranscriptInputMessage::assistant(format!("a-{seq}")),
+            )],
+            tool_observations: Vec::new(),
+            external_content_used: false,
+            candidate_ids: Vec::new(),
+        };
+        let mut rec = TranscriptTurnRecord::from_delta_with_learning_evidence(
+            &key,
+            seq,
+            &delta,
+            Vec::new(),
+            None,
+            now + seq,
+        )
+        .unwrap();
+        rec.source_scope = Some(Box::new(scope.clone()));
+        rec
+    };
+
+    let t1 = make_record("turn-f2-1", 1);
+    let intent1 = bm_core::memory::CanonicalTurnAppendIntent {
+        transcript: TranscriptAppendIntent {
+            record: t1,
+            conversation_alias: None,
+        },
+        observed_turn_count: 0,
+    };
+    let mut noop_hook =
+        |_snap: &dyn crate::storage::backend::StorageSnapshot| Ok((Vec::new(), Vec::new()));
+    p.append_authorized_canonical_turn_with_proof_and_perception(
+        &intent1,
+        None,
+        Vec::new(),
+        Some(&mut noop_hook),
+    )
+    .expect("first visual turn with exact observed_turn_count=0 commits");
+
+    let t2 = make_record("turn-f2-2", 2);
+    let stale_intent = bm_core::memory::CanonicalTurnAppendIntent {
+        transcript: TranscriptAppendIntent {
+            record: t2,
+            conversation_alias: None,
+        },
+        observed_turn_count: 0,
+    };
+    let mut stale_hook =
+        |_snap: &dyn crate::storage::backend::StorageSnapshot| Ok((Vec::new(), Vec::new()));
+    let err = p
+        .append_authorized_canonical_turn_with_proof_and_perception(
+            &stale_intent,
+            None,
+            Vec::new(),
+            Some(&mut stale_hook),
+        )
+        .expect_err("visual turn without intake authority must reject stale observed_turn_count");
+    assert!(
+        matches!(
+            err,
+            bm_core::Error::Conflict {
+                stage: "canonical_turn_intake",
+                ..
+            }
+        ),
+        "expected canonical_turn_intake conflict, got: {err:?}"
+    );
+}

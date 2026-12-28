@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use bm_core::budget::{RuntimeBudgetAuthority, RuntimeBudgetReport};
 use bm_core::Result;
 
-use crate::store_internal::storage_io::EmbeddedStorageIo;
+use crate::storage::embedded::storage_io::EmbeddedStorageIo;
 use crate::{StoreBackendConfig, StoreMountMode, StoreRepairReport};
 use codec::*;
 

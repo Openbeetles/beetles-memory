@@ -9,7 +9,7 @@ use bm_core::memory::{
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(feature = "target-esp"))]
-use crate::store_internal::perception::PerceptionTurnEpisodeIntakeV1;
+use crate::runtime::perception_store::PerceptionTurnEpisodeIntakeV1;
 
 #[cfg(not(feature = "target-esp"))]
 pub(crate) type VisualTurnEpisodeCandidates = (

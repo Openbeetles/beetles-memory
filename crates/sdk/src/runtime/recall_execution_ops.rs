@@ -89,9 +89,9 @@ impl MemoryRuntime {
                 &owner_plan.preconditions,
             )?;
             mutations.extend(owner_plan.mutations);
-            merge_json_preconditions(&mut preconditions, owner_plan.preconditions)?;
+            merge_all_preconditions(&mut preconditions, owner_plan.preconditions)?;
             mutations.extend(facet_plan.mutations);
-            merge_json_preconditions(&mut preconditions, facet_plan.preconditions)?;
+            merge_all_preconditions(&mut preconditions, facet_plan.preconditions)?;
             Some(plan.outcome)
         };
         let long_term_changed = shared_fact_governance
@@ -117,7 +117,6 @@ impl MemoryRuntime {
             plan: MemoryStoreMutationPlan {
                 mutations,
                 preconditions,
-                blob_preconditions: Vec::new(),
             },
             changed_count: changed,
         };
@@ -196,7 +195,7 @@ impl MemoryRuntime {
             }
         };
         let scope_ids = self.governed_evidence_facet_scope_ids();
-        let max_entries = crate::store_internal::StoreCapacityBudget::from_runtime_budget(
+        let max_entries = crate::storage::config::StoreCapacityBudget::from_runtime_budget(
             self.runtime_budget().store_budget,
         )
         .kv_max_entries;
@@ -208,13 +207,13 @@ impl MemoryRuntime {
                 &subject_id,
             )?;
             let Some(raw_manifest) = read_view.json_value(
-                crate::store_internal::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+                crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
                 &manifest_key,
             ) else {
                 continue;
             };
             let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
-                crate::store_internal::GovernedEvidenceSourceClaimManifest,
+                GovernedEvidenceSourceClaimManifest,
             >(raw_manifest.clone()) else {
                 return Ok(GovernedRequiredPremiseGate::Blocked {
                     decision_ref: "evidence_corrupt:manifest".to_string(),
@@ -420,8 +419,8 @@ impl MemoryRuntime {
             store
                 .read_json_docs_by_keys(MEMORY_FACET_INDEX_NAMESPACE, &governed_ids)?
                 .into_iter()
-                .filter_map(|doc| {
-                    serde_json::from_value::<MemoryFacetIndexDoc>(doc.value)
+                .filter_map(|(_, value)| {
+                    serde_json::from_value::<MemoryFacetIndexDoc>(value)
                         .ok()
                         .map(|facet| (facet.owner_ref.clone(), facet))
                 })
@@ -881,13 +880,13 @@ impl MemoryRuntime {
 
     pub(super) fn plan_long_term_facet_index_mutations_for_store_mutations(
         &self,
-        long_term_mutations: &[StoreMutation],
-        preconditions: &[StoreJsonPrecondition],
+        long_term_mutations: &[Mutation],
+        preconditions: &[Precondition],
     ) -> Result<MemoryStoreMutationPlan> {
         let mut changes = BTreeMap::new();
         for mutation in long_term_mutations {
             match mutation {
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
                 } if namespace == "long_term" => {
                     let entry = serde_json::from_value::<LongTermMemoryEntry>(value.clone())
@@ -902,9 +901,11 @@ impl MemoryRuntime {
                         Some(Box::new(self.long_term_facet_index_doc(&entry)?)),
                     );
                 }
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
-                } if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
+                } if namespace
+                    == crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
+                {
                     let material =
                         serde_json::from_value::<LongTermMemoryVersionMaterial>(value.clone())
                             .map_err(|error| {
@@ -916,22 +917,19 @@ impl MemoryRuntime {
                         Some(Box::new(self.long_term_facet_index_doc(&entry)?)),
                     );
                 }
-                StoreMutation::DeleteJson {
-                    namespace,
-                    record_key,
-                    ..
-                } if namespace == "long_term" && !record_key.trim().is_empty() => {
+                Mutation::DeleteJson { namespace, key }
+                    if namespace == "long_term" && !key.trim().is_empty() =>
+                {
                     changes.insert(
-                        GovernedMemoryOwnerRef::new(
-                            GovernedMemoryOwnerPlane::LongTerm,
-                            record_key.trim(),
-                        ),
+                        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, key.trim()),
                         None,
                     );
                 }
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
-                } if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
+                } if namespace
+                    == crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+                {
                     let head = serde_json::from_value::<LongTermMemoryHeadManifest>(value.clone())
                         .map_err(|error| {
                             Error::config("memory_facet_index_plan", error.to_string())
@@ -940,16 +938,17 @@ impl MemoryRuntime {
                         changes.insert(head.owner_ref, None);
                     }
                 }
-                StoreMutation::DeleteJson { namespace, key, .. }
-                    if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+                Mutation::DeleteJson { namespace, key }
+                    if namespace
+                        == crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
                 {
                     let value = preconditions
                         .iter()
                         .find_map(|precondition| match precondition {
-                            StoreJsonPrecondition::Exact {
+                            Precondition::JsonExact {
                                 namespace: expected_ns,
                                 key: expected_key,
-                                value,
+                                expected: value,
                             } if expected_ns == namespace && expected_key == key => Some(value),
                             _ => None,
                         })

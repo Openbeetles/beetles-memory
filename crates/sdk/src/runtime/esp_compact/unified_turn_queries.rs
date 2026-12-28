@@ -12,7 +12,7 @@ use bm_core::memory::{
 use bm_core::{Error, Result};
 
 use crate::ops::V32TransitionLifecycleReport;
-use crate::store_internal::mutation::{StoreMutationBatchReport, StoreMutationBudgetReport};
+use crate::storage::error::{StoreMutationBatchReport, StoreMutationBudgetReport};
 
 use super::compact_turn_doc::CompactStoredTurnV1;
 use super::compact_turn_items::{
@@ -43,8 +43,6 @@ impl MemoryRuntime {
         learning_enqueued: bool,
         event_ids: Vec<String>,
     ) -> StoreMutationBatchReport {
-        let cap = self.config.store.capacity();
-        let report_id = self.shared_runtime_budget().report_id.clone();
         StoreMutationBatchReport {
             transaction_id: tx_id,
             admitted: true,
@@ -55,15 +53,11 @@ impl MemoryRuntime {
             changed_blobs: 0,
             learning_work_enqueued: learning_enqueued,
             budget_report: StoreMutationBudgetReport {
-                admission_report_id: report_id,
-                sqlite: None,
+                kv_entries_after: mutations,
+                blob_bytes_after: 0,
+                event_rows_after: events,
                 in_memory: None,
-                required_events: events,
-                remaining_events: cap.event_log_max_items.saturating_sub(events),
-                required_kv_entries: mutations,
-                remaining_kv_entries: cap.kv_max_entries.saturating_sub(mutations),
-                required_blob_bytes: 0,
-                remaining_blob_bytes: 0,
+                sqlite: None,
             },
             event_ids,
         }

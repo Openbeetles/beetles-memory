@@ -35,7 +35,7 @@ use crate::ops::{
     SubjectSoulGovernedDisclosureRequestV1, SubjectSoulSdkError, SubjectSoulSdkOperation,
     SubjectSoulSdkResult,
 };
-use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind};
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind};
 
 use super::store::CompactEspStore;
 use super::MemoryRuntime;

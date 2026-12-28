@@ -16,7 +16,13 @@ use crate::runtime::perception_store::{
     PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
     PERCEPTION_TURN_TAINT_NAMESPACE,
 };
-use crate::runtime::recall_store::index::CONVERSATION_RECALL_MANIFEST_NAMESPACE;
+use crate::runtime::recall_store::index::{
+    ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, ARCHIVE_RECALL_ADDRESS_NAMESPACE,
+    CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE, CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+    TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
+};
+use crate::runtime::recall_store::manifests::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
 use crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE;
 use crate::runtime::scoped_adapters::maintenance_hook::SdkDomainMaintenanceHook;
 use crate::runtime::scoped_adapters::{current_unix_secs, ScopedStoragePlatform};
@@ -26,7 +32,8 @@ use crate::runtime::transcript_store::keys::keyring_key;
 use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
 use crate::storage::error::SqliteJournalMode;
 use crate::storage::schema::{
-    archive_blob_namespaces, lookup_blob_namespace, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    archive_blob_namespaces, lookup_blob_namespace, CONVERSATION_META_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 use crate::storage::sqlite::archive_swap::ExactScopeSwapSpec;
@@ -315,6 +322,24 @@ pub(crate) fn restore_memory_space_stream_with_guard(
     before_publish()?;
     staging.publish()?;
     Ok(report)
+}
+
+fn can_replace_in_stream_import(ns: &str) -> bool {
+    matches!(
+        ns,
+        CONVERSATION_RECALL_MANIFEST_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
+            | ARCHIVE_RECALL_ADDRESS_NAMESPACE
+            | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
+            | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
+            | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
+            | RECALL_OWNER_SCOPE_BINDING_NAMESPACE
+            | CONVERSATION_META_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+            | "conversation_transcript_attr"
+            | "conversation_transcript_derived_ref"
+    ) || is_derived_transcript_query_namespace(ns)
 }
 
 /// Imports a `BMSCOPE\x02` stream atomically into a mounted SQLite store via a private
@@ -655,6 +680,26 @@ pub(crate) fn import_memory_space_stream_with_guard(
                         return Err(Error::config_code(
                             ARCHIVE_STREAM_STAGE,
                             "unexpected_derived_mutation_in_stream_import",
+                        ));
+                    }
+                }
+            }
+
+            // Preserve changed or added live target owners in non-derived namespaces.
+            if scope.mounted_subject_id().is_some() {
+                for ((ns, k), live_val) in &live_docs {
+                    if plan.preserve_live_keys.contains(&(ns.clone(), k.clone()))
+                        || ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        || can_replace_in_stream_import(ns)
+                    {
+                        continue;
+                    }
+                    if staged_snap.get_json(ns, k)?.as_ref() != Some(live_val) {
+                        return Err(Error::conflict(
+                            ARCHIVE_STREAM_STAGE,
+                            format!(
+                                "mounted streaming import conflicts with changed target owner {ns}/{k}"
+                            ),
                         ));
                     }
                 }

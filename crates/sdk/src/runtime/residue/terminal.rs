@@ -20,6 +20,7 @@ impl SoulDelete {
         };
         let key = subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, soul_id)?;
         let current = store
+            .soul_store()
             .read_verified_subject_soul(
                 &owner.memory_space_id,
                 soul_id,
@@ -88,7 +89,7 @@ impl SoulDelete {
         writer: &StorePlatform,
         scope: StoreEventScope,
         mut plan: MemoryStoreMutationPlan,
-        mor: StoreMutationOperationPlan,
+        mor: GovernedOperationSpec,
         request: &RetiredSubjectResidueEraseRequest,
         budget: &RuntimeBudgetReport,
     ) -> Result<()> {
@@ -117,7 +118,7 @@ impl SoulDelete {
                 reason_code: confirmation.reason_code.clone(),
             },
             authority: SubjectSoulLifecycleAuthorityV1::Destructive {
-                system_actor_subject_id: mor.identity().actor_subject_id().to_owned(),
+                system_actor_subject_id: mor.identity.actor_subject_id().to_owned(),
                 human_confirmation: confirmation,
             },
         };
@@ -125,13 +126,19 @@ impl SoulDelete {
         // the exact lifecycle intent and all non-Soul effects in this batch.
         let core = subject_soul_lifecycle_intent_digest_v1(&owner, &request)
             .map_err(|_| rejected("invalid_lifecycle_intent"))?;
-        let additional_mutations = std::mem::take(&mut plan.mutations);
+        let (safe_events, additional_mutations): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut plan.mutations)
+                .into_iter()
+                .partition(|m| matches!(m, Mutation::AppendEvent(_)));
         let (protected, additional_preconditions): (Vec<_>, Vec<_>) =
             std::mem::take(&mut plan.preconditions)
                 .into_iter()
                 .partition(|p| {
-                    crate::store_internal::schema::is_subject_soul_protected_json_namespace(
-                        p.address().0,
+                    matches!(
+                        p,
+                        Precondition::JsonAbsent { namespace, .. }
+                            | Precondition::JsonExact { namespace, .. }
+                            if is_subject_soul_protected_json_namespace(namespace)
                     )
                 });
         plan.preconditions = protected;
@@ -196,6 +203,7 @@ impl SoulDelete {
                 .ok_or_else(|| rejected("missing_terminal_tombstone"))?,
             event,
         )?);
+        plan.mutations.extend(safe_events);
         let post = SubjectSoulStorePostImage {
             head: *delete.post_head,
             manifest: *delete.post_manifest,
@@ -205,28 +213,38 @@ impl SoulDelete {
             current_ledger: None,
             current_ledger_document: None,
         };
-        let batch = StoreMutationBatch {
-            scope,
-            transaction_id: mor.transaction_id().into(),
-            operation: STAGE.into(),
-            mutations: plan.mutations,
+        let Some(MemoryMutationBusinessResult::Erasure {
+            planes,
+            erased,
+            remaining,
+            ..
+        }) = mor.business_result
+        else {
+            return Err(rejected("missing_erasure_result"));
         };
-        let terminal = SubjectSoulStoreMutationPlan::new_retirement(
+        let mut terminal = SubjectSoulStoreMutationPlan::new(
+            mor.identity,
+            mor.transaction_id,
             &core,
             request.expected_state,
             post,
-            batch,
+            crate::storage::types::WritePrivilege::Retirement,
             plan.preconditions,
-            mor,
-            crate::store_internal::StoreOwnerMutationPlan {
-                mutations: additional_mutations,
-                preconditions: additional_preconditions,
-                blob_preconditions: plan.blob_preconditions,
-            },
+            plan.mutations,
+            additional_preconditions,
+            additional_mutations,
+            mor.committed_at_unix_secs,
         )
         .map_err(|e| e.into_store_error())?;
+        terminal
+            .bind_retirement_erasure_business_result(planes, erased, remaining)
+            .map_err(|e| e.into_store_error())?;
+        let terminal = terminal
+            .with_external_receipt_intent_digest(mor.intent_digest)
+            .map_err(|e| e.into_store_error())?;
         writer
-            .commit_subject_soul_mutation_with_runtime_budget(terminal, budget)
+            .with_scope(scope)
+            .commit_subject_soul_mutation_governed(terminal, budget)
             .map_err(|e| e.into_store_error())?;
         Ok(())
     }

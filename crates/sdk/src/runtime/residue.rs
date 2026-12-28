@@ -2,7 +2,7 @@
 //! same Store engine. Owner discovery yields a CAS plan, never a raw key API.
 use super::*;
 use crate::erasure::*;
-use crate::store_internal::{
+use crate::runtime::recall_store::{
     RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
 };
 use crate::MemoryStoreHandle;
@@ -27,20 +27,89 @@ fn digest<T: Serialize>(value: &T) -> Result<String> {
             .map_err(|err| Error::config(STAGE, err.to_string()))?
     ))
 }
-fn remove(ns: &str, key: String) -> StoreMutation {
-    StoreMutation::DeleteJson {
+fn canonical_precondition_json(pre: &Precondition) -> serde_json::Value {
+    match pre {
+        Precondition::JsonAbsent { namespace, key } => {
+            serde_json::json!(["json_absent", namespace, key])
+        }
+        Precondition::JsonExact {
+            namespace,
+            key,
+            expected,
+        } => serde_json::json!(["json_exact", namespace, key, expected]),
+        Precondition::JsonPrefixCount {
+            namespace,
+            prefix,
+            expected_count,
+        } => serde_json::json!(["json_prefix_count", namespace, prefix, expected_count]),
+        Precondition::BlobAbsent { namespace, key } => {
+            serde_json::json!(["blob_absent", namespace, key])
+        }
+        Precondition::BlobExactSha256 {
+            namespace,
+            key,
+            expected_sha256,
+        } => serde_json::json!([
+            "blob_exact_sha256",
+            namespace,
+            key,
+            expected_sha256.as_slice()
+        ]),
+    }
+}
+fn canonical_mutation_json(mutation: &Mutation) -> serde_json::Value {
+    match mutation {
+        Mutation::PutJson {
+            namespace,
+            key,
+            value,
+        } => serde_json::json!(["put_json", namespace, key, value]),
+        Mutation::DeleteJson { namespace, key } => {
+            serde_json::json!(["delete_json", namespace, key])
+        }
+        Mutation::DeleteJsonIfPresent { namespace, key } => {
+            serde_json::json!(["delete_json_if_present", namespace, key])
+        }
+        Mutation::PutBlob {
+            namespace,
+            key,
+            bytes,
+        } => serde_json::json!([
+            "put_blob",
+            namespace,
+            key,
+            bytes.len(),
+            crate::storage::backend::sha256_bytes(bytes).as_slice()
+        ]),
+        Mutation::DeleteBlob { namespace, key } => {
+            serde_json::json!(["delete_blob", namespace, key])
+        }
+        Mutation::DeleteBlobIfPresent { namespace, key } => {
+            serde_json::json!(["delete_blob_if_present", namespace, key])
+        }
+        Mutation::AppendEvent(ev) => serde_json::json!(["append_event", ev.event_id]),
+        Mutation::DeleteEventIfPresent { event_id } => {
+            serde_json::json!(["delete_event_if_present", event_id])
+        }
+    }
+}
+fn canonical_preconditions_json(preconditions: &[Precondition]) -> Vec<serde_json::Value> {
+    preconditions
+        .iter()
+        .map(canonical_precondition_json)
+        .collect()
+}
+fn canonical_mutations_json(mutations: &[Mutation]) -> Vec<serde_json::Value> {
+    mutations.iter().map(canonical_mutation_json).collect()
+}
+fn remove(ns: &str, key: String) -> Mutation {
+    Mutation::DeleteJson {
         namespace: ns.into(),
-        plane: ns.into(),
-        record_key: key.clone(),
         key,
-        event_kind: MemoryStoreEventKind::MemoryDelete,
     }
 }
 fn merge(plan: &mut MemoryStoreMutationPlan, extra: MemoryStoreMutationPlan) -> Result<()> {
-    merge_json_preconditions(&mut plan.preconditions, extra.preconditions)?;
-    plan.mutations.extend(extra.mutations);
-    plan.blob_preconditions.extend(extra.blob_preconditions);
-    Ok(())
+    plan.merge(extra)
 }
 fn skill_removals(
     store: &StorePlatform,
@@ -106,13 +175,12 @@ fn skill_removals(
 }
 fn capsule_removals(store: &StorePlatform) -> Result<(u64, MemoryStoreMutationPlan)> {
     let (n, changes) = store.plan_erase_capsules()?;
-    let (mutations, preconditions, blob_preconditions) = changes.into_parts();
+    let (mutations, preconditions) = changes.into_parts();
     Ok((
         n as u64,
         MemoryStoreMutationPlan {
             mutations,
             preconditions,
-            blob_preconditions,
         },
     ))
 }
@@ -123,10 +191,8 @@ struct Operation {
 }
 impl Operation {
     fn existing(&self, store: &StorePlatform) -> Result<Option<SubjectErasureReport>> {
-        let preflight =
-            StoreMutationOperationPreflight::new(self.identity.clone(), self.intent.clone())?;
         store
-            .preflight_memory_mutation_operation(&preflight)?
+            .preflight_governed_operation(&self.identity, Some(&self.intent))?
             .map(|receipt| Self::report(receipt, true))
             .transpose()
     }
@@ -156,7 +222,7 @@ impl Operation {
         erased: ResidueCounts,
         remaining: ResidueCounts,
         now: u64,
-    ) -> Result<StoreMutationOperationPlan> {
+    ) -> Result<GovernedOperationSpec> {
         let count = erased
             .total()
             .and_then(|n| usize::try_from(n).ok())
@@ -166,48 +232,51 @@ impl Operation {
         } else {
             MemoryMutationEffect::Changed
         };
-        Ok(StoreMutationOperationPlan::new(
-            self.identity.clone(),
-            &self.intent,
+        let mut h = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
+            "memory_mutation_operation_tx_v1",
+        );
+        h.write_str(&self.identity.storage_key());
+        h.write_str(&self.intent);
+        h.write_str(self.identity.actor_subject_id());
+        Ok(GovernedOperationSpec {
+            identity: self.identity.clone(),
+            intent_digest: self.intent.clone(),
+            effect_plan_digest: None,
+            transaction_id: format!("sha256:{}", h.finish_hex64()),
             effect,
-            count,
-            self.identity.actor_subject_id(),
-            now,
-        )?
-        .with_business_result(MemoryMutationBusinessResult::Erasure {
-            planes,
-            erased,
-            remaining,
-            soul_result_digest: None,
-        }))
+            committed_at_unix_secs: now,
+            business_result: Some(MemoryMutationBusinessResult::Erasure {
+                planes,
+                erased,
+                remaining,
+                soul_result_digest: None,
+            }),
+            quota: None,
+            max_receipts: None,
+            changed_count_override: Some(count as u64),
+        })
     }
     fn commit(
         &self,
         store: &StorePlatform,
         scope: StoreEventScope,
         plan: MemoryStoreMutationPlan,
-        operation: StoreMutationOperationPlan,
+        operation: GovernedOperationSpec,
         budget: &RuntimeBudgetReport,
     ) -> Result<SubjectErasureReport> {
-        let batch = StoreMutationBatch {
-            transaction_id: operation.transaction_id().into(),
-            operation: STAGE.into(),
-            scope,
-            mutations: plan.mutations,
-        };
-        let outcome = store
-            .commit_memory_mutation_operation_with_blob_preconditions_and_runtime_budget(
-                batch,
-                &plan.preconditions,
-                &plan.blob_preconditions,
-                operation,
-                budget,
-            )?;
+        let mut gplan = GovernedMutationPlan::new(operation.transaction_id.clone(), STAGE, scope);
+        gplan.preconditions = plan.preconditions;
+        gplan.mutations = plan.mutations;
+        gplan.timestamp_unix_secs = Some(operation.committed_at_unix_secs);
+        gplan.idempotency_operation = Some(operation);
+        gplan.runtime_budget = Some(budget.clone());
+        let outcome = store.commit_governed_mutation_plan(gplan)?;
         match outcome {
-            StoreMutationOperationOutcome::Committed { receipt, .. } => {
+            GovernedCommitOutcome::Committed { receipt, .. } => {
+                let receipt = receipt.ok_or_else(|| rejected("missing_erasure_receipt"))?;
                 Self::report(receipt, false)
             }
-            StoreMutationOperationOutcome::Replayed { receipt } => Self::report(receipt, true),
+            GovernedCommitOutcome::Replayed { receipt } => Self::report(receipt, true),
         }
     }
 }
@@ -304,7 +373,7 @@ impl MemoryRuntime {
         store.with_atomic_write(STAGE, |view| {
             view.check_mounted_authority()?;
             let (_, plan) = capsule_removals(&view)?;
-            digest(&plan.preconditions)
+            digest(&canonical_preconditions_json(&plan.preconditions))
         })
     }
     pub fn erase_continuity_capsules(
@@ -328,7 +397,7 @@ impl MemoryRuntime {
                 return Ok(previous);
             }
             let (removed, plan) = capsule_removals(&writer)?;
-            if digest(&plan.preconditions)? != expected_set_digest {
+            if digest(&canonical_preconditions_json(&plan.preconditions))? != expected_set_digest {
                 return Err(Error::conflict(STAGE, "capsule_set_changed"));
             }
             let mor = operation.plan(

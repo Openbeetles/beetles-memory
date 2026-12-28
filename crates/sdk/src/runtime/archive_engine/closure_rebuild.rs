@@ -6,15 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     governed_evidence_source_ref_from_document, memory_facet_manifest_key,
-    validate_governed_evidence_source_ref, ControlEffectRef, GovernedEvidenceDocument,
-    GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
-    LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision, LongTermMemoryHeadManifest,
-    LongTermMemoryTombstone, LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
-    LongTermMemoryVersionTransitionBinding, MemoryFacetIndexDoc, MemoryFacetIndexManifest,
-    MemoryFacetOwnerVersion, MemoryFacetPostingDoc, MemoryFacetPostingRevision,
-    LONG_TERM_CONTROL_AUDIT_NAMESPACE, LONG_TERM_CONTROL_REVISION_NAMESPACE,
-    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
-    MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE,
+    scoped_memory_facet_owner_storage_key, validate_governed_evidence_source_ref, ControlEffectRef,
+    GovernedEvidenceDocument, GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane,
+    GovernedMemoryOwnerRef, LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision,
+    LongTermMemoryHeadManifest, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
+    LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
+    MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryFacetOwnerVersion, MemoryFacetPostingDoc,
+    MemoryFacetPostingRevision, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, MEMORY_FACET_INDEX_NAMESPACE,
+    MEMORY_FACET_POSTING_NAMESPACE,
 };
 use bm_core::{Error, Result};
 use serde::Serialize;
@@ -512,12 +513,15 @@ pub(crate) fn rebuild_projected_facet_closure(
         ovs.compact_sort();
         let mut prs = posting_revs.remove(&lane).unwrap_or_default();
         prs.compact_sort();
-        let (mk, mut manifest) = manifest_docs.remove(&lane).ok_or_else(|| {
-            Error::config(
+        let Some((mk, mut manifest)) = manifest_docs.remove(&lane) else {
+            if prs.is_empty() {
+                continue;
+            }
+            return Err(Error::config(
                 EXPORT_STAGE,
                 "retained governed owners require their owner-lane facet manifest",
-            )
-        })?;
+            ));
+        };
         manifest.owner_versions = ovs;
         manifest.posting_revisions = prs;
         manifest.owner_doc_count = manifest.owner_versions.len();
@@ -530,6 +534,54 @@ pub(crate) fn rebuild_projected_facet_closure(
         snapshot
             .json
             .insert(MEMORY_FACET_POSTING_NAMESPACE.to_string(), new_postings);
+    }
+    Ok(())
+}
+
+/// Collects active LTM head and Evidence document facet owner keys allowed to own a
+/// `MemoryFacetIndexDoc` even when they have zero facet postings (and thus no facet manifest).
+pub(super) fn collect_active_owner_facet_keys(
+    snap: &dyn crate::storage::backend::StorageSnapshot,
+    stage: &'static str,
+    bound_facet_owners: &mut BTreeSet<String>,
+) -> Result<()> {
+    for (k, v) in snap.list_json_prefix(LONG_TERM_HEAD_MANIFEST_NAMESPACE, "")? {
+        let h: LongTermMemoryHeadManifest =
+            bm_core::compact_runtime::json::from_value(v).map_err(|e| {
+                Error::config(
+                    stage,
+                    format!("invalid {LONG_TERM_HEAD_MANIFEST_NAMESPACE}/{k}: {e}"),
+                )
+            })?;
+        if h.terminal_transition_ref.is_none() {
+            let fk = scoped_memory_facet_owner_storage_key(
+                &h.memory_space_id,
+                &h.factual_owner_id,
+                &h.owner_ref,
+            )
+            .map_err(|e| Error::config(stage, format!("{e:?}")))?;
+            bound_facet_owners.insert(fk);
+        }
+    }
+    for (k, v) in snap.list_json_prefix(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, "")? {
+        let doc: GovernedEvidenceDocument =
+            bm_core::compact_runtime::json::from_value(v).map_err(|e| {
+                Error::config(
+                    stage,
+                    format!("invalid {GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE}/{k}: {e}"),
+                )
+            })?;
+        let owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            doc.document_id,
+        );
+        let fk = scoped_memory_facet_owner_storage_key(
+            &doc.memory_space_id,
+            &doc.mounted_subject_id,
+            &owner_ref,
+        )
+        .map_err(|e| Error::config(stage, format!("{e:?}")))?;
+        bound_facet_owners.insert(fk);
     }
     Ok(())
 }

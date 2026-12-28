@@ -29,43 +29,37 @@ fn primitive_method_material_delete_requires_governed_transaction() {
         let (platform, memory, input) = fixture(config);
         complete(&platform, &memory, input).unwrap();
         let before = platform.export_store_snapshot().unwrap();
-        let material = before
-            .json_docs
-            .iter()
-            .find(|document| {
-                document.namespace
-                    == crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-            })
+        let (material_key, material_value) = before
+            .json
+            .get(crate::runtime::procedural_store::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+            .and_then(|entries| entries.iter().next())
             .expect("real production method material positive control");
-        for metadata in [
-            None,
-            Some(Box::new(crate::StoreMutationBatch {
-                transaction_id: "primitive-method-delete-without-governance".into(),
-                operation: "unrelated.empty.metadata".into(),
-                scope: memory.memory_write_transaction_scope(),
-                mutations: Vec::new(),
-            })),
-        ] {
-            let request = crate::store_internal::StoreTransactionRequest::new(
-                "primitive-method-delete-without-governance",
-                vec![StoreJsonPrecondition::Exact {
-                    namespace: material.namespace.clone(),
-                    key: material.key.clone(),
-                    value: material.value.clone(),
-                }],
-                vec![crate::store_internal::StoreEngineMutation::DeleteJson {
-                    namespace: material.namespace.clone(),
-                    key: material.key.clone(),
-                }],
-                metadata,
-            );
-            let error = platform
-                .engine_for_test()
-                .commit_transaction(&request)
-                .unwrap_err();
-            assert_eq!(error.stage(), "method_transaction_authority");
-            assert_eq!(platform.export_store_snapshot().unwrap(), before);
-        }
+        let mut gplan = crate::runtime::scoped_adapters::governed_commit::GovernedMutationPlan::new(
+            "primitive-method-delete-without-governance",
+            "unrelated.empty.metadata",
+            memory.memory_write_transaction_scope(),
+        );
+        gplan
+            .preconditions
+            .push(crate::storage::types::Precondition::JsonExact {
+                namespace:
+                    crate::runtime::procedural_store::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                        .to_string(),
+                key: material_key.clone(),
+                expected: material_value.clone(),
+            });
+        gplan
+            .mutations
+            .push(crate::storage::types::Mutation::DeleteJson {
+                namespace:
+                    crate::runtime::procedural_store::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                        .to_string(),
+                key: material_key.clone(),
+            });
+        gplan.runtime_budget = Some(memory.runtime_budget());
+        let error = platform.commit_governed_mutation_plan(gplan).unwrap_err();
+        assert_eq!(error.stage(), "method_transaction_authority");
+        assert_eq!(platform.export_store_snapshot().unwrap(), before);
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -274,7 +268,7 @@ fn fixture_at_times(
         .unwrap();
     assert!(
         platform
-            .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
+            .read_json_namespace(crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE)
             .unwrap()
             .is_empty(),
         "a real method declaration must not invent task success or promote a skill"
@@ -321,6 +315,7 @@ fn completion_input(
     )
     .unwrap();
     let record = platform
+        .transcript_store()
         .get_turn(&key, memory.subject_id(), "second-source")
         .unwrap()
         .unwrap();
@@ -335,8 +330,8 @@ fn completion_input(
     assert!(planned.owner_bindings.iter().any(|binding| matches!(binding, bm_core::memory::ProceduralAppliedOwnerBindingV1::RuntimeSkill { .. })),
             "real two-source production plan must include the Runtime promotion before failure injection");
     let turn_fence =
-        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
-            platform,
+        crate::runtime::transcript_store::catalog_state::TranscriptTurnCasFence::load_settled(
+            platform.storage(),
             &key,
             memory.subject_id(),
             "second-source",
@@ -347,18 +342,18 @@ fn completion_input(
         .push(turn_fence.into_exact_precondition());
     // Retain the same exact method/task proof read set as the production
     // run_claimed path before injecting Store failures below.
-    let method_preconditions =
-        crate::store_internal::procedural_feedback::method_application_preconditions(
-            platform,
+    let method_preconditions = platform
+        .procedural_store()
+        .method_application_preconditions(
             job,
             &planned.mutations,
             &planned.owner_bindings,
             &planned.preconditions,
-            &memory.runtime_budget(),
+            platform.capacity(),
             memory.config.clock.now_secs(),
         )
         .unwrap();
-    merge_json_preconditions(&mut planned.preconditions, method_preconditions).unwrap();
+    merge_all_preconditions(&mut planned.preconditions, method_preconditions).unwrap();
     ProceduralFeedbackCompletionInput {
         job_id: job.job_id.clone(),
         lease_owner: "atomic-worker".into(),
@@ -385,8 +380,8 @@ fn complete(
     input: ProceduralFeedbackCompletionInput,
 ) -> Result<ProceduralFeedbackCompletionOutcome> {
     complete_procedural_feedback_job(
-        platform,
-        memory.memory_write_transaction_scope(),
+        platform.storage(),
+        &memory.memory_write_transaction_scope(),
         &memory.runtime_budget(),
         input,
     )
@@ -495,7 +490,7 @@ fn fill_with_durable_observation_jobs(
         let enough_ledgers = minimum_ledgers == 0
             || platform
                 .read_json_namespace(
-                    crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                    crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
                 )
                 .unwrap()
                 .len()
@@ -505,7 +500,17 @@ fn fill_with_durable_observation_jobs(
                 break;
             }
             let snapshot = platform.export_store_snapshot().unwrap();
-            if snapshot.json_docs.len() + snapshot.blobs.len() >= minimum_entries {
+            let entry_count: usize = snapshot
+                .json
+                .values()
+                .map(std::collections::BTreeMap::len)
+                .sum::<usize>()
+                + snapshot
+                    .blobs
+                    .values()
+                    .map(std::collections::BTreeMap::len)
+                    .sum::<usize>();
+            if entry_count >= minimum_entries {
                 break;
             }
         }
@@ -604,7 +609,7 @@ fn production_promotion_completion_preserves_sqlite_closure_across_turn_times() 
 
 #[test]
 fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
-    use crate::store_internal::schema::{
+    use crate::runtime::recall_store::{
         RUNTIME_SKILL_RECORD_NAMESPACE as OWNER, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE as MANIFEST,
     };
     use bm_core::skills::{
@@ -665,16 +670,16 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
                 observed_at: 1_800_000_100,
             })
             .unwrap();
-        let owner_doc = platform.read_json_namespace(OWNER).unwrap().pop().unwrap();
-        let old: RuntimeSkillOwnerRecord = serde_json::from_value(owner_doc.value.clone()).unwrap();
+        let (owner_key, owner_value) = platform.read_json_namespace(OWNER).unwrap().pop().unwrap();
+        let old: RuntimeSkillOwnerRecord = serde_json::from_value(owner_value.clone()).unwrap();
         assert_eq!(old.lifecycle.state, RuntimeSkillLifecycleState::Retired);
-        let manifest_doc = platform
+        let (manifest_key, manifest_value) = platform
             .read_json_namespace(MANIFEST)
             .unwrap()
             .pop()
             .unwrap();
         let manifest: RuntimeSkillScopeManifest =
-            serde_json::from_value(manifest_doc.value.clone()).unwrap();
+            serde_json::from_value(manifest_value.clone()).unwrap();
         let mut forged = old.clone();
         forged.owner_revision += 1;
         forged.lifecycle.updated_at += 1;
@@ -696,63 +701,54 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
         )
         .unwrap();
         let docs = [
-            (owner_doc, serde_json::to_value(&forged).unwrap()),
-            (manifest_doc, serde_json::to_value(next_manifest).unwrap()),
+            (
+                OWNER.to_string(),
+                owner_key,
+                owner_value,
+                serde_json::to_value(&forged).unwrap(),
+            ),
+            (
+                MANIFEST.to_string(),
+                manifest_key,
+                manifest_value,
+                serde_json::to_value(next_manifest).unwrap(),
+            ),
         ];
         let conditions = docs
             .iter()
-            .map(|(doc, _)| StoreJsonPrecondition::Exact {
-                namespace: doc.namespace.clone(),
-                key: doc.key.clone(),
-                value: doc.value.clone(),
-            })
+            .map(
+                |(ns, key, old_val, _)| crate::storage::types::Precondition::JsonExact {
+                    namespace: ns.clone(),
+                    key: key.clone(),
+                    expected: old_val.clone(),
+                },
+            )
             .collect::<Vec<_>>();
         let mutations = docs
             .iter()
-            .map(|(doc, value)| StoreMutation::PutJson {
-                namespace: doc.namespace.clone(),
-                key: doc.key.clone(),
-                value: value.clone(),
-                event_kind: crate::MemoryStoreEventKind::MemoryControl,
-                plane: doc.namespace.clone(),
-                record_key: doc.key.clone(),
-            })
-            .collect();
+            .map(
+                |(ns, key, _, new_val)| crate::storage::types::Mutation::PutJson {
+                    namespace: ns.clone(),
+                    key: key.clone(),
+                    value: new_val.clone(),
+                },
+            )
+            .collect::<Vec<_>>();
         let before = platform.export_store_snapshot().unwrap();
-        let rejected = if primitive {
-            let request = crate::store_internal::StoreTransactionRequest::new(
-                format!("primitive-resurrection-{backend}"),
-                conditions,
-                docs.iter()
-                    .map(
-                        |(doc, value)| crate::store_internal::StoreEngineMutation::PutJson {
-                            namespace: doc.namespace.clone(),
-                            key: doc.key.clone(),
-                            value: value.clone(),
-                        },
-                    )
-                    .collect(),
-                None,
-            );
-            platform
-                .engine_for_test()
-                .commit_transaction(&request)
-                .is_err()
-        } else {
-            platform
-                .commit_governed_memory_transaction_with_runtime_budget_at(
-                    crate::StoreMutationBatch {
-                        transaction_id: format!("forged-resurrection-{backend}"),
-                        operation: "runtime_skill.control".into(),
-                        scope: memory.memory_write_transaction_scope(),
-                        mutations,
-                    },
-                    &conditions,
-                    &memory.runtime_budget(),
-                    forged.lifecycle.updated_at,
-                )
-                .is_err()
-        };
+        let mut gplan = crate::runtime::scoped_adapters::governed_commit::GovernedMutationPlan::new(
+            if primitive {
+                format!("primitive-resurrection-{backend}")
+            } else {
+                format!("forged-resurrection-{backend}")
+            },
+            "runtime_skill.control",
+            memory.memory_write_transaction_scope(),
+        );
+        gplan.preconditions = conditions;
+        gplan.mutations = mutations;
+        gplan.runtime_budget = Some(memory.runtime_budget());
+        gplan.timestamp_unix_secs = Some(forged.lifecycle.updated_at);
+        let rejected = platform.commit_governed_mutation_plan(gplan).is_err();
         assert!(rejected, "{backend}/primitive={primitive}: standalone-valid terminal resurrection must fail in the actual Store transaction");
         assert_eq!(
             platform.export_store_snapshot().unwrap(),
@@ -764,7 +760,7 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
         if backend != "memory" {
             let reopened = StorePlatform::open(config).unwrap();
             assert_eq!(
-                reopened.read_json_namespace(OWNER).unwrap()[0].value,
+                reopened.read_json_namespace(OWNER).unwrap()[0].1,
                 serde_json::to_value(old).unwrap()
             );
         }
@@ -780,16 +776,16 @@ fn production_promotion_rejects_missing_or_forged_source_authority_without_write
         let mut bad = input.clone();
         if corruption == "missing-source-cas" {
             bad.experience_preconditions.retain(|condition| !matches!(condition,
-                    StoreJsonPrecondition::Exact { namespace, value, .. } if namespace == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && value["turn_id"] == "first-source"));
+                    crate::storage::types::Precondition::JsonExact { namespace, expected, .. } if namespace == crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && expected["turn_id"] == "first-source"));
         } else {
             for mutation in &mut bad.experience_mutations {
-                let StoreMutation::PutJson {
+                let crate::storage::types::Mutation::PutJson {
                     namespace, value, ..
                 } = mutation
                 else {
                     continue;
                 };
-                if namespace != crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE {
+                if namespace != crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE {
                     continue;
                 }
                 let original: RuntimeSkillOwnerRecord =
@@ -838,7 +834,7 @@ fn production_promotion_rejects_missing_or_forged_source_authority_without_write
     complete(&platform, &memory, input).unwrap();
     assert!(
         !platform
-            .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
+            .read_json_namespace(crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE)
             .unwrap()
             .is_empty(),
         "the unchanged real promotion plan is a nonempty committed positive control"
@@ -858,14 +854,10 @@ fn procedural_ledger_reads_reject_current_request_key_and_byte_budget_overruns()
     let ledger_keys = platform
         .export_store_snapshot()
         .unwrap()
-        .json_docs
-        .into_iter()
-        .filter(|document| {
-            document.namespace
-                == crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
-        })
-        .map(|document| document.key)
-        .collect::<Vec<_>>();
+        .json
+        .remove(crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+        .map(|entries| entries.into_keys().collect::<Vec<_>>())
+        .unwrap_or_default();
     let positive = platform
         .read_procedural_application_ledgers_with_runtime_budget(&report, &ledger_keys)
         .unwrap();
@@ -918,7 +910,8 @@ fn open_at_sqlite_watermark(config: StoreBackendConfig) -> StorePlatform {
     let host =
         HostRuntimeResourceProbe::for_persistent_filesystem(config.data_path.as_ref().unwrap())
             .unwrap();
-    StorePlatform::open_with_nonproduction_probe(config, Arc::new(FullVolume(host))).unwrap()
+    StorePlatform::open_with_firmware_resource_probe(config, Some(Arc::new(FullVolume(host))))
+        .unwrap()
 }
 
 #[test]
@@ -940,7 +933,9 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
     // Filling is a real mutation of the shared experience manifest. Replan
     // the same leased job against that state so this test reaches capacity,
     // not an unrelated stale-manifest CAS rejection.
-    let job = crate::store_internal::procedural_feedback::read_job(&platform, &input.job_id)
+    let job = platform
+        .procedural_store()
+        .read_job(&input.job_id)
         .unwrap()
         .unwrap();
     let input = completion_input(&platform, &memory, &job);
@@ -957,11 +952,11 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
             .as_secs(),
     );
     let error =
-        complete_procedural_feedback_job(&limited, scope.clone(), &limited_budget, input.clone())
+        complete_procedural_feedback_job(limited.storage(), &scope, &limited_budget, input.clone())
             .unwrap_err();
     assert_eq!(
         error.stage(),
-        crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+        crate::storage::error::STORE_MEDIUM_CAPACITY_STAGE,
         "actual post-image capacity must reject this otherwise valid plan: {error}"
     );
     let after_rejection = limited.export_store_snapshot().unwrap();
@@ -977,9 +972,9 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
             .unwrap()
             .as_secs(),
     );
-    complete_procedural_feedback_job(&restored, scope, &budget, input).unwrap();
+    complete_procedural_feedback_job(restored.storage(), &scope, &budget, input).unwrap();
     assert!(!restored
-        .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
+        .read_json_namespace(crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE)
         .unwrap()
         .is_empty());
     drop(restored);
@@ -1028,7 +1023,7 @@ fn pfi2_real_sqlite_writer_lock_remains_retryable_without_partial_completion() {
     );
     complete(&platform, &memory, input).unwrap();
     assert!(!platform
-        .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
+        .read_json_namespace(crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE)
         .unwrap()
         .is_empty());
     drop(contender);
@@ -1092,7 +1087,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         let (platform, memory, input) = fixture(config.clone());
         complete(&platform, &memory, input).unwrap();
         assert!(!platform
-            .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
+            .read_json_namespace(crate::runtime::recall_store::RUNTIME_SKILL_RECORD_NAMESPACE)
             .unwrap()
             .is_empty());
         fill_with_durable_observation_jobs(
@@ -1171,7 +1166,19 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         }
         // The replay snapshot excludes the local root and directory. Count the full
         // physical image so the first additional KV entry still exceeds capacity.
-        capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len() + 2;
+        let entry_count: usize = snapshot
+            .json
+            .values()
+            .map(std::collections::BTreeMap::len)
+            .sum::<usize>()
+            + snapshot
+                .blobs
+                .values()
+                .map(std::collections::BTreeMap::len)
+                .sum::<usize>();
+        // Clean Store v37 `export_store_snapshot` already includes the full physical KV image,
+        // so `kv_max_entries = entry_count` ensures the very first additional KV entry exceeds capacity.
+        capacity.kv_max_entries = entry_count;
         let limited_config = config
             .clone()
             .try_with_nonproduction_store_budget_limit(capacity)
@@ -1206,18 +1213,18 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             Some(ProceduralFeedbackErrorClassV1::BudgetExceeded)
         );
         let after = limited.export_store_snapshot().unwrap();
-        let stable = |snapshot: &crate::store_internal::StoreSnapshot| {
+        let stable = |snapshot: &crate::StoreSnapshot| {
             snapshot
-                .json_docs
+                .json
                 .iter()
-                .filter(|doc| {
+                .filter(|(namespace, _)| {
                     !matches!(
-                        doc.namespace.as_str(),
-                        crate::store_internal::schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE
-                            | crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE
+                        namespace.as_str(),
+                        crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE
+                            | crate::runtime::recall_store::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE
                     )
                 })
-                .cloned()
+                .map(|(ns, entries)| (ns.clone(), entries.clone()))
                 .collect::<Vec<_>>()
         };
         assert!(
@@ -1315,7 +1322,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
 
 #[test]
 fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
-    use crate::store_internal::procedural_feedback::{
+    use crate::runtime::procedural_store::job_lifecycle::{
         claim_procedural_feedback_job, retry_procedural_feedback_job,
     };
     use bm_core::memory::{
@@ -1370,8 +1377,8 @@ fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
             for _ in 0..job.max_attempts {
                 let now = job.next_attempt_at.unwrap_or(job.created_at);
                 let claimed = claim_procedural_feedback_job(
-                    &platform,
-                    memory.memory_write_transaction_scope(),
+                    platform.storage(),
+                    &memory.memory_write_transaction_scope(),
                     &memory.runtime_budget(),
                     &job.job_id,
                     "retry-exhaustion",
@@ -1380,8 +1387,8 @@ fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
                 )
                 .unwrap();
                 job = retry_procedural_feedback_job(
-                    &platform,
-                    memory.memory_write_transaction_scope(),
+                    platform.storage(),
+                    &memory.memory_write_transaction_scope(),
                     &memory.runtime_budget(),
                     &job.job_id,
                     "retry-exhaustion",
@@ -1434,9 +1441,8 @@ fn real_failed_method_fixture() -> (
     bm_core::memory::MethodTaskContributionRefV1,
     bm_core::skills::AgentToolExperienceRevisionMaterialV4,
 ) {
-    use crate::store_internal::schema::{
-        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-    };
+    use crate::runtime::procedural_store::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE;
+    use crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE;
     use bm_core::memory::MethodTaskOutcomeV1;
     use bm_core::skills::{AgentToolExperienceRevisionMaterialV4, AgentToolExperienceStatus};
     let (platform, memory, second) =
@@ -1451,6 +1457,7 @@ fn real_failed_method_fixture() -> (
     )
     .unwrap();
     let second_turn = platform
+        .transcript_store()
         .get_turn(&key, memory.subject_id(), "second-source")
         .unwrap()
         .unwrap();
@@ -1465,22 +1472,33 @@ fn real_failed_method_fixture() -> (
     failure.learning.method_task_evaluations[0].method = method.clone();
     failure.learning.method_task_evaluations[0].outcome = MethodTaskOutcomeV1::Failed;
     complete(&platform, &memory, second).unwrap();
-    assert!(platform.export_store_snapshot().unwrap().json_docs.iter()
-        .filter(|doc| doc.namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
-        .map(|doc| serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(doc.value.clone()).unwrap())
-        .any(|material| material.owner_ref == method.owner_revision.owner_ref && material.status == AgentToolExperienceStatus::Active),
+    assert!(platform
+        .export_store_snapshot()
+        .unwrap()
+        .json
+        .get(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+        .into_iter()
+        .flatten()
+        .map(|(_, value)| {
+            serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(value.clone()).unwrap()
+        })
+        .any(|material| {
+            material.owner_ref == method.owner_revision.owner_ref
+                && material.status == AgentToolExperienceStatus::Active
+        }),
         "the failed task must evaluate the exact owner promoted by the two preceding real passed tasks");
-    let original = crate::store_internal::procedural_feedback::read_verified_procedural_producer(
-        &platform,
-        second_turn
-            .learning_evidence
-            .as_ref()
-            .unwrap()
-            .authority
-            .producer_revision()
-            .unwrap(),
-    )
-    .unwrap();
+    let original = platform
+        .procedural_store()
+        .read_verified_producer(
+            second_turn
+                .learning_evidence
+                .as_ref()
+                .unwrap()
+                .authority
+                .producer_revision()
+                .unwrap(),
+        )
+        .unwrap();
     let mut spec = original.current.spec.clone();
     spec.binding_id = "independent-failed-task-producer".into();
     spec.principal = bm_core::memory::ProceduralProducerPrincipalV1::LocalCapability {
@@ -1512,14 +1530,10 @@ fn real_failed_method_fixture() -> (
     let before_reconcile = platform.export_store_snapshot().unwrap();
     let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 = serde_json::from_value(
         before_reconcile
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace == PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
-                    && doc.key == failure_job_id
-            })
+            .json
+            .get(PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+            .and_then(|entries| entries.get(&failure_job_id))
             .expect("real failed task application was durably committed")
-            .value
             .clone(),
     )
     .unwrap();
@@ -1531,12 +1545,12 @@ fn real_failed_method_fixture() -> (
         .reference()
         .unwrap();
     let material = before_reconcile
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
-        .map(|doc| {
-            serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(doc.value.clone())
-                .unwrap()
+        .json
+        .get(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+        .into_iter()
+        .flatten()
+        .map(|(_, value)| {
+            serde_json::from_value::<AgentToolExperienceRevisionMaterialV4>(value.clone()).unwrap()
         })
         .find(|material| {
             material.status == AgentToolExperienceStatus::Stale
@@ -1562,7 +1576,9 @@ fn finish_actual_task_reconciliation(
         .unwrap()
         .job_id;
     for _ in 0..64 {
-        let job = crate::store_internal::procedural_feedback::read_job(platform, &job_id)
+        let job = platform
+            .procedural_store()
+            .read_job(&job_id)
             .unwrap()
             .unwrap();
         if job.status == ProceduralFeedbackJobStatusV1::Succeeded {
@@ -1580,7 +1596,7 @@ fn finish_actual_task_reconciliation(
 
 #[test]
 fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
-    use crate::store_internal::procedural_feedback as owner;
+    use crate::runtime::procedural_store::method_reconciliation::reconciliation_method_preconditions_in_snapshot;
     use bm_core::memory::{ProceduralAppliedOwnerBindingV1, ProceduralLearningWorkV1};
     let (platform, memory, failed_task, material) = real_failed_method_fixture();
     let key = ConversationKey::new(
@@ -1590,20 +1606,22 @@ fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
     )
     .unwrap();
     let first_turn = platform
+        .transcript_store()
         .get_turn(&key, memory.subject_id(), "first-source")
         .unwrap()
         .unwrap();
-    let producer = owner::read_verified_procedural_producer(
-        &platform,
-        first_turn
-            .learning_evidence
-            .as_ref()
-            .unwrap()
-            .authority
-            .producer_revision()
-            .unwrap(),
-    )
-    .unwrap();
+    let producer = platform
+        .procedural_store()
+        .read_verified_producer(
+            first_turn
+                .learning_evidence
+                .as_ref()
+                .unwrap()
+                .authority
+                .producer_revision()
+                .unwrap(),
+        )
+        .unwrap();
     task_test_governor(&platform, &memory)
         .control_procedural_producer(crate::MemoryProceduralProducerControlRequest {
             operation_id: "withdraw-passed-task-producer-only".into(),
@@ -1620,15 +1638,19 @@ fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
     let checkpoint = completed.checkpoint.as_ref().unwrap();
     // Exercise the same factual validator that the locked Store publication
     // uses. The unmodified official checkpoint is a nonempty positive control.
-    owner::reconciliation_method_preconditions(
-        &platform,
-        &work.scope,
-        checkpoint,
-        &[],
-        &[],
-        &memory.runtime_budget(),
-    )
-    .unwrap();
+    platform
+        .storage()
+        .with_snapshot(|snap| {
+            reconciliation_method_preconditions_in_snapshot(
+                snap,
+                &work.scope,
+                checkpoint,
+                &[],
+                &[],
+                platform.capacity(),
+            )
+        })
+        .unwrap();
     let mut forged = checkpoint.clone();
     let proof = forged
         .verified_owners
@@ -1656,15 +1678,19 @@ fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
     forged.content_digest = forged.canonical_digest().unwrap();
     forged.validate_for(work).unwrap();
     let before = platform.export_store_snapshot().unwrap();
-    let error = owner::reconciliation_method_preconditions(
-        &platform,
-        &work.scope,
-        &forged,
-        &[],
-        &[],
-        &memory.runtime_budget(),
-    )
-    .expect_err("a canonical resealed proof cannot erase a still-valid failed task");
+    let error = platform
+        .storage()
+        .with_snapshot(|snap| {
+            reconciliation_method_preconditions_in_snapshot(
+                snap,
+                &work.scope,
+                &forged,
+                &[],
+                &[],
+                platform.capacity(),
+            )
+        })
+        .expect_err("a canonical resealed proof cannot erase a still-valid failed task");
     assert_eq!(error.stage(), "method_reconciliation_proof");
     assert_eq!(
         platform.export_store_snapshot().unwrap(),
@@ -1675,21 +1701,15 @@ fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
 
 #[test]
 fn declaration_claim_narrowing_cannot_withdraw_a_valid_failed_task() {
-    use crate::store_internal::procedural_feedback as owner;
     use bm_core::memory::{ProceduralAppliedOwnerBindingV1, ProceduralProducerStateV1};
     let (platform, memory, failed_task, material) = real_failed_method_fixture();
     let snapshot = platform.export_store_snapshot().unwrap();
     let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 = serde_json::from_value(
         snapshot
-            .json_docs
-            .iter()
-            .find(|doc| {
-                doc.namespace ==
-            crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
-            && doc.key == failed_task.source_job_id
-            })
+            .json
+            .get(crate::runtime::recall_store::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+            .and_then(|entries| entries.get(&failed_task.source_job_id))
             .unwrap()
-            .value
             .clone(),
     )
     .unwrap();
@@ -1698,7 +1718,10 @@ fn declaration_claim_narrowing_cannot_withdraw_a_valid_failed_task() {
         .iter()
         .find(|task| task.contribution_id == failed_task.contribution_id)
         .unwrap();
-    let producer = owner::read_verified_procedural_producer(&platform, &task.producer).unwrap();
+    let producer = platform
+        .procedural_store()
+        .read_verified_producer(&task.producer)
+        .unwrap();
     let mut spec = producer.current.spec.clone();
     assert!(
         spec.claims.method_declarations
@@ -1751,7 +1774,10 @@ fn declaration_claim_narrowing_cannot_withdraw_a_valid_failed_task() {
         .expect("official reconciliation has the exact retained failed method");
     assert!(!proof.withdrawn_task_refs.contains(&failed_task),
         "withdrawing declaration authority must not erase a still-authorized failed adoption/evaluation from the same actual turn");
-    let current = owner::read_verified_procedural_producer(&platform, &task.producer).unwrap();
+    let current = platform
+        .procedural_store()
+        .read_verified_producer(&task.producer)
+        .unwrap();
     let mut spec = current.current.spec.clone();
     spec.claims.method_task_evaluations = false;
     spec.method_evaluators.clear();

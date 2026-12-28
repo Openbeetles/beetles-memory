@@ -88,7 +88,7 @@ pub(crate) fn complete_procedural_feedback_job(
     runtime_budget: &RuntimeBudgetReport,
     input: ProceduralFeedbackCompletionInput,
 ) -> Result<ProceduralFeedbackCompletionOutcome> {
-    runtime_budget.validate_for_admission(input.completed_at)?;
+    runtime_budget.validate_for_admission(super::current_unix_secs())?;
     validate_procedural_caller_mutations(&input.experience_mutations, STAGE)?;
     let identity = MemoryMutationOperationIdentity::new(
         &input.operation_id,
@@ -604,7 +604,9 @@ pub(crate) fn complete_procedural_feedback_job(
             after_job,
             receipt,
         } => {
-            let report = storage.commit(batch)?;
+            let report = storage
+                .commit(batch)
+                .map_err(super::map_sqlite_busy_error)?;
             if let Some(generic_receipt) = report.replayed_receipt {
                 generic_receipt.validate_contract()?;
                 generic_receipt.business_result_digest()?;

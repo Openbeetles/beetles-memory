@@ -23,14 +23,8 @@ use crate::storage::backend::sha256_bytes;
 use crate::storage::config::budget_error;
 use crate::storage::types::{Mutation, Precondition, WriteBatch};
 
+pub(crate) use super::capsule_store::ScopedOwnerMutationPlan;
 use super::{push_exact_json_precondition, ScopedStoragePlatform};
-
-/// Unified clean owner-mutation plan (`Vec<Mutation>` + unified `Vec<Precondition>`).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ScopedOwnerMutationPlan {
-    pub(crate) mutations: Vec<Mutation>,
-    pub(crate) preconditions: Vec<Precondition>,
-}
 
 fn blob_precondition(namespace: &str, key: &str, before: Option<&[u8]>) -> Precondition {
     match before {

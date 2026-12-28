@@ -86,7 +86,7 @@ impl MemoryRuntime {
             )?;
         }
 
-        use crate::store_internal::recall_index::RecallIndexAddressKind::Blob;
+        use crate::runtime::recall_store::index::RecallIndexAddressKind::Blob;
         {
             let address = ArchiveRecallAddress::key(
                 memory_space_id,
@@ -126,7 +126,7 @@ impl MemoryRuntime {
                     mounted_subject_id,
                 );
                 if let Some(meta) = context.read_json::<bm_core::memory::ConversationMeta>(
-                    crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                    crate::storage::schema::CONVERSATION_META_NAMESPACE,
                     &meta_key,
                 )? {
                     if meta.external_thread_id.as_deref() == Some(chat_id) {
@@ -146,10 +146,12 @@ impl MemoryRuntime {
         }
         let conversation_key =
             self.active_conversation_key_from_cache(alias_override.map(|(_, id)| id))?;
-        let checkpoint_key =
-            crate::store_internal::catalog_head_key(&conversation_key, mounted_subject_id);
+        let checkpoint_key = crate::runtime::transcript_store::keys::catalog_head_key(
+            &conversation_key,
+            mounted_subject_id,
+        );
         let _ = context.read_json_value(
-            crate::store_internal::compaction::CHECKPOINT,
+            crate::storage::schema::COMPACTION_CHECKPOINT_NAMESPACE,
             &checkpoint_key,
         )?;
         if !conversations.contains(&conversation_key) {
@@ -171,7 +173,7 @@ impl MemoryRuntime {
             validate_recall_index_entry_namespaces(&index, &["continuity_capsule"], &[])?;
             for entry in &index.entries {
                 let capsule = context
-                    .cached_json::<crate::store_internal::StoredContinuityCapsule>(
+                    .cached_json::<crate::runtime::scoped_adapters::capsule_store::StoredContinuityCapsule>(
                         &entry.namespace,
                         &entry.key,
                     )?
@@ -187,7 +189,7 @@ impl MemoryRuntime {
         }
 
         let scoped_subject_prefix_owned =
-            crate::store_internal::unified_transcript::scoped_task_run_key(
+            crate::runtime::transcript_store::keys::scoped_task_run_key(
                 memory_space_id,
                 mounted_subject_id,
                 "",
@@ -231,7 +233,7 @@ impl MemoryRuntime {
                             "active task run owner is missing",
                         )
                     })?;
-                let expected_key = crate::store_internal::unified_transcript::scoped_task_run_key(
+                let expected_key = crate::runtime::transcript_store::keys::scoped_task_run_key(
                     memory_space_id,
                     mounted_subject_id,
                     &record.run.run_id,
@@ -285,12 +287,11 @@ impl MemoryRuntime {
                             "task learning owner is missing",
                         )
                     })?;
-                let expected_key =
-                    crate::store_internal::unified_transcript::scoped_task_learning_key(
-                        memory_space_id,
-                        mounted_subject_id,
-                        &record.learning_id,
-                    );
+                let expected_key = crate::runtime::transcript_store::keys::scoped_task_learning_key(
+                    memory_space_id,
+                    mounted_subject_id,
+                    &record.learning_id,
+                );
                 if entry.key != expected_key
                     || record.source_channel != channel_id
                     || record.source_chat_id != chat_id
@@ -647,7 +648,7 @@ impl MemoryRuntime {
         let budget = runtime_budget.governed_state_budget;
         let heads = context
             .cached_json_docs::<LongTermMemoryHeadManifest>(
-                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
             )?
             .into_iter()
             .filter(|head| {
@@ -684,12 +685,12 @@ impl MemoryRuntime {
         context: &mut RecallImmutableReadContext<'_>,
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<()> {
-        use crate::store_internal::perception::{
+        use crate::runtime::perception_store::{
             perception_episode_storage_key, PERCEPTION_EPISODE_NAMESPACE,
             PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
         };
         let materials = context.cached_json_docs::<LongTermMemoryVersionMaterial>(
-            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         )?;
         let max_sources = runtime_budget
             .governed_state_budget
@@ -745,7 +746,7 @@ impl MemoryRuntime {
     ) -> Result<()> {
         let has_evidence_refs = context
             .cached_json_docs::<LongTermMemoryVersionMaterial>(
-                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
             )?
             .iter()
             .any(|material| !material.governed_evidence_refs.is_empty());
@@ -759,7 +760,7 @@ impl MemoryRuntime {
         let mut addresses = Vec::with_capacity(scope_ids.len());
         for subject_id in scope_ids {
             addresses.push((
-                crate::store_internal::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                crate::runtime::recall_store::evidence_manifest::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
                     .to_string(),
                 governed_evidence_source_claim_manifest_key(
                     &self.config.memory_space_id,

@@ -31,13 +31,14 @@ use bm_core::memory::{
 
 use sha2::{Digest, Sha256};
 
-use crate::store_internal::perception::{
+use crate::runtime::perception_store::{
     perception_media_storage_key, perception_source_commitment, PerceptionDeliveryEvidenceV1,
     PerceptionEpisodeEvidenceV1, PerceptionMediaOwnerRefV1, PerceptionTurnEpisodeIntakeV1,
     PerceptionTurnTaintInput, PerceptionTurnTaintV1, PERCEPTION_EPISODE_SCHEMA_VERSION,
 };
 
-use crate::{CanonicalTurnDelta, Error, MemoryRuntime, Result, StoreEventScope};
+use crate::storage::types::StoreEventScope;
+use crate::{CanonicalTurnDelta, Error, MemoryRuntime, Result};
 
 const MAX_ACTIVE_INPUTS: usize = 128;
 

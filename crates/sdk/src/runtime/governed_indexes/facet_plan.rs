@@ -40,14 +40,14 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         let head_key = long_term_version_head_key(memory_space_id, memory_space_id, owner_ref)?;
         let head_value = store_platform
             .read_known_json_docs(
-                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 std::slice::from_ref(&head_key),
             )?
             .into_iter()
             .next()
             .map(|doc| doc.value);
         preconditions.push(json_precondition(
-            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
             &head_key,
             head_value.clone(),
         ));
@@ -65,14 +65,14 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         )?;
         let material_value = store_platform
             .read_known_json_docs(
-                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                 std::slice::from_ref(&material_key),
             )?
             .into_iter()
             .next()
             .map(|doc| doc.value);
         preconditions.push(json_precondition(
-            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
             &material_key,
             material_value,
         ));
@@ -98,23 +98,17 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         let key = scoped_memory_facet_owner_storage_key(memory_space_id, facet_scope_id, owner_ref)
             .map_err(|error| Error::config("memory_facet_index_plan", error.to_string()))?;
         match doc {
-            Some(doc) => mutations.push(StoreMutation::PutJson {
+            Some(doc) => mutations.push(Mutation::PutJson {
                 namespace: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                key: key.clone(),
+                key,
                 value: bm_core::compact_runtime::json::to_value(doc)
                     .map_err(|error| Error::config("memory_facet_index_plan", error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                record_key: key,
             }),
             None => {
                 if previous_raw_by_key.contains_key(&key) {
-                    mutations.push(StoreMutation::DeleteJson {
+                    mutations.push(Mutation::DeleteJson {
                         namespace: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                        key: key.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryDelete,
-                        plane: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                        record_key: key,
+                        key,
                     });
                 }
             }
@@ -287,12 +281,9 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         let key = posting.posting_key.clone();
         manifest_posting_revisions.remove(&key);
         if posting.owner_versions.is_empty() {
-            mutations.push(StoreMutation::DeleteJson {
+            mutations.push(Mutation::DeleteJson {
                 namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                record_key: key,
+                key,
             });
         } else {
             posting.revision = posting.revision.saturating_add(1).max(1);
@@ -303,15 +294,12 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
                     revision: posting.revision,
                 },
             );
-            mutations.push(StoreMutation::PutJson {
+            mutations.push(Mutation::PutJson {
                 namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                key: key.clone(),
+                key,
                 value: bm_core::compact_runtime::json::to_value(&posting).map_err(|error| {
                     Error::config("memory_facet_posting_plan", error.to_string())
                 })?,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                record_key: key,
             });
         }
     }
@@ -319,31 +307,24 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
     manifest.owner_doc_count = manifest.owner_versions.len();
     manifest.posting_doc_count = manifest.posting_revisions.len();
     if manifest.owner_versions.is_empty() || manifest.posting_revisions.is_empty() {
-        mutations.push(StoreMutation::DeleteJson {
+        mutations.push(Mutation::DeleteJson {
             namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-            key: manifest_key.clone(),
-            event_kind: MemoryStoreEventKind::MemoryDelete,
-            plane: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-            record_key: manifest_key,
+            key: manifest_key,
         });
     } else {
         validate_memory_facet_manifest(memory_space_id, subject_id, &manifest)
             .map_err(|error| Error::config("memory_facet_manifest_plan", error.to_string()))?;
-        mutations.push(StoreMutation::PutJson {
+        mutations.push(Mutation::PutJson {
             namespace: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-            key: manifest_key.clone(),
+            key: manifest_key,
             value: bm_core::compact_runtime::json::to_value(&manifest)
                 .map_err(|error| Error::config("memory_facet_manifest_plan", error.to_string()))?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-            record_key: manifest_key,
         });
     }
     let mut normalized_preconditions = Vec::new();
-    merge_json_preconditions(&mut normalized_preconditions, preconditions)?;
+    merge_all_preconditions(&mut normalized_preconditions, preconditions)?;
     Ok(MemoryStoreMutationPlan {
         mutations,
         preconditions: normalized_preconditions,
-        blob_preconditions: Vec::new(),
     })
 }

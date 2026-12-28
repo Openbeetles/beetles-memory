@@ -809,7 +809,7 @@ impl MemoryRuntime {
         commit: MemoryWriteTransactionCommit<'_>,
     ) -> Result<(RuntimeLifecycleReport, MemoryWriteTransactionReport)> {
         self.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-            commit, None, None, None, None,
+            commit, false, None, None, None,
         )
     }
 
@@ -820,7 +820,7 @@ impl MemoryRuntime {
     ) -> Result<(RuntimeLifecycleReport, MemoryWriteTransactionReport)> {
         self.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
             commit,
-            None,
+            false,
             None,
             mutation_operation,
             None,
@@ -839,7 +839,7 @@ impl MemoryRuntime {
         let scope = self.runtime_skill_transaction_scope(owning_scope)?;
         self.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
             commit,
-            None,
+            false,
             Some(scope),
             mutation_operation,
             None,
@@ -851,18 +851,14 @@ impl MemoryRuntime {
         commit: MemoryWriteTransactionCommit<'_>,
     ) -> Result<(RuntimeLifecycleReport, MemoryWriteTransactionReport)> {
         self.commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-            commit,
-            Some(GraphRepairAuthority::issue_for_integrity_maintenance()),
-            None,
-            None,
-            None,
+            commit, true, None, None, None,
         )
     }
 
     pub(super) fn commit_memory_write_transaction_with_graph_repair_authority_and_scope(
         &self,
         commit: MemoryWriteTransactionCommit<'_>,
-        graph_repair_authority: Option<GraphRepairAuthority>,
+        graph_repair_authorized: bool,
         transaction_scope: Option<StoreEventScope>,
         mutation_operation: Option<MemoryMutationExecutionContext>,
         long_term_control_authority: Option<LongTermControlAuthorization>,
@@ -880,128 +876,108 @@ impl MemoryRuntime {
         } = commit;
         let store_platform = &self.config.store_platform;
         let transaction_timestamp = self.config.clock.now_secs();
-        let mutation_operation_plan = mutation_operation
-            .map(|context| {
-                StoreMutationOperationPlan::new(
-                    context.identity,
-                    context.intent_digest,
-                    if changed_count > 0 {
+        let has_blob_precondition = plan.preconditions.iter().any(|p| {
+            matches!(
+                p,
+                Precondition::BlobAbsent { .. } | Precondition::BlobExactSha256 { .. }
+            )
+        });
+        if graph_repair_authorized && has_blob_precondition {
+            return Err(Error::config(
+                "memory_graph_repair_blob_precondition",
+                "graph repair plans cannot carry unrelated blob owner mutations",
+            ));
+        }
+        if graph_repair_authorized && mutation_operation.is_some() {
+            return Err(Error::config(
+                "memory_mutation_operation_commit",
+                "operation receipts are not valid for graph repair authority",
+            ));
+        }
+        let op_spec = mutation_operation
+            .map(|context| -> Result<GovernedOperationSpec> {
+                let mut h = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
+                    "memory_mutation_operation_tx_v1",
+                );
+                h.write_str(&context.identity.storage_key());
+                h.write_str(&context.intent_digest);
+                h.write_str(&self.config.scoped_runtime.actor_subject_id);
+                let transaction_id = format!("sha256:{}", h.finish_hex64());
+                Ok(GovernedOperationSpec {
+                    identity: context.identity,
+                    intent_digest: context.intent_digest,
+                    effect_plan_digest: None,
+                    transaction_id,
+                    effect: if changed_count > 0 {
                         MemoryMutationEffect::Changed
                     } else {
                         MemoryMutationEffect::Noop
                     },
-                    changed_count,
-                    self.config.scoped_runtime.actor_subject_id.clone(),
-                    transaction_timestamp,
-                )
-                .map(|plan| {
-                    plan.with_long_term_control_authority(long_term_control_authority.clone())
+                    committed_at_unix_secs: transaction_timestamp,
+                    business_result: None,
+                    quota: None,
+                    max_receipts: None,
+                    changed_count_override: Some(changed_count as u64),
                 })
             })
             .transpose()?;
-        let transaction_id = mutation_operation_plan
+        let transaction_id = op_spec
             .as_ref()
-            .map(|operation| operation.transaction_id().to_string())
+            .map(|spec| spec.transaction_id.clone())
             .unwrap_or_else(|| format!("memory_write_txn_{}", lifecycle.event_id));
         bind_control_audit_transaction_id(&mut plan.mutations, &transaction_id)?;
         let mut lifecycle_report =
             lifecycle.finish_success(transaction_timestamp, changed, summary);
         self.append_graph_owner_cascade_mutations(&mut plan.mutations, &mut plan.preconditions)?;
         self.append_graph_owner_closure_preconditions(&plan.mutations, &mut plan.preconditions)?;
-        plan.mutations.push(StoreMutation::AppendEvent {
-            event: Box::new(self.planned_lifecycle_store_event(
+        plan.mutations
+            .push(Mutation::AppendEvent(self.planned_lifecycle_store_event(
                 &transaction_id,
                 operation,
                 lifecycle_kind,
                 lifecycle_effect,
                 &lifecycle_report,
                 extra_payload,
-            )?),
-        });
-        let batch = StoreMutationBatch {
-            transaction_id,
-            operation: operation.to_string(),
-            scope: transaction_scope.unwrap_or_else(|| self.memory_write_transaction_scope()),
-            mutations: plan.mutations,
-        };
+            )?));
         let runtime_budget = self.runtime_budget();
-        if graph_repair_authority.is_some() && !plan.blob_preconditions.is_empty() {
-            return Err(Error::config(
-                "memory_graph_repair_blob_precondition",
-                "graph repair plans cannot carry unrelated blob owner mutations",
-            ));
-        }
-        let (store_report, mutation_receipt, mutation_replayed) = match (
-            graph_repair_authority,
-            mutation_operation_plan,
-        ) {
-            (Some(_), Some(_)) => {
-                return Err(Error::config(
-                    "memory_mutation_operation_commit",
-                    "operation receipts are not valid for graph repair authority",
-                ));
+        let mut gplan = GovernedMutationPlan::new(
+            transaction_id,
+            operation.to_string(),
+            transaction_scope.unwrap_or_else(|| self.memory_write_transaction_scope()),
+        )
+        .with_graph_repair_authorized(graph_repair_authorized);
+        gplan.preconditions = plan.preconditions;
+        gplan.mutations = plan.mutations;
+        gplan.idempotency_operation = op_spec;
+        gplan.long_term_control_authority = long_term_control_authority;
+        gplan.runtime_budget = Some(runtime_budget);
+        gplan.timestamp_unix_secs = Some(transaction_timestamp);
+        let outcome = if graph_repair_authorized {
+            store_platform.commit_governed_graph_repair_plan(gplan)?
+        } else {
+            store_platform.commit_governed_mutation_plan(gplan)?
+        };
+        let (store_report, mutation_receipt, mutation_replayed) = match outcome {
+            GovernedCommitOutcome::Committed {
+                receipt,
+                batch_report,
+                ..
+            } => (batch_report, receipt, false),
+            GovernedCommitOutcome::Replayed { receipt } => {
+                let report = StoreMutationBatchReport {
+                    transaction_id: receipt.transaction_id.clone(),
+                    admitted: true,
+                    committed: true,
+                    mutations: 0,
+                    events: 0,
+                    changed_json: 0,
+                    changed_blobs: 0,
+                    learning_work_enqueued: false,
+                    event_ids: Vec::new(),
+                    budget_report: StoreMutationBudgetReport::default(),
+                };
+                (report, Some(receipt), true)
             }
-            (Some(authority), None) => (
-                store_platform.commit_governed_graph_repair_transaction_with_runtime_budget(
-                    batch,
-                    &plan.preconditions,
-                    authority,
-                    &runtime_budget,
-                )?,
-                None,
-                false,
-            ),
-            (None, Some(operation)) => match store_platform
-                .commit_memory_mutation_operation_with_blob_preconditions_and_runtime_budget(
-                    batch,
-                    &plan.preconditions,
-                    &plan.blob_preconditions,
-                    operation,
-                    &runtime_budget,
-                )? {
-                StoreMutationOperationOutcome::Committed { receipt, report } => {
-                    (report, Some(receipt), false)
-                }
-                StoreMutationOperationOutcome::Replayed { receipt } => {
-                    let report = StoreMutationBatchReport {
-                        transaction_id: receipt.transaction_id.clone(),
-                        admitted: true,
-                        committed: true,
-                        mutations: 0,
-                        events: 0,
-                        changed_json: 0,
-                        changed_blobs: 0,
-                        learning_work_enqueued: false,
-                        event_ids: Vec::new(),
-                        budget_report: StoreMutationBudgetReport::default(),
-                    };
-                    (report, Some(receipt), true)
-                }
-            },
-            (None, None) if long_term_control_authority.is_some() => (
-                store_platform.commit_authorized_long_term_control_transaction(
-                    batch,
-                    &plan.preconditions,
-                    &plan.blob_preconditions,
-                    long_term_control_authority
-                        .as_ref()
-                        .expect("matched control authority"),
-                    &runtime_budget,
-                )?,
-                None,
-                false,
-            ),
-            (None, None) => (
-                store_platform
-                    .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget(
-                        batch,
-                        &plan.preconditions,
-                        &plan.blob_preconditions,
-                        &runtime_budget,
-                    )?,
-                None,
-                false,
-            ),
         };
         if store_report.learning_work_enqueued {
             self.notify_learning_wake_sinks();
@@ -1032,7 +1008,6 @@ impl MemoryRuntime {
             operation,
             plan,
             self.memory_write_transaction_scope(),
-            StorePlatform::commit_governed_memory_transaction_with_runtime_budget_at,
         )
     }
 
@@ -1041,13 +1016,6 @@ impl MemoryRuntime {
         operation: &str,
         mut plan: MemoryStoreMutationPlan,
         scope: StoreEventScope,
-        commit: impl FnOnce(
-            &StorePlatform,
-            StoreMutationBatch,
-            &[StoreJsonPrecondition],
-            &RuntimeBudgetReport,
-            u64,
-        ) -> Result<StoreMutationBatchReport>,
     ) -> Result<StoreMutationBatchReport> {
         let store_platform = &self.config.store_platform;
         let transaction_timestamp = self.config.clock.now_secs();
@@ -1063,18 +1031,20 @@ impl MemoryRuntime {
         self.append_graph_owner_cascade_mutations(&mut plan.mutations, &mut plan.preconditions)?;
         self.append_graph_owner_closure_preconditions(&plan.mutations, &mut plan.preconditions)?;
         let runtime_budget = self.runtime_budget();
-        let report = commit(
-            store_platform,
-            StoreMutationBatch {
-                transaction_id,
-                operation: operation.to_string(),
-                scope,
-                mutations: plan.mutations,
+        let mut gplan = GovernedMutationPlan::new(transaction_id, operation.to_string(), scope);
+        gplan.preconditions = plan.preconditions;
+        gplan.mutations = plan.mutations;
+        gplan.runtime_budget = Some(runtime_budget);
+        gplan.timestamp_unix_secs = Some(transaction_timestamp);
+        let report = match store_platform.commit_governed_mutation_plan(gplan)? {
+            GovernedCommitOutcome::Committed { batch_report, .. } => batch_report,
+            GovernedCommitOutcome::Replayed { receipt } => StoreMutationBatchReport {
+                transaction_id: receipt.transaction_id,
+                admitted: true,
+                committed: true,
+                ..StoreMutationBatchReport::default()
             },
-            &plan.preconditions,
-            &runtime_budget,
-            transaction_timestamp,
-        )?;
+        };
         if report.learning_work_enqueued {
             self.notify_learning_wake_sinks();
         }
@@ -1083,14 +1053,13 @@ impl MemoryRuntime {
 
     pub(super) fn append_graph_owner_cascade_mutations(
         &self,
-        mutations: &mut Vec<StoreMutation>,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        mutations: &mut Vec<Mutation>,
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         if mutations.iter().any(|mutation| {
             matches!(
                 mutation,
-                StoreMutation::PutJson { namespace, .. }
-                    | StoreMutation::DeleteJson { namespace, .. }
+                Mutation::PutJson { namespace, .. } | Mutation::DeleteJson { namespace, .. }
                     if namespace == MEMORY_GRAPH_MANIFEST_NAMESPACE
             )
         }) {
@@ -1100,7 +1069,7 @@ impl MemoryRuntime {
         let mut affected_owner_refs = BTreeSet::new();
         for mutation in mutations.iter() {
             match mutation {
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
                 } if namespace == "long_term" => {
                     let entry = serde_json::from_value::<LongTermMemoryEntry>(value.clone())
@@ -1115,12 +1084,23 @@ impl MemoryRuntime {
                         entry.id,
                     ));
                 }
-                StoreMutation::DeleteJson {
-                    namespace,
-                    record_key,
-                    ..
-                } if namespace == "long_term" => {
-                    if record_key.trim().is_empty() {
+                Mutation::DeleteJson { namespace, key } if namespace == "long_term" => {
+                    let owner_id = preconditions
+                        .iter()
+                        .find_map(|p| match p {
+                            Precondition::JsonExact {
+                                namespace: ns,
+                                key: k,
+                                expected: value,
+                            } if ns == namespace && k == key => {
+                                serde_json::from_value::<LongTermMemoryEntry>(value.clone())
+                                    .ok()
+                                    .map(|e| e.id)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| key.rsplit(':').next().unwrap_or(key).to_string());
+                    if owner_id.trim().is_empty() {
                         return Err(Error::config(
                             "memory_graph_owner_cascade_integrity_failed",
                             "long-term delete is missing its logical owner id",
@@ -1128,12 +1108,14 @@ impl MemoryRuntime {
                     }
                     affected_owner_refs.insert(GovernedMemoryOwnerRef::new(
                         GovernedMemoryOwnerPlane::LongTerm,
-                        record_key.clone(),
+                        owner_id,
                     ));
                 }
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
-                } if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
+                } if namespace
+                    == crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
+                {
                     let material =
                         serde_json::from_value::<LongTermMemoryVersionMaterial>(value.clone())
                             .map_err(|error| {
@@ -1144,9 +1126,11 @@ impl MemoryRuntime {
                             })?;
                     affected_owner_refs.insert(material.owner_ref);
                 }
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
-                } if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
+                } if namespace
+                    == crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+                {
                     let head = serde_json::from_value::<LongTermMemoryHeadManifest>(value.clone())
                         .map_err(|error| {
                             Error::config(
@@ -1156,16 +1140,17 @@ impl MemoryRuntime {
                         })?;
                     affected_owner_refs.insert(head.owner_ref);
                 }
-                StoreMutation::DeleteJson { namespace, key, .. }
-                    if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+                Mutation::DeleteJson { namespace, key }
+                    if namespace
+                        == crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
                 {
                     let value = preconditions
                         .iter()
                         .find_map(|precondition| match precondition {
-                            StoreJsonPrecondition::Exact {
+                            Precondition::JsonExact {
                                 namespace: expected_ns,
                                 key: expected_key,
-                                value,
+                                expected: value,
                             } if expected_ns == namespace && expected_key == key => Some(value),
                             _ => None,
                         })
@@ -1184,7 +1169,7 @@ impl MemoryRuntime {
                         })?;
                     affected_owner_refs.insert(head.owner_ref);
                 }
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace, value, ..
                 } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
                     let document = serde_json::from_value::<GovernedEvidenceDocument>(
@@ -1201,16 +1186,16 @@ impl MemoryRuntime {
                         document.document_id,
                     ));
                 }
-                StoreMutation::DeleteJson { namespace, key, .. }
+                Mutation::DeleteJson { namespace, key }
                     if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
                 {
                     let value = preconditions
                         .iter()
                         .find_map(|precondition| match precondition {
-                            StoreJsonPrecondition::Exact {
+                            Precondition::JsonExact {
                                 namespace: expected_ns,
                                 key: expected_key,
-                                value,
+                                expected: value,
                             } if expected_ns == namespace && expected_key == key => Some(value),
                             _ => None,
                         })
@@ -1297,19 +1282,18 @@ impl MemoryRuntime {
 
     pub(super) fn append_graph_owner_closure_preconditions(
         &self,
-        mutations: &[StoreMutation],
-        preconditions: &mut Vec<StoreJsonPrecondition>,
+        mutations: &[Mutation],
+        preconditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         let mut owner_refs = BTreeSet::new();
         let mut evidence_owner_subjects = BTreeMap::new();
         let mut mutated_or_preconditioned_evidence_keys = BTreeSet::new();
         for mutation in mutations {
             match mutation {
-                StoreMutation::PutJson {
+                Mutation::PutJson {
                     namespace,
                     key,
                     value,
-                    ..
                 } if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE => {
                     let membership =
                         serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
@@ -1325,8 +1309,8 @@ impl MemoryRuntime {
                     owner_refs.insert(membership.owner_ref);
                     let _ = key;
                 }
-                StoreMutation::PutJson { namespace, key, .. }
-                | StoreMutation::DeleteJson { namespace, key, .. }
+                Mutation::PutJson { namespace, key, .. }
+                | Mutation::DeleteJson { namespace, key }
                     if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
                 {
                     mutated_or_preconditioned_evidence_keys.insert(key.clone());
@@ -1336,8 +1320,10 @@ impl MemoryRuntime {
         }
         for precondition in preconditions.iter() {
             match precondition {
-                StoreJsonPrecondition::Exact {
-                    namespace, value, ..
+                Precondition::JsonExact {
+                    namespace,
+                    expected: value,
+                    ..
                 } if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE => {
                     let membership =
                         serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
@@ -1352,8 +1338,8 @@ impl MemoryRuntime {
                     }
                     owner_refs.insert(membership.owner_ref);
                 }
-                StoreJsonPrecondition::Exact { namespace, key, .. }
-                | StoreJsonPrecondition::Absent { namespace, key }
+                Precondition::JsonExact { namespace, key, .. }
+                | Precondition::JsonAbsent { namespace, key }
                     if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
                 {
                     mutated_or_preconditioned_evidence_keys.insert(key.clone());
@@ -1378,14 +1364,14 @@ impl MemoryRuntime {
                     )?;
                     let head_value = store
                         .read_json_docs_by_keys(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                            crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                             std::slice::from_ref(&head_key),
                         )?
                         .into_iter()
                         .next()
-                        .map(|doc| doc.value);
+                        .map(|(_, value)| value);
                     owner_preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                        crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                         &head_key,
                         head_value.clone(),
                     ));
@@ -1404,14 +1390,14 @@ impl MemoryRuntime {
                     )?;
                     let material_value = store
                         .read_json_docs_by_keys(
-                            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                            crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                             std::slice::from_ref(&material_key),
                         )?
                         .into_iter()
                         .next()
-                        .map(|doc| doc.value);
+                        .map(|(_, value)| value);
                     owner_preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                        crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                         &material_key,
                         material_value,
                     ));
@@ -1434,16 +1420,16 @@ impl MemoryRuntime {
                             subject_id,
                         )?;
                         let preconditioned_value = preconditions.iter().find_map(|p| match p {
-                            StoreJsonPrecondition::Exact {
+                            Precondition::JsonExact {
                                 namespace,
                                 key,
-                                value,
+                                expected: value,
                             } if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
                                 && key == &manifest_key =>
                             {
                                 Some(Some(value.clone()))
                             }
-                            StoreJsonPrecondition::Absent { namespace, key }
+                            Precondition::JsonAbsent { namespace, key }
                                 if namespace
                                     == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
                                     && key == &manifest_key =>
@@ -1462,7 +1448,7 @@ impl MemoryRuntime {
                                     )?
                                     .into_iter()
                                     .next()
-                                    .map(|doc| doc.value);
+                                    .map(|(_, value)| value);
                                 owner_preconditions.push(json_precondition(
                                     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
                                     &manifest_key,
@@ -1493,7 +1479,7 @@ impl MemoryRuntime {
                         )?
                         .into_iter()
                         .next()
-                        .map(|doc| doc.value);
+                        .map(|(_, value)| value);
                     owner_preconditions.push(json_precondition(
                         GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                         &key,
@@ -1649,7 +1635,6 @@ impl MemoryRuntime {
             MemoryStoreMutationPlan {
                 mutations,
                 preconditions,
-                blob_preconditions: Vec::new(),
             },
         ))
     }
@@ -1728,7 +1713,6 @@ impl MemoryRuntime {
         let MemoryStoreMutationPlan {
             mutations,
             preconditions,
-            blob_preconditions: _,
         } = mutation_plan;
 
         Ok(MemoryLongTermExtractionTransactionPlan {

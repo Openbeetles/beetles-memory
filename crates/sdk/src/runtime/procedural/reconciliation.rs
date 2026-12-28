@@ -1,11 +1,24 @@
 //! The existing learning worker's subject-wide, bounded reconciliation branch.
 //! No fabricated turn, second queue or host-owned permission state is involved.
 use super::*;
-use crate::store_internal::procedural_feedback::{
-    self as owner, ProceduralReconciliationCommit,
+use crate::runtime::procedural_store::feedback_common::validate_subject_reconciliation_job;
+use crate::runtime::procedural_store::method_reconciliation::{
+    reconciliation_method_preconditions_in_snapshot, reconciliation_retained_task_refs_in_snapshot,
+    reconciliation_withdrawn_task_refs_in_snapshot,
+};
+use crate::runtime::procedural_store::producer::read_verified_producer_in_snapshot;
+use crate::runtime::procedural_store::reconciliation::{
+    commit_reconciliation_page, replay_reconciliation_page, ProceduralReconciliationCommit,
     ProceduralReconciliationPageAction as PageAction, ProceduralReconciliationPageInput,
 };
-use crate::store_internal::schema::{
+use crate::runtime::procedural_store::reconciliation_support::resume_reconciliation_capacity;
+use crate::runtime::procedural_store::source_dependents_verify::read_verified_source_dependents_in_snapshot;
+use crate::runtime::recall_store::procedural_receipts::{
+    validate_reconciliation_checkpoint_commitment,
+    validate_reconciliation_completion_single_receipt,
+};
+use crate::runtime::recall_store::procedural_semantic::VerifiedProceduralProducer;
+use crate::runtime::recall_store::{
     PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE, PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
     PROCEDURAL_PRODUCER_HEAD_NAMESPACE, PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
     RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
@@ -32,7 +45,7 @@ use bm_core::skills::{
 struct Source {
     ledger: ProceduralFeedbackApplicationLedgerV3,
     evidence: Option<PostTurnLearningEvidenceV3>,
-    producer: Option<owner::VerifiedProceduralProducer>,
+    producer: Option<VerifiedProceduralProducer>,
     permitted: bool,
 }
 
@@ -165,19 +178,19 @@ fn read<T: serde::de::DeserializeOwned>(
     store: &StorePlatform,
     namespace: &str,
     key: &str,
-    conditions: &mut Vec<StoreJsonPrecondition>,
+    conditions: &mut Vec<Precondition>,
 ) -> Result<Option<T>> {
     let value = store
         .read_json_docs_by_keys(namespace, &[key.to_owned()])?
         .pop()
-        .map(|document| document.value);
+        .map(|(_, value)| value);
     conditions.push(match &value {
-        Some(value) => StoreJsonPrecondition::Exact {
+        Some(expected) => Precondition::JsonExact {
             namespace: namespace.into(),
             key: key.into(),
-            value: value.clone(),
+            expected: expected.clone(),
         },
-        None => StoreJsonPrecondition::Absent {
+        None => Precondition::JsonAbsent {
             namespace: namespace.into(),
             key: key.into(),
         },
@@ -193,9 +206,8 @@ impl MemoryRuntime {
         request: crate::MemoryProceduralReconciliationStatusRequest,
     ) -> Result<crate::MemoryProceduralReconciliationStatusReport> {
         use bm_core::memory::{
-            MemoryMutationAuditRecord, MemoryMutationReceipt,
-            ProceduralLearningReadAvailabilityV1 as Availability, ProceduralReconciliationBlockV1,
-            ProceduralSubjectValidityStateV1 as State, MEMORY_MUTATION_AUDIT_NAMESPACE,
+            MemoryMutationReceipt, ProceduralLearningReadAvailabilityV1 as Availability,
+            ProceduralReconciliationBlockV1, ProceduralSubjectValidityStateV1 as State,
             MEMORY_MUTATION_RECEIPT_NAMESPACE,
         };
         let operation = crate::ProceduralLearningSdkOperation::Status;
@@ -218,8 +230,10 @@ impl MemoryRuntime {
                 ));
             }
             let store = &self.config.store_platform;
-            let outcome =
-                store.with_recall_immutable_read_session(&self.runtime_budget(), |context| {
+            let outcome = store.recall_store().with_read_session(
+                &self.runtime_budget(),
+                store.subject_authority().map(Arc::as_ref),
+                |context| {
                     let mut report = crate::MemoryProceduralReconciliationStatusReport {
                         read_availability: Availability::Ready,
                         block_reason: None,
@@ -252,31 +266,20 @@ impl MemoryRuntime {
                     let job: ProceduralFeedbackJobV2 = context
                         .read_json(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, &reference.job_id)?
                         .ok_or_else(repair)?;
-                    owner::validate_subject_reconciliation_job(&root, &job)?;
+                    validate_subject_reconciliation_job(&root, &job)?;
                     if let Some(authority) = &job.checkpoint_authority {
                         let key = authority.operation.storage_key();
                         let receipt: MemoryMutationReceipt = context
                             .read_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, &key)?
                             .ok_or_else(repair)?;
-                        let audit: MemoryMutationAuditRecord = context
-                            .read_json(MEMORY_MUTATION_AUDIT_NAMESPACE, &key)?
-                            .ok_or_else(repair)?;
-                        owner::validate_learning_mutation_proof(
-                            &receipt,
-                            &audit,
-                            "procedural_reconciliation_status",
-                        )?;
-                        owner::validate_reconciliation_checkpoint_commitment(&job, &receipt)?;
+                        validate_reconciliation_checkpoint_commitment(&job, &receipt)?;
                     }
                     if let Some(completion) = &job.receipt {
                         let key = completion.mutation_receipt_key();
                         let receipt: MemoryMutationReceipt = context
                             .read_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, key)?
                             .ok_or_else(repair)?;
-                        let audit: MemoryMutationAuditRecord = context
-                            .read_json(MEMORY_MUTATION_AUDIT_NAMESPACE, key)?
-                            .ok_or_else(repair)?;
-                        owner::validate_reconciliation_completion(&job, &receipt, &audit)?;
+                        validate_reconciliation_completion_single_receipt(&job, &receipt)?;
                     }
                     if report.block_reason == Some(ProceduralReconciliationBlockV1::Capacity) {
                         report.recovery =
@@ -286,8 +289,9 @@ impl MemoryRuntime {
                             });
                     }
                     Ok(report)
-                })?;
-            Ok(outcome.output)
+                },
+            )?;
+            Ok(outcome.value)
         })()
         .map_err(|error| {
             crate::ProceduralLearningSdkError::from_owner_error(operation, &error).into_core_error()
@@ -332,9 +336,9 @@ impl MemoryRuntime {
                 bm_core::memory::MemoryMutationOperationKind::ProceduralLearning,
             )?;
             let store = &self.config.store_platform;
-            let report = owner::resume_reconciliation_capacity(
-                store,
-                self.memory_write_transaction_scope(),
+            let report = resume_reconciliation_capacity(
+                store.storage(),
+                &self.memory_write_transaction_scope(),
                 &self.runtime_budget(),
                 identity,
                 request,
@@ -369,8 +373,8 @@ impl MemoryRuntime {
             return Err(repair());
         };
         let store = &self.config.store_platform;
-        if let Some(replay) = owner::replay_reconciliation_page(
-            store,
+        if let Some(replay) = replay_reconciliation_page(
+            store.storage(),
             &self.memory_write_transaction_scope(),
             job,
             lease_owner,
@@ -474,10 +478,10 @@ impl MemoryRuntime {
                 now,
             )?;
             let mut exact_conditions = Vec::new();
-            merge_json_preconditions(&mut exact_conditions, conditions)?;
-            return owner::commit_reconciliation_page(
-                store,
-                self.memory_write_transaction_scope(),
+            merge_all_preconditions(&mut exact_conditions, conditions)?;
+            return commit_reconciliation_page(
+                store.storage(),
+                &self.memory_write_transaction_scope(),
                 &budget,
                 ProceduralReconciliationPageInput {
                     claimed_job: job.clone(),
@@ -567,16 +571,18 @@ impl MemoryRuntime {
                                 body == &material.body && status == &material.status
                             });
                             let (withdrawn, task_conditions) =
-                                owner::reconciliation_withdrawn_task_refs(
-                                    store,
-                                    &work.scope,
-                                    &material,
-                                    &checkpoint,
-                                    &conditions,
-                                    &budget,
-                                )?;
+                                store.storage().with_snapshot(|snap| {
+                                    reconciliation_withdrawn_task_refs_in_snapshot(
+                                        snap,
+                                        &work.scope,
+                                        &material,
+                                        &checkpoint,
+                                        &conditions,
+                                        store.capacity(),
+                                    )
+                                })?;
                             withdrawn_task_refs = withdrawn;
-                            merge_json_preconditions(&mut conditions, task_conditions)?;
+                            merge_all_preconditions(&mut conditions, task_conditions)?;
                             if material.owner_revision == head.current_revision {
                                 current_material = Some(material.clone());
                             }
@@ -696,7 +702,7 @@ impl MemoryRuntime {
                                     .max_agent_tool_experience_owners_per_subject,
                             )?;
                             mutations.extend(planned);
-                            merge_json_preconditions(&mut conditions, expected)?;
+                            merge_all_preconditions(&mut conditions, expected)?;
                             tools = Some(next_manifest);
                             last_revision = revision;
                             checkpoint.verified_owners.push(Proof {
@@ -837,11 +843,17 @@ impl MemoryRuntime {
                             &current.owning_scope,
                             vec![next.clone()],
                         )?;
-                        if !plan.blob_preconditions.is_empty() {
+                        if plan.preconditions.iter().any(|p| {
+                            matches!(
+                                p,
+                                Precondition::BlobExactSha256 { .. }
+                                    | Precondition::BlobAbsent { .. }
+                            )
+                        }) {
                             return Err(repair());
                         }
                         mutations.extend(plan.mutations);
-                        merge_json_preconditions(&mut conditions, plan.preconditions)?;
+                        merge_all_preconditions(&mut conditions, plan.preconditions)?;
                         let manifest = skills.as_ref().ok_or_else(repair)?;
                         let mut bindings = manifest.owner_bindings.clone();
                         bindings.retain(|binding| binding.owner_ref != current.owner_ref);
@@ -898,19 +910,21 @@ impl MemoryRuntime {
             checkpoint.content_digest = checkpoint.canonical_digest()?;
         }
         let mut exact_conditions = Vec::new();
-        merge_json_preconditions(&mut exact_conditions, conditions)?;
-        let method_conditions = owner::reconciliation_method_preconditions(
-            store,
-            &job.work.subject_scope(),
-            &checkpoint,
-            &mutations,
-            &exact_conditions,
-            &budget,
-        )?;
-        merge_json_preconditions(&mut exact_conditions, method_conditions)?;
-        owner::commit_reconciliation_page(
-            store,
-            self.memory_write_transaction_scope(),
+        merge_all_preconditions(&mut exact_conditions, conditions)?;
+        let method_conditions = store.storage().with_snapshot(|snap| {
+            reconciliation_method_preconditions_in_snapshot(
+                snap,
+                &job.work.subject_scope(),
+                &checkpoint,
+                &mutations,
+                &exact_conditions,
+                store.capacity(),
+            )
+        })?;
+        merge_all_preconditions(&mut exact_conditions, method_conditions)?;
+        commit_reconciliation_page(
+            store.storage(),
+            &self.memory_write_transaction_scope(),
             &budget,
             ProceduralReconciliationPageInput {
                 claimed_job: job.clone(),
@@ -934,7 +948,7 @@ impl MemoryRuntime {
         job_id: &str,
         sources: &mut BTreeMap<String, Source>,
         dependencies: &mut Vec<Dependency>,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         if sources.contains_key(job_id) {
             return Ok(());
@@ -971,7 +985,7 @@ impl MemoryRuntime {
         );
         let record: bm_core::memory::TranscriptTurnHeader = read(
             store,
-            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
             &physical_key,
             conditions,
         )?
@@ -996,7 +1010,9 @@ impl MemoryRuntime {
                 return Err(repair());
             }
             let reference = evidence.authority.producer_revision().ok_or_else(repair)?;
-            let producer = owner::read_verified_procedural_producer(store, reference)?;
+            let producer = store
+                .storage()
+                .with_snapshot(|snap| read_verified_producer_in_snapshot(snap, reference))?;
             producer
                 .historical
                 .authorize_evidence_with_current(
@@ -1005,10 +1021,10 @@ impl MemoryRuntime {
                     &evidence,
                 )
                 .map_err(|_| repair())?;
-            conditions.push(StoreJsonPrecondition::Exact {
+            conditions.push(Precondition::JsonExact {
                 namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
                 key: producer.head.binding_key.clone(),
-                value: bm_core::compact_runtime::json::to_value(&producer.head)
+                expected: bm_core::compact_runtime::json::to_value(&producer.head)
                     .map_err(|_| repair())?,
             });
             source.permitted = self.reconciliation_producer_permitted(&producer, conditions)?;
@@ -1016,16 +1032,18 @@ impl MemoryRuntime {
                 source_revision,
             } = &producer.historical.spec.source_authority
             {
-                let (root, expected) = owner::source_dependents::read_verified(
-                    store,
-                    &self.config.memory_space_id,
-                    &source_revision.owner_ref,
-                    crate::store_internal::StoreCapacityBudget::from_runtime_budget(
-                        self.runtime_budget().store_budget,
-                    ),
-                )?;
+                let (root, expected) = store.storage().with_snapshot(|snap| {
+                    read_verified_source_dependents_in_snapshot(
+                        snap,
+                        &self.config.memory_space_id,
+                        &source_revision.owner_ref,
+                        crate::storage::config::StoreCapacityBudget::from_runtime_budget(
+                            self.runtime_budget().store_budget,
+                        ),
+                    )
+                })?;
                 let root = root.ok_or_else(repair)?;
-                merge_json_preconditions(conditions, expected)?;
+                merge_all_preconditions(conditions, expected)?;
                 dependencies.push(Dependency::Source {
                     owner_ref: root.owner_ref,
                     post_image: root.current,
@@ -1046,8 +1064,8 @@ impl MemoryRuntime {
 
     fn reconciliation_producer_permitted(
         &self,
-        producer: &owner::VerifiedProceduralProducer,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        producer: &VerifiedProceduralProducer,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<bool> {
         let mut permitted = producer.current.state == ProceduralProducerStateV1::Active;
         let governance = self.validate_procedural_current_governance(
@@ -1061,7 +1079,7 @@ impl MemoryRuntime {
         );
         for result in [governance.map(|_| Vec::new()), source] {
             match result {
-                Ok(expected) => merge_json_preconditions(conditions, expected)?,
+                Ok(expected) => merge_all_preconditions(conditions, expected)?,
                 Err(Error::Other { source, .. })
                     if source
                         .downcast_ref::<crate::ProceduralLearningSdkError>()
@@ -1083,7 +1101,7 @@ impl MemoryRuntime {
     pub(super) fn authorized_retained_tool_body(
         &self,
         material: &AgentToolExperienceRevisionMaterialV4,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<Option<Body>> {
         self.authorized_retained_tool_material(material, conditions)
             .map(|reduced| reduced.body.map(|(body, _)| body))
@@ -1092,7 +1110,7 @@ impl MemoryRuntime {
     pub(super) fn authorized_retained_tool_material(
         &self,
         material: &AgentToolExperienceRevisionMaterialV4,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<ReconciledToolMaterial> {
         self.reconcile_tool_material(
             material,
@@ -1107,7 +1125,7 @@ impl MemoryRuntime {
         &self,
         source: &bm_core::memory::GovernanceMethodExtractionSourceV1,
         dependencies: &mut Vec<Dependency>,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<bool> {
         use bm_core::memory::{
             PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceExecutionBindingV1,
@@ -1156,7 +1174,7 @@ impl MemoryRuntime {
         );
         let record: bm_core::memory::TranscriptTurnHeader = read(
             store,
-            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
             &physical,
             conditions,
         )?
@@ -1173,7 +1191,9 @@ impl MemoryRuntime {
         source.validate_against_header(&job, &binding, &record)?;
         let evidence = record.learning_evidence.as_deref().ok_or_else(repair)?;
         let reference = evidence.authority.producer_revision().ok_or_else(repair)?;
-        let producer = owner::read_verified_procedural_producer(store, reference)?;
+        let producer = store
+            .storage()
+            .with_snapshot(|snap| read_verified_producer_in_snapshot(snap, reference))?;
         let producer_scope = bm_core::memory::ProceduralProducerScopeV1 {
             memory_space_id: source.identity.memory_space_id.clone(),
             mounted_subject_id: source.identity.mounted_subject_id.clone(),
@@ -1190,10 +1210,10 @@ impl MemoryRuntime {
                 .historical
                 .authorize_evidence_with_current(&producer.current, &producer_scope, evidence)
                 .is_ok();
-        conditions.push(StoreJsonPrecondition::Exact {
+        conditions.push(Precondition::JsonExact {
             namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
             key: producer.head.binding_key.clone(),
-            value: bm_core::compact_runtime::json::to_value(&producer.head)
+            expected: bm_core::compact_runtime::json::to_value(&producer.head)
                 .map_err(|_| repair())?,
         });
         dependencies.push(Dependency::Producer {
@@ -1214,7 +1234,7 @@ impl MemoryRuntime {
                 },
                 crate::ProceduralLearningSdkOperation::ApplyFeedback,
             ) {
-                Ok(expected) => merge_json_preconditions(conditions, expected)?,
+                Ok(expected) => merge_all_preconditions(conditions, expected)?,
                 Err(Error::Other { source, .. })
                     if source
                         .downcast_ref::<crate::ProceduralLearningSdkError>()
@@ -1227,16 +1247,18 @@ impl MemoryRuntime {
                 }
                 Err(error) => return Err(error),
             }
-            let (root, expected) = owner::source_dependents::read_verified(
-                store,
-                &self.config.memory_space_id,
-                &revision.owner_ref,
-                crate::store_internal::StoreCapacityBudget::from_runtime_budget(
-                    self.runtime_budget().store_budget,
-                ),
-            )?;
+            let (root, expected) = store.storage().with_snapshot(|snap| {
+                read_verified_source_dependents_in_snapshot(
+                    snap,
+                    &self.config.memory_space_id,
+                    &revision.owner_ref,
+                    crate::storage::config::StoreCapacityBudget::from_runtime_budget(
+                        self.runtime_budget().store_budget,
+                    ),
+                )
+            })?;
             let root = root.ok_or_else(repair)?;
-            merge_json_preconditions(conditions, expected)?;
+            merge_all_preconditions(conditions, expected)?;
             dependencies.push(Dependency::Source {
                 owner_ref: root.owner_ref,
                 post_image: root.current,
@@ -1252,7 +1274,7 @@ impl MemoryRuntime {
         applied_body: &Body,
         sources: &mut BTreeMap<String, Source>,
         dependencies: &mut Vec<Dependency>,
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<ReconciledToolMaterial> {
         let mut body = applied_body.clone();
         let mut references = match &body {
@@ -1280,15 +1302,18 @@ impl MemoryRuntime {
             references.extend(task.execution_refs.clone());
             valid_tasks.push(task.clone());
         }
-        let (retained_tasks, task_conditions) = owner::reconciliation_retained_task_refs(
-            &self.config.store_platform,
-            material,
-            applied_body,
-            dependencies,
-            conditions,
-            &self.runtime_budget(),
-        )?;
-        merge_json_preconditions(conditions, task_conditions)?;
+        let store_platform = &self.config.store_platform;
+        let (retained_tasks, task_conditions) = store_platform.storage().with_snapshot(|snap| {
+            reconciliation_retained_task_refs_in_snapshot(
+                snap,
+                material,
+                applied_body,
+                dependencies,
+                conditions,
+                store_platform.capacity(),
+            )
+        })?;
+        merge_all_preconditions(conditions, task_conditions)?;
         valid_tasks.retain(|task| {
             retained_tasks
                 .iter()
@@ -1531,7 +1556,7 @@ impl MemoryRuntime {
     fn refresh_reconciliation_dependencies(
         &self,
         dependencies: &[Dependency],
-        conditions: &mut Vec<StoreJsonPrecondition>,
+        conditions: &mut Vec<Precondition>,
     ) -> Result<()> {
         let store = &self.config.store_platform;
         for dependency in dependencies {
@@ -1541,18 +1566,19 @@ impl MemoryRuntime {
                     current_revision,
                     permitted,
                 } => {
-                    let verified =
-                        owner::read_verified_procedural_producer(store, original_revision)?;
+                    let verified = store.storage().with_snapshot(|snap| {
+                        read_verified_producer_in_snapshot(snap, original_revision)
+                    })?;
                     if verified.head.current != *current_revision {
                         return Err(Error::conflict(
                             "procedural_reconciliation",
                             "producer pin changed",
                         ));
                     }
-                    conditions.push(StoreJsonPrecondition::Exact {
+                    conditions.push(Precondition::JsonExact {
                         namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
                         key: current_revision.binding_key.clone(),
-                        value: bm_core::compact_runtime::json::to_value(&verified.head)
+                        expected: bm_core::compact_runtime::json::to_value(&verified.head)
                             .map_err(|_| repair())?,
                     });
                     if self.reconciliation_producer_permitted(&verified, conditions)? != *permitted
@@ -1581,7 +1607,7 @@ impl MemoryRuntime {
                     );
                     let record: bm_core::memory::TranscriptTurnHeader = read(
                         store,
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                         &physical,
                         conditions,
                     )?
@@ -1615,7 +1641,7 @@ impl MemoryRuntime {
                     );
                     let record: bm_core::memory::TranscriptTurnHeader = read(
                         store,
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                         &physical,
                         conditions,
                     )?
@@ -1636,16 +1662,18 @@ impl MemoryRuntime {
                     post_image,
                     owner_state_digest,
                 } => {
-                    let (root, expected) = owner::source_dependents::read_verified(
-                        store,
-                        &self.config.memory_space_id,
-                        owner_ref,
-                        crate::store_internal::StoreCapacityBudget::from_runtime_budget(
-                            self.runtime_budget().store_budget,
-                        ),
-                    )?;
+                    let (root, expected) = store.storage().with_snapshot(|snap| {
+                        read_verified_source_dependents_in_snapshot(
+                            snap,
+                            &self.config.memory_space_id,
+                            owner_ref,
+                            crate::storage::config::StoreCapacityBudget::from_runtime_budget(
+                                self.runtime_budget().store_budget,
+                            ),
+                        )
+                    })?;
                     let root = root.ok_or_else(repair)?;
-                    merge_json_preconditions(conditions, expected)?;
+                    merge_all_preconditions(conditions, expected)?;
                     if root.current != *post_image || root.content_digest != *owner_state_digest {
                         return Err(Error::conflict(
                             "procedural_reconciliation",

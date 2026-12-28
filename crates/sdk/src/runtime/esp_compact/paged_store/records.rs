@@ -1,11 +1,9 @@
 use super::super::store::CompactMutation;
 use super::codec::{capacity, corrupt, MAX_WAL, PAGE};
 use super::{Pages, Transaction, WritePurpose};
-use crate::store_internal::{
-    config::{enforce_event_key_budget, enforce_logical_key_budget},
-    event::{MemoryStoreEvent, MemoryStoreEventKind},
-    manifest::{materialize_metric_event_source, StoreMetricEventSourceRead},
-};
+use crate::runtime::metric_events::{materialize_metric_event_source, StoreMetricEventSourceRead};
+use crate::storage::config::{enforce_event_key_budget, enforce_logical_key_budget};
+use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind};
 use crate::StoreCapacityBudget;
 use bm_core::{budget::RuntimeBudgetReport, Error, Result};
 use sha2::{Digest, Sha256};

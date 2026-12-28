@@ -285,10 +285,9 @@ impl Journal {
         &self.intent.stamp.space_id
     }
 
-    pub(crate) fn event(&self, now: u64) -> crate::store_internal::MemoryStoreEvent {
-        use crate::store_internal::event::{
-            MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope,
-        };
+    #[cfg(feature = "target-esp")]
+    pub(crate) fn event(&self, now: u64) -> crate::storage::types::MemoryStoreEvent {
+        use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope};
         MemoryStoreEvent::new(
             format!("publication:{}", self.seal),
             MemoryStoreEventKind::MemoryPolicy,

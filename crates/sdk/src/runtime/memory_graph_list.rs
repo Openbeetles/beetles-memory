@@ -1,7 +1,7 @@
 //! Inspection keeps the whole graph and its live owners in one authorized read.
 use super::*;
-use crate::store_internal::recall_read::RecallImmutableReadContext;
-use crate::store_internal::transcript_cursor::MountCursorSeed;
+use crate::runtime::recall_store::RecallReadContext as RecallImmutableReadContext;
+use crate::runtime::transcript_store::cursor::MountCursorSeed;
 use bm_core::memory::{
     canonical_recall_evidence_group, memory_graph_scope_revision_key,
     validate_memory_graph_physical_chain, MemoryGraphInspectView, MemoryGraphListReport,
@@ -84,7 +84,7 @@ impl Budget<'_> {
     }
     fn finish(
         &self,
-        receipt: &crate::store_internal::StoreReadReceipt,
+        receipt: &crate::runtime::recall_store::RecallReadMetrics,
         answer: &MemoryGraphListReport,
     ) -> Result<()> {
         // The receipt counts every distinct read in the same session, including
@@ -201,200 +201,214 @@ impl MemoryRuntime {
         let subject = &scope.mounted_subject_id;
         let page = GraphPage::new(self, request, &store.mount_cursor_seed, now)?;
         let session = store
-            .with_recall_immutable_read_session(&report, |context| {
-                let availability = if page.include_procedures()
-                    && self.capabilities.governed_state.procedural_recall.visible
-                {
-                    context.materialize_subject_learning_fence(space, subject)?
-                } else {
-                    None
-                };
-                let key = memory_graph_scope_manifest_key(space, subject);
-                let revision_key = memory_graph_scope_revision_key(space, subject);
-                let Some(value) = context.read_json_value(MEMORY_GRAPH_MANIFEST_NAMESPACE, &key)?
-                else {
-                    if context.graph_has_residue(space, subject)? {
-                        return page.damaged(availability);
-                    }
-                    return page.empty(availability);
-                };
-                budget.charge(&value)?;
-                let Ok(manifest) = serde_json::from_value::<MemoryGraphScopeManifest>(value) else {
-                    return page.damaged(availability);
-                };
-                if manifest.memory_space_id != *space
-                    || manifest.mounted_subject_id != *subject
-                    || manifest.revision.storage_key != revision_key
-                    || !validate_memory_graph_scope_manifest(&manifest).verified
-                {
-                    return page.damaged(availability);
-                }
-                if manifest.node_count > limits.max_graph_nodes_loaded
-                    || manifest.edge_count > limits.max_graph_edges_loaded
-                    || manifest.backlink_count > limits.max_backlinks_loaded
-                    || manifest.index_count > limits.max_graph_nodes_loaded
-                {
-                    return Err(budget_exceeded());
-                }
-                let reader = GraphReader {
-                    context: RefCell::new(context),
-                    failure: RefCell::new(None),
-                    budget: &budget,
-                };
-                let graph = load_memory_graph_closure(
-                    &reader,
-                    &manifest,
-                    &manifest.recall_indexes,
-                    Some(GraphClosureLoadLimits {
-                        max_nodes: limits.max_graph_nodes_loaded,
-                        max_edges: limits.max_graph_edges_loaded,
-                        max_backlinks: limits.max_backlinks_loaded,
-                    }),
-                );
-                if let Some(err) = reader.failure.into_inner() {
-                    return Err(err);
-                }
-                let Ok(graph) = graph else {
-                    return page.damaged(availability);
-                };
-                let owners = graph
-                    .node_memberships
-                    .iter()
-                    .map(|m| &m.owner_ref)
-                    .collect::<BTreeSet<_>>();
-                if owners.len() > report.governed_state_budget.max_validity_joins {
-                    return Err(budget_exceeded());
-                }
-                let mut evidence = evidence::EvidenceClaims::default();
-                for owner in owners {
-                    budget.checkpoint()?;
-                    if owner.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
-                        if !evidence.materialize(context, space, &owner.owner_id, now, &budget)? {
+            .recall_store()
+            .with_read_session(
+                &report,
+                store.subject_authority().map(Arc::as_ref),
+                |context| {
+                    let availability = if page.include_procedures()
+                        && self.capabilities.governed_state.procedural_recall.visible
+                    {
+                        context.materialize_subject_learning_fence(space, subject)?
+                    } else {
+                        None
+                    };
+                    let key = memory_graph_scope_manifest_key(space, subject);
+                    let revision_key = memory_graph_scope_revision_key(space, subject);
+                    let Some(value) =
+                        context.read_json_value(MEMORY_GRAPH_MANIFEST_NAMESPACE, &key)?
+                    else {
+                        if context.graph_has_residue(space, subject)? {
                             return page.damaged(availability);
                         }
-                        continue;
+                        return page.empty(availability);
+                    };
+                    budget.charge(&value)?;
+                    let Ok(manifest) = serde_json::from_value::<MemoryGraphScopeManifest>(value)
+                    else {
+                        return page.damaged(availability);
+                    };
+                    if manifest.memory_space_id != *space
+                        || manifest.mounted_subject_id != *subject
+                        || manifest.revision.storage_key != revision_key
+                        || !validate_memory_graph_scope_manifest(&manifest).verified
+                    {
+                        return page.damaged(availability);
                     }
-                    match self.materialize_recall_owner(context, owner, &report) {
-                        // The graph already passed the requested owner and graph limits.
-                        // Missing or inconsistent retained history is an integrity fault.
-                        Err(error)
-                            if matches!(
-                                error.stage(),
-                                "recall_immutable_read_decode"
-                                    | "long_term_version_head_binding"
-                                    | "recall_long_term_owner_closure"
-                                    | "long_term_version_scope_manifest"
-                            ) =>
-                        {
-                            return page.damaged(availability)
+                    if manifest.node_count > limits.max_graph_nodes_loaded
+                        || manifest.edge_count > limits.max_graph_edges_loaded
+                        || manifest.backlink_count > limits.max_backlinks_loaded
+                        || manifest.index_count > limits.max_graph_nodes_loaded
+                    {
+                        return Err(budget_exceeded());
+                    }
+                    let reader = GraphReader {
+                        context: RefCell::new(context),
+                        failure: RefCell::new(None),
+                        budget: &budget,
+                    };
+                    let graph = load_memory_graph_closure(
+                        &reader,
+                        &manifest,
+                        &manifest.recall_indexes,
+                        Some(GraphClosureLoadLimits {
+                            max_nodes: limits.max_graph_nodes_loaded,
+                            max_edges: limits.max_graph_edges_loaded,
+                            max_backlinks: limits.max_backlinks_loaded,
+                        }),
+                    );
+                    if let Some(err) = reader.failure.into_inner() {
+                        return Err(err);
+                    }
+                    let Ok(graph) = graph else {
+                        return page.damaged(availability);
+                    };
+                    let owners = graph
+                        .node_memberships
+                        .iter()
+                        .map(|m| &m.owner_ref)
+                        .collect::<BTreeSet<_>>();
+                    if owners.len() > report.governed_state_budget.max_validity_joins {
+                        return Err(budget_exceeded());
+                    }
+                    let mut evidence = evidence::EvidenceClaims::default();
+                    for owner in owners {
+                        budget.checkpoint()?;
+                        if owner.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
+                            if !evidence.materialize(
+                                context,
+                                space,
+                                &owner.owner_id,
+                                now,
+                                &budget,
+                            )? {
+                                return page.damaged(availability);
+                            }
+                            continue;
                         }
-                        result => result?,
-                    }
-                    if owner.owner_plane == GovernedMemoryOwnerPlane::LongTerm {
-                        let key = scoped_long_term_control_storage_key(
-                            space,
-                            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                            &owner.owner_id,
-                        )?;
-                        context.read_json_value(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &key)?;
-                        let facet = scoped_memory_facet_owner_storage_key(space, space, owner)
-                            .map_err(|_| Error::config_code(STAGE, "invalid_owner_scope"))?;
-                        context.read_json_value(MEMORY_FACET_INDEX_NAMESPACE, &facet)?;
-                    }
-                }
-                self.materialize_long_term_governed_evidence_sources(context, &report)?;
-                let view = context.take_materialized_view();
-                let bindings = match self.graph_owner_bindings_from_read_view(
-                    &view,
-                    &view,
-                    &graph.node_memberships,
-                ) {
-                    Ok(bindings) => bindings,
-                    Err(_) => return page.damaged(availability),
-                };
-                if !validate_memory_graph_physical_chain(
-                    &manifest,
-                    &graph.indexes,
-                    &graph.node_memberships,
-                    &graph.edge_memberships,
-                    &graph.backlink_memberships,
-                    &graph.nodes,
-                    &graph.edges,
-                    &graph.backlinks,
-                    &bindings,
-                )
-                .verified
-                {
-                    return page.damaged(availability);
-                }
-                let material = self.build_materialized_long_term_recall_states(
-                    &view,
-                    crate::MemoryRecallTemporalOperation::Current,
-                    &report,
-                    now,
-                )?;
-                let visible = self
-                    .materialized_visible_long_term_entries(
-                        &view,
-                        &material.owner_states,
-                        crate::MemoryRecallTemporalOperation::Current,
-                    )?
-                    .into_iter()
-                    .map(|entry| (entry.id.clone(), entry))
-                    .collect::<BTreeMap<_, _>>();
-                let mut eligible = BTreeMap::new();
-                for binding in bindings.into_iter().filter(|binding| binding.visible) {
-                    let owner = &binding.owner_ref;
-                    let source = match owner.owner_plane {
-                        GovernedMemoryOwnerPlane::LongTerm => {
+                        match self.materialize_recall_owner(context, owner, &report) {
+                            // The graph already passed the requested owner and graph limits.
+                            // Missing or inconsistent retained history is an integrity fault.
+                            Err(error)
+                                if matches!(
+                                    error.stage(),
+                                    "recall_immutable_read_decode"
+                                        | "long_term_version_head_binding"
+                                        | "recall_long_term_owner_closure"
+                                        | "long_term_version_scope_manifest"
+                                ) =>
+                            {
+                                return page.damaged(availability)
+                            }
+                            result => result?,
+                        }
+                        if owner.owner_plane == GovernedMemoryOwnerPlane::LongTerm {
                             let key = scoped_long_term_control_storage_key(
                                 space,
                                 LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
                                 &owner.owner_id,
                             )?;
-                            if view
-                                .json_value(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &key)
-                                .is_some()
-                            {
-                                continue;
-                            }
-                            let Some(entry) = visible.get(&owner.owner_id) else {
-                                continue;
-                            };
-                            if entry.owner_revision != binding.owner_revision {
-                                continue;
-                            }
-                            EligibleNodeSource::LongTerm {
-                                topic: entry.topic.clone(),
-                                canonical_entities: entry.canonical_entities.clone(),
-                                updated_at: entry.updated_at,
-                            }
+                            context.read_json_value(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &key)?;
+                            let facet = scoped_memory_facet_owner_storage_key(space, space, owner)
+                                .map_err(|_| Error::config_code(STAGE, "invalid_owner_scope"))?;
+                            context.read_json_value(MEMORY_FACET_INDEX_NAMESPACE, &facet)?;
                         }
-                        GovernedMemoryOwnerPlane::EvidenceDocument
-                            if evidence.current(&owner.owner_id) =>
-                        {
-                            let Some(summary) = evidence.summary(&owner.owner_id) else {
-                                continue;
-                            };
-                            EligibleNodeSource::EvidenceDocument(summary.clone())
-                        }
-                        _ => continue,
+                    }
+                    self.materialize_long_term_governed_evidence_sources(context, &report)?;
+                    let view = context.take_materialized_view();
+                    let bindings = match self.graph_owner_bindings_from_read_view(
+                        &view,
+                        &view,
+                        &graph.node_memberships,
+                    ) {
+                        Ok(bindings) => bindings,
+                        Err(_) => return page.damaged(availability),
                     };
-                    eligible.insert(
-                        binding.node_id,
-                        EligibleNodeDisplay {
-                            owner_plane: owner.owner_plane,
-                            source,
-                        },
-                    );
-                }
-                budget.checkpoint()?;
-                let answer = page.project(&graph, eligible, availability, &budget)?;
-                budget.checkpoint()?;
-                Ok(answer)
-            })
+                    if !validate_memory_graph_physical_chain(
+                        &manifest,
+                        &graph.indexes,
+                        &graph.node_memberships,
+                        &graph.edge_memberships,
+                        &graph.backlink_memberships,
+                        &graph.nodes,
+                        &graph.edges,
+                        &graph.backlinks,
+                        &bindings,
+                    )
+                    .verified
+                    {
+                        return page.damaged(availability);
+                    }
+                    let material = self.build_materialized_long_term_recall_states(
+                        &view,
+                        crate::MemoryRecallTemporalOperation::Current,
+                        &report,
+                        now,
+                    )?;
+                    let visible = self
+                        .materialized_visible_long_term_entries(
+                            &view,
+                            &material.owner_states,
+                            crate::MemoryRecallTemporalOperation::Current,
+                        )?
+                        .into_iter()
+                        .map(|entry| (entry.id.clone(), entry))
+                        .collect::<BTreeMap<_, _>>();
+                    let mut eligible = BTreeMap::new();
+                    for binding in bindings.into_iter().filter(|binding| binding.visible) {
+                        let owner = &binding.owner_ref;
+                        let source = match owner.owner_plane {
+                            GovernedMemoryOwnerPlane::LongTerm => {
+                                let key = scoped_long_term_control_storage_key(
+                                    space,
+                                    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                                    &owner.owner_id,
+                                )?;
+                                if view
+                                    .json_value(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &key)
+                                    .is_some()
+                                {
+                                    continue;
+                                }
+                                let Some(entry) = visible.get(&owner.owner_id) else {
+                                    continue;
+                                };
+                                if entry.owner_revision != binding.owner_revision {
+                                    continue;
+                                }
+                                EligibleNodeSource::LongTerm {
+                                    topic: entry.topic.clone(),
+                                    canonical_entities: entry.canonical_entities.clone(),
+                                    updated_at: entry.updated_at,
+                                }
+                            }
+                            GovernedMemoryOwnerPlane::EvidenceDocument
+                                if evidence.current(&owner.owner_id) =>
+                            {
+                                let Some(summary) = evidence.summary(&owner.owner_id) else {
+                                    continue;
+                                };
+                                EligibleNodeSource::EvidenceDocument(summary.clone())
+                            }
+                            _ => continue,
+                        };
+                        eligible.insert(
+                            binding.node_id,
+                            EligibleNodeDisplay {
+                                owner_plane: owner.owner_plane,
+                                source,
+                            },
+                        );
+                    }
+                    budget.checkpoint()?;
+                    let answer = page.project(&graph, eligible, availability, &budget)?;
+                    budget.checkpoint()?;
+                    Ok(answer)
+                },
+            )
             .map_err(safe_read_error)?;
-        budget.finish(&session.receipt, &session.output)?;
-        Ok(session.output)
+        let answer = session.value;
+        budget.finish(&session.metrics, &answer)?;
+        Ok(answer)
     }
 }

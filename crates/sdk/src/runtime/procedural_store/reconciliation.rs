@@ -186,7 +186,7 @@ pub(crate) fn commit_reconciliation_page(
     input: ProceduralReconciliationPageInput,
 ) -> Result<ProceduralReconciliationCommit> {
     let stage = "procedural_reconciliation_page";
-    budget.validate_for_admission(input.now)?;
+    budget.validate_for_admission(super::current_unix_secs())?;
     validate_procedural_caller_mutations(&input.mutations, stage)?;
     let before = input.claimed_job;
     let finish = input.action == ProceduralReconciliationPageAction::Publish;
@@ -576,7 +576,9 @@ pub(crate) fn commit_reconciliation_page(
             after_job,
             receipt,
         } => {
-            let report = storage.commit(batch)?;
+            let report = storage
+                .commit(batch)
+                .map_err(super::map_sqlite_busy_error)?;
             if let Some(replayed_receipt) = report.replayed_receipt {
                 if replayed_receipt.identity != identity || replayed_receipt.intent_digest != intent
                 {

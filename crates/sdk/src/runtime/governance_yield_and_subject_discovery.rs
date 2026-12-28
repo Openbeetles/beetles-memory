@@ -2,10 +2,6 @@ use super::*;
 
 use bm_core::memory::RelationshipScope;
 
-use crate::store_internal::post_turn_governance::{
-    release_claimed_governance_job_for_shutdown as store_release_claimed_job_for_shutdown,
-    yield_claimed_governance_job as store_yield_claimed_job,
-};
 use crate::MemoryGovernanceClaimedJobYieldRequest;
 
 impl MemoryRuntime {
@@ -65,22 +61,23 @@ impl MemoryRuntime {
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let before =
-            read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
+        let before = store_platform
+            .governance_store()
+            .read_job(request.job_id.trim())?
+            .ok_or_else(|| {
                 Error::not_found("post_turn_governance_yield", "governance job not found")
             })?;
         self.validate_governance_job_runtime_scope(&before)?;
-        let job = store_yield_claimed_job(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
-            &self.runtime_budget(),
-            &before.job_id,
-            &request.lease_owner,
-            request.lease_epoch,
-            request.retry_after_secs,
-            self.config.clock.now_secs(),
-        )?;
+        let job = store_platform
+            .governance_store()
+            .yield_claimed_governance_job(
+                &self.runtime_budget(),
+                &before.job_id,
+                &request.lease_owner,
+                request.lease_epoch,
+                request.retry_after_secs,
+                self.config.clock.now_secs(),
+            )?;
         Ok(Box::new(job))
     }
 
@@ -92,21 +89,20 @@ impl MemoryRuntime {
     ) -> Result<bool> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
-        let Some(before) = read_governance_job(store_platform, job_id.trim())? else {
+        let Some(before) = store_platform.governance_store().read_job(job_id.trim())? else {
             return Ok(false);
         };
         self.validate_governance_job_runtime_scope(&before)?;
         let now_secs = self.governance_now_secs().max(1);
-        let released = store_release_claimed_job_for_shutdown(
-            store_platform,
-            self.memory_write_transaction_scope()
-                .with_conversation(before.identity.conversation_id.clone()),
-            &self.runtime_budget(),
-            &before.job_id,
-            lease_owner,
-            lease_epoch,
-            now_secs,
-        )?;
+        let released = store_platform
+            .governance_store()
+            .release_claimed_governance_job_for_shutdown(
+                &self.runtime_budget(),
+                &before.job_id,
+                lease_owner,
+                lease_epoch,
+                now_secs,
+            )?;
         if released {
             self.notify_learning_wake_sinks();
         }
@@ -170,10 +166,10 @@ impl MemoryRuntime {
             });
         let mut budget = SCOPES_PER_CYCLE;
         if !scan.semantic_done {
-            let mut keys = store.governance_scope_keys_page(
+            let mut keys = store.governance_store().governance_scope_keys_page(
                 &self.config.memory_space_id,
                 &self.config.subject_id,
-                &scan.after,
+                (!scan.after.is_empty()).then_some(scan.after.as_str()),
                 budget + 1,
             )?;
             let has_next_page = keys.len() > budget;
@@ -242,14 +238,14 @@ impl MemoryRuntime {
         Ok((discovery, scan.procedural))
     }
 
-    fn governance_discovery_store(&self) -> Result<&crate::store_internal::StorePlatform> {
+    fn governance_discovery_store(&self) -> Result<&StorePlatform> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         Ok(&self.config.store_platform)
     }
 
     fn observe_governance_scope(
         &self,
-        store: &crate::store_internal::StorePlatform,
+        store: &StorePlatform,
         key: &str,
         schedule: &mut crate::semantic_discovery::SemanticJobSchedule,
         now_secs: u64,
@@ -257,7 +253,7 @@ impl MemoryRuntime {
     ) -> Result<()> {
         use crate::semantic_discovery::{configuration_block, ConfigurationProbe};
 
-        let Some(mut index) = read_governance_scope_index(store, key)? else {
+        let Some(mut index) = store.governance_store().read_scope_index(key)? else {
             return Ok(());
         };
         if index.memory_space_id != self.config.memory_space_id
@@ -454,11 +450,7 @@ impl MemoryRuntime {
         event_scope
             .conversation_id
             .clone_from(&next_scope.conversation_id);
-        let store = self
-            .config
-            .store_platform
-            .clone()
-            .with_runtime_event_scope(event_scope);
+        let store = self.config.store_platform.with_scope(event_scope);
         let tool_regs = self
             .agent_tool_registries
             .lock()
@@ -508,11 +500,10 @@ impl MemoryRuntime {
     }
 }
 
-fn read_scheduling_job(
-    store: &crate::store_internal::StorePlatform,
-    id: &str,
-) -> Result<Box<PostTurnGovernanceJob>> {
-    read_governance_job(store, id)?
+fn read_scheduling_job(store: &StorePlatform, id: &str) -> Result<Box<PostTurnGovernanceJob>> {
+    store
+        .governance_store()
+        .read_job(id)?
         .map(Box::new)
         .ok_or_else(|| {
             Error::conflict(
@@ -625,7 +616,7 @@ fn cross_scope_governance_keeps_committed_relationship_and_worker_principal() {
     );
     assert_eq!(rebound.scope().chat_id, "source-chat");
     let rebound_store = &rebound.config.store_platform;
-    let event_scope = rebound_store.config().event_scope();
+    let event_scope = rebound_store.event_scope();
     assert_eq!(event_scope.channel, "web");
     assert_eq!(event_scope.chat_id, "source-chat");
     assert_eq!(event_scope.conversation_id.as_deref(), Some("source-chat"));

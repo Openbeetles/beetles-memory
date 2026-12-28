@@ -116,7 +116,7 @@ pub(super) fn project_persistent_graph_to_owner_candidates(
 }
 
 pub(super) struct GraphClosureRewritePlan {
-    pub(super) mutations: Vec<StoreMutation>,
+    pub(super) mutations: Vec<Mutation>,
     pub(super) manifest_generation: Option<u64>,
     pub(super) graph_revision: Option<String>,
     pub(super) scope_digest: String,
@@ -155,10 +155,7 @@ impl RuntimeKnownJsonRead for StorePlatform {
         Ok(self
             .read_json_docs_by_keys(namespace, keys)?
             .into_iter()
-            .map(|doc| RuntimeKnownJsonDoc {
-                key: doc.key,
-                value: doc.value,
-            })
+            .map(|(key, value)| RuntimeKnownJsonDoc { key, value })
             .collect())
     }
 }
