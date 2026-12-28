@@ -20,6 +20,8 @@ pub(crate) mod overlay_backend;
 pub(crate) mod overlay_snapshot;
 pub(crate) mod owner_planners;
 pub(crate) mod platform_facade;
+#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+pub(crate) mod replay_harness_ops;
 pub(crate) mod retired_bridges;
 pub(crate) mod task_stores;
 pub(crate) mod transcript_aux_read;
@@ -33,6 +35,8 @@ mod platform_tests;
 mod s3a3a_tests;
 #[cfg(test)]
 mod s3a3b_tests;
+#[cfg(test)]
+mod s3a3c_tests;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -209,9 +213,15 @@ pub(crate) fn materialize_runtime_lifecycle_store_event(
     Ok(store_event)
 }
 
+pub(crate) fn serialized_len(value: &impl serde::Serialize) -> Result<usize> {
+    bm_core::compact_runtime::json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|e| Error::config("scoped_adapter_json_encode", e.to_string()))
+}
+
 /// Scoped runtime adapter binding a `MemoryStorage` engine and mounted scope to `bm_core` traits.
 #[derive(Clone)]
-pub(crate) struct ScopedStoragePlatform {
+pub struct ScopedStoragePlatform {
     storage: MemoryStorage,
     subject_authority: Option<Arc<SubjectAuthorityRoot>>,
     event_scope: StoreEventScope,
@@ -222,11 +232,11 @@ pub(crate) struct ScopedStoragePlatform {
 }
 
 impl ScopedStoragePlatform {
-    pub(crate) fn open(config: StoreBackendConfig) -> Result<Self> {
+    pub fn open(config: StoreBackendConfig) -> Result<Self> {
         Self::open_with_firmware_resource_probe(config, None)
     }
 
-    pub(crate) fn open_with_firmware_resource_probe(
+    pub fn open_with_firmware_resource_probe(
         config: StoreBackendConfig,
         firmware_probe: Option<Arc<dyn RuntimeResourceProbe>>,
     ) -> Result<Self> {
@@ -362,7 +372,7 @@ impl ScopedStoragePlatform {
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
-    pub(crate) fn session_store(&self) -> Arc<dyn SessionStore> {
+    pub fn session_store(&self) -> Arc<dyn SessionStore> {
         Arc::new(self.clone())
     }
 
@@ -511,7 +521,7 @@ impl ScopedStoragePlatform {
         Ok(true)
     }
 
-    pub(crate) fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
+    pub fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
         let batch =
             WriteBatch::new(next_event_id("tx-event")).with_mutation(Mutation::AppendEvent(event));
         self.storage.commit(batch)?;

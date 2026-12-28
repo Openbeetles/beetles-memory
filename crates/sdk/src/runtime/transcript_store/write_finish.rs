@@ -36,13 +36,18 @@ use super::{
     TranscriptDurableExecution, TranscriptFinishTurnReport, TranscriptStore, OPS_STAGE,
 };
 
-/// Callback invoked under the write serialization lock to admit `PostTurnLearningEvidenceV3`
-/// plus any extra OCC preconditions (e.g. `procedural_producer_heads` + source preconditions).
-pub(crate) type TranscriptLearningAdmitter<'a> =
-    &'a mut dyn FnMut(
-        &TranscriptTurnHeader,
-        &[TranscriptItemRecord],
-    ) -> Result<Option<(PostTurnLearningEvidenceV3, Vec<Precondition>)>>;
+/// Callback invoked under the write serialization lock to admit `PostTurnLearningEvidenceV3`,
+/// extra OCC preconditions, and optional `ProceduralIntakeProof` for Producer-authority intakes.
+pub(crate) type TranscriptLearningAdmitter<'a> = &'a mut dyn FnMut(
+    &TranscriptTurnHeader,
+    &[TranscriptItemRecord],
+) -> Result<
+    Option<(
+        PostTurnLearningEvidenceV3,
+        Vec<Precondition>,
+        Option<crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+    )>,
+>;
 
 /// Optional hook for staging perception episode mutations + preconditions during canonical turn append.
 pub(crate) type PerceptionIntakeHook<'a> =
@@ -97,9 +102,12 @@ pub(super) fn admit_learning_under_lock(
     all_items: &[TranscriptItemRecord],
     has_learning_input: bool,
     admit: Option<TranscriptLearningAdmitter<'_>>,
-) -> Result<Vec<Precondition>> {
+) -> Result<(
+    Vec<Precondition>,
+    Option<crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+)> {
     if !has_learning_input {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let Some(admit_fn) = admit else {
         return Err(Error::config_code(
@@ -107,14 +115,14 @@ pub(super) fn admit_learning_under_lock(
             "learning_input_requires_sdk_runtime_admission",
         ));
     };
-    if let Some((evidence, extra_pre)) = admit_fn(header, all_items)? {
+    if let Some((evidence, extra_pre, proof)) = admit_fn(header, all_items)? {
         if let Some(ev_receipt) = evidence.selection_receipt.as_ref() {
             header.selection_receipt_id = Some(ev_receipt.selection_digest.clone());
         }
         header.learning_evidence = Some(Box::new(evidence));
-        return Ok(extra_pre);
+        return Ok((extra_pre, proof));
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), None))
 }
 
 impl TranscriptStore {
@@ -233,7 +241,7 @@ impl TranscriptStore {
                 .or(fallback_chat_id);
             apply_session_chat_id(&mut header, chat_id);
 
-            let intake_pre = admit_learning_under_lock(
+            let (intake_pre, intake_proof) = admit_learning_under_lock(
                 &mut header,
                 &all_items,
                 intent.learning_input.is_some(),
@@ -266,6 +274,13 @@ impl TranscriptStore {
                 snap, &header, &mutations,
             )?;
             merge_preconditions(&mut preconditions, vis_pre)?;
+            let pfi_pre = super::write_intake::validate_settled_turn_intake_in_snapshot(
+                snap,
+                &turn_key,
+                &header,
+                intake_proof.as_ref(),
+            )?;
+            merge_preconditions(&mut preconditions, pfi_pre)?;
             let settlement = plan_v33_settled_closure_in_snapshot(
                 snap,
                 subject_id,
@@ -624,7 +639,7 @@ impl TranscriptStore {
                 .or(fallback_chat_id);
             apply_session_chat_id(&mut header, ext_thread);
 
-            let intake_pre = admit_learning_under_lock(
+            let (intake_pre, intake_proof) = admit_learning_under_lock(
                 &mut header,
                 &all_items,
                 finish_intent.learning_input.is_some(),
@@ -644,6 +659,13 @@ impl TranscriptStore {
                 snap, &header, &mutations,
             )?;
             merge_preconditions(&mut preconditions, vis_pre)?;
+            let pfi_pre = super::write_intake::validate_settled_turn_intake_in_snapshot(
+                snap,
+                &turn_key,
+                &header,
+                intake_proof.as_ref(),
+            )?;
+            merge_preconditions(&mut preconditions, pfi_pre)?;
             let settlement = if let Some((ref mut stale_header, ref stale_items, ref stale_key)) =
                 stale_settled
             {

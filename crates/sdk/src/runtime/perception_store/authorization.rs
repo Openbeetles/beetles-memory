@@ -54,8 +54,18 @@ pub(crate) fn policy_manifest_precondition_in_snapshot(
     memory_space_id: &str,
     max_entries: usize,
 ) -> Result<Precondition> {
+    policy_manifest_precondition_with_reader(memory_space_id, max_entries, &mut |ns, k| {
+        snap.get_json(ns, k)
+    })
+}
+
+pub(crate) fn policy_manifest_precondition_with_reader(
+    memory_space_id: &str,
+    max_entries: usize,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Precondition> {
     let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
-    match snap.get_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? {
+    match read_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? {
         Some(value) => {
             let manifest: ControlPlaneScopeManifest =
                 bm_core::compact_runtime::json::from_value_ref(&value)
@@ -87,8 +97,24 @@ pub(crate) fn broad_visual_retention_blocked_in_snapshot(
     now_secs: u64,
     max_entries: usize,
 ) -> Result<bool> {
+    broad_visual_retention_blocked_with_reader(
+        memory_space_id,
+        subject_id,
+        now_secs,
+        max_entries,
+        &mut |ns, k| snap.get_json(ns, k),
+    )
+}
+
+pub(crate) fn broad_visual_retention_blocked_with_reader(
+    memory_space_id: &str,
+    subject_id: &str,
+    now_secs: u64,
+    max_entries: usize,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<bool> {
     let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
-    let Some(value) = snap.get_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? else {
+    let Some(value) = read_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? else {
         return Ok(false);
     };
     let manifest: ControlPlaneScopeManifest =
@@ -103,8 +129,7 @@ pub(crate) fn broad_visual_retention_blocked_in_snapshot(
         .iter()
         .filter(|entry| entry.namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE)
     {
-        let entry_value = snap
-            .get_json(&entry.namespace, &entry.key)?
+        let entry_value = read_json(&entry.namespace, &entry.key)?
             .ok_or_else(|| invalid("visual policy manifest owner is missing"))?;
         entry.validate_value(&entry_value)?;
         let policy: MemoryLongTermGovernancePolicy =
@@ -121,6 +146,13 @@ pub(crate) fn assert_episode_replay_allowed_in_snapshot(
     snap: &dyn StorageSnapshot,
     source: &PerceptionEpisodeSourceRef,
 ) -> Result<PerceptionEpisodeEvidenceV1> {
+    assert_episode_replay_allowed_with_reader(source, &mut |ns, k| snap.get_json(ns, k))
+}
+
+pub(crate) fn assert_episode_replay_allowed_with_reader(
+    source: &PerceptionEpisodeSourceRef,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<PerceptionEpisodeEvidenceV1> {
     source.validate_contract()?;
     let key = perception_episode_storage_key(
         &source.memory_space_id,
@@ -128,28 +160,23 @@ pub(crate) fn assert_episode_replay_allowed_in_snapshot(
         &source.source,
         &source.episode_id,
     )?;
-    let value = snap
-        .get_json(PERCEPTION_EPISODE_NAMESPACE, &key)?
+    let value = read_json(PERCEPTION_EPISODE_NAMESPACE, &key)?
         .ok_or_else(|| invalid("replayed episode is absent"))?;
     let episode: PerceptionEpisodeEvidenceV1 = bm_core::compact_runtime::json::from_value(value)
         .map_err(|error| invalid(error.to_string()))?;
     episode.validate_contract()?;
     if episode.source_ref()? != *source
-        || snap
-            .get_json(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &key)?
-            .is_some()
+        || read_json(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &key)?.is_some()
     {
         return Err(invalid("replayed episode is missing or withdrawn"));
     }
-    let hist_value = snap
-        .get_json(PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, &key)?
+    let hist_value = read_json(PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, &key)?
         .ok_or_else(|| invalid("replayed episode lacks historical authorization"))?;
     let historical: PerceptionHistoricalAuthorizationV1 =
         bm_core::compact_runtime::json::from_value(hist_value)
             .map_err(|error| invalid(error.to_string()))?;
     historical.validate_episode(&episode)?;
-    let root_value = snap
-        .get_json(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &key)?
+    let root_value = read_json(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &key)?
         .ok_or_else(|| invalid("replayed episode lacks dependents root"))?;
     let root: bm_core::memory::PerceptionSourceDependentsRootV1 =
         bm_core::compact_runtime::json::from_value(root_value)
@@ -164,10 +191,7 @@ pub(crate) fn assert_episode_replay_allowed_in_snapshot(
         source.relationship_id.as_deref(),
         &source.source,
     )?;
-    if snap
-        .get_json(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &identity)?
-        .is_some()
-    {
+    if read_json(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &identity)?.is_some() {
         return Err(invalid("replayed episode source is durably forbidden"));
     }
     Ok(episode)

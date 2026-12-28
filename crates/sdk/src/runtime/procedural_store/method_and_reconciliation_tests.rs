@@ -266,14 +266,18 @@ fn seed_settled_turn_header(
         now,
     )
     .unwrap();
+    let proof = super::feedback_core_tests::build_test_producer_intake_proof(
+        storage, space, &evidence, now,
+    );
     let tx_store = crate::runtime::transcript_store::TranscriptStore::new(storage.clone()).unwrap();
     tx_store
-        .append_transcript_intake_atomic(
+        .append_authorized_transcript_intake_atomic(
             &bm_core::memory::TranscriptAppendIntent {
                 record,
                 conversation_alias: None,
             },
             None,
+            proof.as_ref(),
             Vec::new(),
             None,
         )

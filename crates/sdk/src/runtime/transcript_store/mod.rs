@@ -20,6 +20,8 @@ pub(crate) mod lifecycle;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod lifecycle_delete;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod lifecycle_plan;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod lifecycle_scoped;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod maintenance;

@@ -439,6 +439,9 @@ fn seed_transcript_turn_via_store(
     evidence: PostTurnLearningEvidenceV3,
     now: u64,
 ) -> (ConversationKey, TranscriptTurnHeader) {
+    let proof = super::feedback_core_tests::build_test_producer_intake_proof(
+        storage, space, &evidence, now,
+    );
     let conv_key = ConversationKey::new(space, channel, conv_id).unwrap();
     let record = TranscriptTurnRecord::from_delta_with_learning_evidence(
         &conv_key,
@@ -450,12 +453,13 @@ fn seed_transcript_turn_via_store(
     )
     .unwrap();
     let ts = TranscriptStore::new(storage.clone()).unwrap();
-    ts.append_transcript_intake_atomic(
+    ts.append_authorized_transcript_intake_atomic(
         &TranscriptAppendIntent {
             record,
             conversation_alias: None,
         },
         None,
+        proof.as_ref(),
         Vec::new(),
         None,
     )

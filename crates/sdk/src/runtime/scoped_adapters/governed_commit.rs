@@ -25,7 +25,7 @@ use crate::runtime::recall_store::evidence_and_bindings::{
     append_conversation_derived_ref_recall_index_closure, append_recall_owner_scope_binding_closure,
 };
 use crate::runtime::recall_store::facet_post_image::validate_governed_owner_facet_closure_in_batch;
-use crate::runtime::recall_store::graph_facet::validate_graph_manifest_closure_in_batch;
+use crate::runtime::recall_store::graph_facet::validate_graph_manifest_closure_with_repair_in_batch;
 use crate::runtime::recall_store::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
 use crate::runtime::soul_store::keys::{
     subject_soul_scope_key, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
@@ -51,7 +51,8 @@ use super::evidence_validators::{
     validate_evidence_effect_address_closure_in_batch, validate_evidence_lifecycle_closure_in_batch,
 };
 use super::extended_validators::{
-    validate_extended_governed_post_image_in_snapshot, LongTermControlRevisionAuthorizer,
+    validate_extended_governed_post_image_with_intake_in_snapshot,
+    LongTermControlRevisionAuthorizer,
 };
 use super::{current_unix_secs, next_event_id, stable_hash_bytes_hex, ScopedStoragePlatform};
 
@@ -86,6 +87,9 @@ pub(crate) struct GovernedMutationPlan {
     pub(crate) timestamp_unix_secs: Option<u64>,
     pub(crate) reconciliation_owned_skill_keys: BTreeSet<String>,
     pub(crate) long_term_control_authority: Option<LongTermControlRevisionAuthorizer>,
+    pub(crate) graph_repair_authorized: bool,
+    pub(crate) intake_proof:
+        Option<crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
 }
 
 impl GovernedMutationPlan {
@@ -106,7 +110,22 @@ impl GovernedMutationPlan {
             timestamp_unix_secs: None,
             reconciliation_owned_skill_keys: BTreeSet::new(),
             long_term_control_authority: None,
+            graph_repair_authorized: false,
+            intake_proof: None,
         }
+    }
+
+    pub(crate) fn with_graph_repair_authorized(mut self, authorized: bool) -> Self {
+        self.graph_repair_authorized = authorized;
+        self
+    }
+
+    pub(crate) fn with_intake_proof(
+        mut self,
+        proof: crate::runtime::procedural_store::selection::ProceduralIntakeProof,
+    ) -> Self {
+        self.intake_proof = Some(proof);
+        self
     }
 }
 
@@ -414,6 +433,16 @@ impl ScopedStoragePlatform {
     ///    procedural source dependents post-image, continuity capsule collection).
     /// 4. Synthesizes canonical `sha256_bytes_hex32` events and single-record `IdempotencySpec`.
     /// 5. Commits atomically via `MemoryStorage::commit`, recovering concurrent identical replays.
+    /// Commits a governed graph-repair mutation plan (`graph_repair_authorized = true`),
+    /// permitting `allow_missing_before_owners` in `validate_memory_graph_post_image`.
+    pub(crate) fn commit_governed_graph_repair_plan(
+        &self,
+        mut plan: GovernedMutationPlan,
+    ) -> Result<GovernedCommitOutcome> {
+        plan.graph_repair_authorized = true;
+        self.commit_governed_mutation_plan(plan)
+    }
+
     pub(crate) fn commit_governed_mutation_plan(
         &self,
         plan: GovernedMutationPlan,
@@ -602,19 +631,25 @@ impl ScopedStoragePlatform {
                 &plan.scope.subject_id,
                 &batch,
             )?;
-            validate_graph_manifest_closure_in_batch(snap, &plan.scope.memory_space_id, &batch)?;
+            validate_graph_manifest_closure_with_repair_in_batch(
+                snap,
+                &plan.scope.memory_space_id,
+                &mut batch,
+                plan.graph_repair_authorized,
+            )?;
             validate_source_dependents_image_in_snapshot(
                 snap,
                 &batch.mutations,
                 batch.idempotency.as_ref(),
             )?;
             validate_continuity_capsule_collection_in_batch(snap, &batch)?;
-            validate_extended_governed_post_image_in_snapshot(
+            validate_extended_governed_post_image_with_intake_in_snapshot(
                 snap,
                 &plan.scope,
                 &mut batch,
                 &runtime_budget,
                 plan.long_term_control_authority.as_ref(),
+                plan.intake_proof.as_ref(),
             )?;
 
             // 4. Canonical write events (skipping derived CTQ namespaces; adding receipt event).
@@ -631,7 +666,7 @@ impl ScopedStoragePlatform {
                     .map_err(|e| Error::config(COMMIT_STAGE, e.to_string()))?;
                 let receipt_ev = MemoryStoreEvent::new(
                     next_event_id("gov-receipt"),
-                    MemoryStoreEventKind::MemoryWrite,
+                    MemoryStoreEventKind::MemoryControl,
                     plan.scope.clone(),
                     timestamp,
                 )

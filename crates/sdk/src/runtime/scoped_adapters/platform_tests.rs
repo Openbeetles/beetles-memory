@@ -1590,6 +1590,33 @@ fn transcript_lifecycle_request_cascades_across_planes_atomically() {
         learning_evidence_digest: String::new(),
     };
     evidence.learning_evidence_digest = evidence.canonical_digest().unwrap();
+    let p_budget = p.storage().runtime_budget(current_unix_secs());
+    p.procedural_store()
+        .prepare_procedural_selection_authority(space, now + 1, &p_budget)
+        .unwrap();
+    let prod_head: bm_core::memory::ProceduralProducerHeadV1 = p
+        .storage()
+        .with_snapshot(|snap| {
+            let raw = snap
+                .get_json(
+                    crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
+                    &prod_binding.revision_ref().unwrap().binding_key,
+                )?
+                .unwrap();
+            bm_core::compact_runtime::json::from_value(raw)
+                .map_err(|e| bm_core::Error::config("test", e.to_string()))
+        })
+        .unwrap();
+    let intake_proof = crate::runtime::procedural_store::selection::ProceduralIntakeProof {
+        store_authority_digest: format!("sha256:{}", "6".repeat(64)),
+        store_incarnation: p
+            .procedural_store()
+            .procedural_store_incarnation(space)
+            .unwrap(),
+        current_head: prod_head,
+        evidence: evidence.clone(),
+        source_preconditions: Vec::new(),
+    };
     let record = TranscriptTurnRecord::from_delta_with_learning_evidence(
         &key,
         1,
@@ -1599,14 +1626,18 @@ fn transcript_lifecycle_request_cascades_across_planes_atomically() {
         now + 1,
     )
     .unwrap();
-    ConversationTranscriptStore::append_turn_intent(
-        &p,
-        &TranscriptAppendIntent {
-            record,
-            conversation_alias: None,
-        },
-    )
-    .unwrap();
+    p.transcript_store()
+        .append_authorized_transcript_intake_atomic(
+            &TranscriptAppendIntent {
+                record,
+                conversation_alias: None,
+            },
+            None,
+            Some(&intake_proof),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
 
     // Seed SubjectWorkingContinuityV1 referencing the target turn + one unrelated turn.
     let swc_key = subject_working_continuity_key(space, subject);
@@ -2240,7 +2271,7 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
         receipt_ref: String::new(),
         signing_key_id: String::new(),
         issued_at: now + 2,
-        expires_at: now + 86_400,
+        expires_at: now + 2 + 86_400,
         identity: ProceduralProjectionIdentityV1 {
             projection_id: "proj-soul-vis".into(),
             memory_space_id: space.into(),
@@ -2319,7 +2350,7 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
         receipt_ref: String::new(),
         signing_key_id: String::new(),
         issued_at: now + 3,
-        expires_at: now + 86_400,
+        expires_at: now + 3 + 86_400,
         identity: ProceduralProjectionIdentityV1 {
             projection_id: "proj-soul-vis-2".into(),
             memory_space_id: space.into(),

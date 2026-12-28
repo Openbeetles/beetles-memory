@@ -277,15 +277,25 @@ impl ScopedStoragePlatform {
         crate::runtime::metric_events::read_storage_metric_events(self.storage(), capacity)
     }
 
-    #[cfg(feature = "sqlite-store")]
     pub(crate) fn read_sqlite_metric_events(
         path: &Path,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
-        crate::runtime::metric_events::read_sqlite_metric_events(path, capacity)
+        #[cfg(feature = "sqlite-store")]
+        {
+            crate::runtime::metric_events::read_sqlite_metric_events(path, capacity)
+        }
+        #[cfg(not(feature = "sqlite-store"))]
+        {
+            let _ = (path, capacity);
+            Err(Error::config(
+                "runtime_metrics_event_store",
+                "sqlite-store feature is not enabled",
+            ))
+        }
     }
 
-    pub(crate) fn read_json_docs_by_keys(
+    pub fn read_json_docs_by_keys(
         &self,
         namespace: &str,
         keys: &[String],
@@ -354,39 +364,88 @@ impl ScopedStoragePlatform {
         Ok(out)
     }
 
-    pub(crate) fn read_json_namespace(&self, namespace: &str) -> Result<Vec<(String, Value)>> {
+    pub fn read_json_namespace(&self, namespace: &str) -> Result<Vec<(String, Value)>> {
         self.storage().list_json_prefix(namespace, "")
     }
 
-    pub(crate) fn export_store_snapshot(&self) -> Result<StoreSnapshot> {
+    pub fn export_store_snapshot(&self) -> Result<StoreSnapshot> {
         self.storage().export_snapshot()
     }
 
-    pub(crate) fn import_store_snapshot(&self, snapshot: &StoreSnapshot) -> Result<()> {
+    pub fn import_store_snapshot(&self, snapshot: &StoreSnapshot) -> Result<()> {
         self.storage().replace_snapshot(snapshot.clone())
     }
 
     #[cfg(any(test, feature = "nonproduction-replay-harness"))]
-    pub(crate) fn read_events(&self) -> Result<Vec<crate::storage::types::MemoryStoreEvent>> {
+    pub fn read_events(&self) -> Result<Vec<crate::storage::types::MemoryStoreEvent>> {
         Ok(self.storage().export_snapshot()?.events)
     }
 
-    #[cfg(test)]
-    pub(crate) fn tamper_json_document_for_nonproduction_harness(
+    /// Binds (or bootstraps on first mount) the subject authority root for `registry`.
+    pub(crate) fn bind_authority(
+        self,
+        observed: Option<SubjectAuthorityRoot>,
+        registry: &SubjectRegistry,
+    ) -> Result<(Self, bm_core::memory::authorization::ReadStamp)> {
+        const STAGE: &str = "subject_authority";
+        let store = self.subject_authority_store();
+        let root = match observed {
+            Some(root) => root,
+            None if store.has_directory()? => {
+                let root = store.read_root(&registry.memory_space_id)?.ok_or_else(|| {
+                    Error::config_code(STAGE, "explicit_space_initialization_required")
+                })?;
+                if &root.registry != registry {
+                    return Err(Error::conflict(STAGE, "registry_expectation_mismatch"));
+                }
+                root
+            }
+            None => {
+                let initial =
+                    crate::runtime::subject_authority_store::SubjectAuthorityStore::initial_subject_root(
+                        registry.clone(),
+                    )?;
+                match store.bootstrap_authority(&initial) {
+                    Ok(()) => initial,
+                    Err(error) => match store.read_root(&registry.memory_space_id)? {
+                        Some(root) if &root.registry == registry => root,
+                        _ => return Err(error),
+                    },
+                }
+            }
+        };
+        let stamp = root.read_stamp();
+        Ok((self.with_subject_authority(Some(Arc::new(root))), stamp))
+    }
+
+    pub(crate) fn read_procedural_application_ledgers_with_runtime_budget(
         &self,
-        namespace: &str,
-        key: &str,
-        value: Value,
-    ) -> Result<()> {
-        let batch = crate::storage::types::WriteBatch::new("test_tamper")
-            .with_privilege(crate::storage::types::WritePrivilege::Retirement)
-            .with_mutation(Mutation::PutJson {
-                namespace: namespace.to_string(),
-                key: key.to_string(),
-                value,
-            });
-        self.storage().commit(batch)?;
-        Ok(())
+        runtime_budget: &RuntimeBudgetReport,
+        keys: &[String],
+    ) -> Result<Vec<(String, Value)>> {
+        self.procedural_store()
+            .read_procedural_application_ledgers_with_runtime_budget(runtime_budget, keys)
+    }
+
+    /// Commits a canonical settled turn with optional PFI-2 intake authority proof,
+    /// extra OCC preconditions, and perception intake hook.
+    pub(crate) fn append_authorized_canonical_turn_with_proof_and_perception(
+        &self,
+        intent: &bm_core::memory::CanonicalTurnAppendIntent,
+        intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+        extra_intake_preconditions: Vec<Precondition>,
+        perception_hook: Option<
+            crate::runtime::transcript_store::write_finish::PerceptionIntakeHook<'_>,
+        >,
+    ) -> Result<TranscriptCommitReport> {
+        self.transcript_store()
+            .append_authorized_transcript_intake_atomic(
+                &intent.transcript,
+                Some(intent),
+                intake_proof,
+                extra_intake_preconditions,
+                perception_hook,
+            )
     }
 
     /// Commits a canonical settled turn with optional procedural intake proof preconditions
@@ -667,5 +726,36 @@ impl ScopedStoragePlatform {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Composite Post-Turn Governance + Subject Soul governed completion: merges governance
+    /// completion + Soul plan + extra cross-plane mutations/preconditions (including blobs)
+    /// and commits atomically via `commit_subject_soul_mutation_governed`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn complete_governance_job_with_subject_soul_plan_governed(
+        &self,
+        runtime_budget: &RuntimeBudgetReport,
+        job_id: &str,
+        lease_owner: &str,
+        lease_epoch: u64,
+        decision_summary: bm_core::memory::PostTurnGovernanceDecisionSummaryV1,
+        soul_plan: SubjectSoulStoreMutationPlan,
+        additional_mutations: Vec<Mutation>,
+        additional_preconditions: Vec<Precondition>,
+        now_secs: u64,
+    ) -> Result<crate::runtime::governance_store::SubjectSoulGovernanceCompletionOutcome> {
+        self.governance_store()
+            .complete_governance_job_with_subject_soul_plan_with(
+                runtime_budget,
+                job_id,
+                lease_owner,
+                lease_epoch,
+                decision_summary,
+                soul_plan,
+                additional_mutations,
+                additional_preconditions,
+                now_secs,
+                |plan, budget| self.commit_subject_soul_mutation_governed(plan, budget),
+            )
     }
 }

@@ -104,7 +104,7 @@ pub(crate) fn decode_authority_root(address: &str, value: &Value) -> Result<Subj
     Ok(root)
 }
 
-fn decode_share_journal(key: &str, value: &Value) -> Result<Journal> {
+pub(crate) fn decode_share_journal(key: &str, value: &Value) -> Result<Journal> {
     if value.as_str().is_none_or(|s| s.len() > MAX_BYTES) {
         return Err(invalid());
     }
@@ -113,7 +113,7 @@ fn decode_share_journal(key: &str, value: &Value) -> Result<Journal> {
     Ok(journal)
 }
 
-fn decode_share_index(key: &str, value: &Value) -> Result<Index> {
+pub(crate) fn decode_share_index(key: &str, value: &Value) -> Result<Index> {
     if value.as_str().is_none_or(|s| s.len() > MAX_BYTES) {
         return Err(invalid());
     }

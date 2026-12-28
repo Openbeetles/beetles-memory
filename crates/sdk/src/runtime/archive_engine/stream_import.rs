@@ -217,8 +217,32 @@ pub(crate) fn restore_memory_space_stream_to_new_sqlite(
     archive_path: &Path,
     destination: &Path,
     runtime_budget: Option<&RuntimeBudgetReport>,
-    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    on_progress: impl FnMut(u64) -> ControlFlow<()>,
 ) -> Result<CleanArchiveStreamReport> {
+    restore_memory_space_stream_with_guard(
+        platform,
+        scope,
+        policy,
+        archive_path,
+        destination,
+        runtime_budget,
+        on_progress,
+        || Ok(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_memory_space_stream_with_guard(
+    platform: &ScopedStoragePlatform,
+    scope: MemoryArchiveScope,
+    policy: MemorySpacePrivateMaterialPolicy,
+    archive_path: &Path,
+    destination: &Path,
+    runtime_budget: Option<&RuntimeBudgetReport>,
+    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    mut before_publish: impl FnMut() -> Result<()>,
+) -> Result<CleanArchiveStreamReport> {
+    super::stream_export::require_sqlite_backend(platform)?;
     scope.validate()?;
     platform.check_mounted_authority()?;
     validate_archive_destination_preflight(destination)?;
@@ -288,6 +312,7 @@ pub(crate) fn restore_memory_space_stream_to_new_sqlite(
     drop(staged);
     staging.seal_database()?;
     validate_archive_destination_preflight(destination)?;
+    before_publish()?;
     staging.publish()?;
     Ok(report)
 }
@@ -300,8 +325,30 @@ pub(crate) fn import_memory_space_stream(
     policy: MemorySpacePrivateMaterialPolicy,
     archive_path: &Path,
     runtime_budget: Option<&RuntimeBudgetReport>,
-    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    on_progress: impl FnMut(u64) -> ControlFlow<()>,
 ) -> Result<CleanArchiveStreamReport> {
+    import_memory_space_stream_with_guard(
+        platform,
+        scope,
+        policy,
+        archive_path,
+        runtime_budget,
+        on_progress,
+        || Ok(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn import_memory_space_stream_with_guard(
+    platform: &ScopedStoragePlatform,
+    scope: MemoryArchiveScope,
+    policy: MemorySpacePrivateMaterialPolicy,
+    archive_path: &Path,
+    runtime_budget: Option<&RuntimeBudgetReport>,
+    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    mut before_publish: impl FnMut() -> Result<()>,
+) -> Result<CleanArchiveStreamReport> {
+    super::stream_export::require_sqlite_backend(platform)?;
     scope.validate()?;
     platform.check_mounted_authority()?;
     let live_path = platform
@@ -690,6 +737,7 @@ pub(crate) fn import_memory_space_stream(
         delete_event_ids: &delete_event_ids,
         extra_derived_json: &extra_derived_json,
     };
+    before_publish()?;
     platform
         .storage()
         .replace_exact_scope_from_staged_sqlite(&workspace.payload(), &spec)

@@ -9,6 +9,7 @@ pub(crate) mod evidence_and_bindings;
 pub(crate) mod evidence_manifest;
 pub(crate) mod facet_post_image;
 pub(crate) mod graph_facet;
+pub(crate) mod graph_post_image;
 pub(crate) mod index;
 pub(crate) mod index_archive;
 pub(crate) mod long_term;
@@ -108,6 +109,9 @@ pub(crate) struct RecallReadSessionOutcome<T> {
     pub value: T,
     pub metrics: RecallReadMetrics,
     pub view: RecallReadView,
+    pub state_digest: String,
+    pub event_count: u64,
+    pub read_set_exact: bool,
 }
 
 /// Domain repository coordinating bounded point-in-time recall reads, index closure,
@@ -168,12 +172,17 @@ impl RecallStore {
                 RecallReadContext::new(&self.storage, snap, capacity)
             };
             let value = f(&mut ctx)?;
+            let (state_digest, event_count, read_set_exact) =
+                ctx.compute_session_receipt_fields()?;
             let view = ctx.take_materialized_view();
             let metrics = ctx.finish()?;
             Ok(RecallReadSessionOutcome {
                 value,
                 metrics,
                 view,
+                state_digest,
+                event_count,
+                read_set_exact,
             })
         })
     }

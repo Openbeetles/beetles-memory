@@ -101,7 +101,7 @@ fn factual_source_from_overlay(
     Ok(header)
 }
 
-fn project_long_term_evidence_in_overlay(
+pub(super) fn project_long_term_evidence_in_overlay(
     snap: &dyn StorageSnapshot,
     overlay: &BTreeMap<(String, String), Option<Value>>,
     material: &LongTermMemoryVersionMaterial,

@@ -166,6 +166,23 @@ pub(super) fn validate_header_external_visual_inventory_in_snapshot(
     Ok(checks)
 }
 
+pub(crate) fn validate_settled_turn_intake_in_snapshot(
+    snap: &dyn crate::storage::backend::StorageSnapshot,
+    turn_key: &str,
+    header: &TranscriptTurnHeader,
+    intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+) -> Result<Vec<Precondition>> {
+    if header.learning_evidence.is_none() && header.selection_receipt_id.is_none() {
+        return Ok(Vec::new());
+    }
+    let val = to_json_value(header)?;
+    crate::runtime::procedural_store::selection::validate_and_pin_new_intakes_in_snapshot(
+        snap,
+        &[(turn_key.to_string(), val)],
+        intake_proof,
+    )
+}
+
 impl TranscriptStore {
     /// Canonical settled turn intake (with turn-ID idempotency, optional perception hook,
     /// and optional procedural intake preconditions).
@@ -173,6 +190,24 @@ impl TranscriptStore {
         &self,
         intent: &TranscriptAppendIntent,
         canonical: Option<&CanonicalTurnAppendIntent>,
+        extra_intake_preconditions: Vec<Precondition>,
+        perception_hook: Option<PerceptionIntakeHook<'_>>,
+    ) -> Result<TranscriptCommitReport> {
+        self.append_authorized_transcript_intake_atomic(
+            intent,
+            canonical,
+            None,
+            extra_intake_preconditions,
+            perception_hook,
+        )
+    }
+
+    /// Canonical settled turn intake enforcing PFI-2 procedural intake authority proof.
+    pub(crate) fn append_authorized_transcript_intake_atomic(
+        &self,
+        intent: &TranscriptAppendIntent,
+        canonical: Option<&CanonicalTurnAppendIntent>,
+        intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
         extra_intake_preconditions: Vec<Precondition>,
         mut perception_hook: Option<PerceptionIntakeHook<'_>>,
     ) -> Result<TranscriptCommitReport> {
@@ -381,7 +416,7 @@ impl TranscriptStore {
             let mut preconditions = vec![
                 Precondition::JsonAbsent {
                     namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
-                    key: turn_key,
+                    key: turn_key.clone(),
                 },
                 match raw_meta {
                     Some(expected) => Precondition::JsonExact {
@@ -395,6 +430,9 @@ impl TranscriptStore {
                     },
                 },
             ];
+            let pfi_pre =
+                validate_settled_turn_intake_in_snapshot(snap, &turn_key, &header, intake_proof)?;
+            merge_preconditions(&mut preconditions, pfi_pre)?;
             merge_preconditions(&mut preconditions, settlement.extra_preconditions)?;
             merge_preconditions(&mut preconditions, extra_intake_preconditions)?;
             if let Some(hook) = perception_hook.take() {

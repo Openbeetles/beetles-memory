@@ -42,6 +42,16 @@ pub(crate) fn page_budget(capacity: StoreCapacityBudget) -> usize {
     capacity.snapshot_max_bytes.min(4 * wire::CHUNK)
 }
 
+pub(super) fn require_sqlite_backend(platform: &ScopedStoragePlatform) -> Result<()> {
+    if platform.config().backend() != crate::storage::config::StoreBackendKind::Sqlite {
+        return Err(Error::config_code(
+            ARCHIVE_STREAM_STAGE,
+            "sqlite_store_required",
+        ));
+    }
+    Ok(())
+}
+
 /// Streams a governed scoped archive to a new destination file without holding DB locks
 /// during disk writes or progress callbacks. Re-checks source generation before publishing.
 pub(crate) fn export_memory_space_stream_impl(
@@ -50,8 +60,32 @@ pub(crate) fn export_memory_space_stream_impl(
     destination: &Path,
     visual: bool,
     runtime_budget: Option<&RuntimeBudgetReport>,
-    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    on_progress: impl FnMut(u64) -> ControlFlow<()>,
 ) -> Result<CleanArchiveStreamReport> {
+    export_memory_space_stream_with_guard(
+        platform,
+        request,
+        destination,
+        visual,
+        runtime_budget,
+        on_progress,
+        || Ok(()),
+    )
+}
+
+/// Streams a governed scoped archive with an upfront SQLite check and a pre-publish
+/// authorization guard executed inside the generation-locked publish window.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_memory_space_stream_with_guard(
+    platform: &ScopedStoragePlatform,
+    request: MemorySpaceExportRequest,
+    destination: &Path,
+    visual: bool,
+    runtime_budget: Option<&RuntimeBudgetReport>,
+    mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
+    mut before_publish: impl FnMut() -> Result<()>,
+) -> Result<CleanArchiveStreamReport> {
+    require_sqlite_backend(platform)?;
     request.scope.validate()?;
     if visual {
         require_visual_archive_scope(&request)?;
@@ -231,7 +265,10 @@ pub(crate) fn export_memory_space_stream_impl(
 
     platform
         .storage()
-        .run_sqlite_if_generation_matches(source_gen, || staging.publish())
+        .run_sqlite_if_generation_matches(source_gen, || {
+            before_publish()?;
+            staging.publish()
+        })
         .map_err(|err| match err {
             Error::Conflict { message, .. } => Error::conflict(ARCHIVE_STREAM_STAGE, message),
             other => other,

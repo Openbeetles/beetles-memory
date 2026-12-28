@@ -53,6 +53,47 @@ pub(crate) struct MessageIndexRow {
 }
 
 impl MessageIndexRow {
+    pub(crate) fn for_turn_with_budget(
+        record: &TranscriptTurnRecord,
+        budget: &TranscriptGovernanceBudget,
+    ) -> Result<Vec<Self>> {
+        let index_budget = portable_message_index_budget(budget);
+        message_locators(record)
+            .into_iter()
+            .map(|(locator, content, message_sequence)| {
+                let (mut terms, indexed_truncated) = if record.is_searchable_for_presentation() {
+                    let bytes_truncated = content.len() > index_budget.transcript_index_max_bytes;
+                    let bounded =
+                        utf8_preview_prefix(content, index_budget.transcript_index_max_bytes);
+                    let (raw_terms, terms_truncated) =
+                        TranscriptSearchNormalizerV1::index_terms_bounded(
+                            &bounded,
+                            index_budget.transcript_index_max_terms,
+                        )?;
+                    (
+                        raw_terms
+                            .into_iter()
+                            .map(|term| term_digest(&term))
+                            .collect(),
+                        bytes_truncated || terms_truncated,
+                    )
+                } else {
+                    (Vec::new(), false)
+                };
+                terms.sort_unstable();
+                terms.dedup();
+                Ok(Self {
+                    locator,
+                    message_sequence,
+                    lifecycle: record.lifecycle_state,
+                    redaction: record.redaction_state,
+                    terms,
+                    indexed_truncated,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn for_turn(record: &TranscriptTurnRecord) -> Result<Vec<Self>> {
         message_locators(record)
             .into_iter()
@@ -524,4 +565,92 @@ pub(crate) fn session_message_from_transcript_message(
 
 fn encode_row(row: &MessageIndexRow) -> Result<Value> {
     serde_json::to_value(row).map_err(|e| Error::config(MESSAGE_INDEX_STAGE, e.to_string()))
+}
+
+/// Plans batched `ConversationCatalogHead`, `ConversationCatalogState`, and `MessageIndexRow`
+/// mutations across multiple conversations of the same subject in one snapshot.
+#[cfg(not(feature = "target-esp"))]
+pub(crate) fn plan_multi_transcript_query_lifecycle_indexes_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+    heads: &[bm_core::memory::ConversationCatalogHead],
+    budget: &TranscriptGovernanceBudget,
+) -> Result<(Vec<Mutation>, Vec<Precondition>)> {
+    let first = heads.first().ok_or_else(|| {
+        Error::config(
+            "conversation_transcript_catalog_index",
+            "no lifecycle heads",
+        )
+    })?;
+    if heads.iter().any(|h| {
+        h.key.memory_space_id != first.key.memory_space_id
+            || h.mounted_subject_id != first.mounted_subject_id
+    }) {
+        return Err(Error::config(
+            "conversation_transcript_catalog_index",
+            "lifecycle heads span different subject scopes",
+        ));
+    }
+    let head_keys: std::collections::BTreeSet<(&str, &str, &str)> = heads
+        .iter()
+        .map(|h| {
+            (
+                h.key.memory_space_id.as_str(),
+                h.key.channel_id.as_str(),
+                h.key.conversation_id.as_str(),
+            )
+        })
+        .collect();
+    if head_keys.len() != heads.len()
+        || changed.iter().any(|(before, after)| {
+            before.key != after.key
+                || before.subject != after.subject
+                || before.subject != first.mounted_subject_id
+                || !head_keys.contains(&(
+                    before.key.memory_space_id.as_str(),
+                    before.key.channel_id.as_str(),
+                    before.key.conversation_id.as_str(),
+                ))
+        })
+    {
+        return Err(Error::config(
+            "conversation_transcript_catalog_index",
+            "lifecycle turns do not match the batched heads",
+        ));
+    }
+    let mut preconditions = Vec::new();
+    let mut mutations = Vec::new();
+    let catalog_plans = super::keyring_and_pages::plan_catalog_updates_in_snapshot(snap, heads)?;
+    super::settlement::append_planned_index_updates(
+        &mut preconditions,
+        &mut mutations,
+        catalog_plans,
+    )?;
+    let index_budget = portable_message_index_budget(budget);
+    for (_, after) in changed {
+        for row in MessageIndexRow::for_turn_with_budget(after, &index_budget)? {
+            let rk = row.key();
+            let before_row = snap.get_json(MESSAGE_INDEX_NAMESPACE, &rk)?;
+            super::settlement::merge_preconditions(
+                &mut preconditions,
+                [match before_row {
+                    Some(expected) => Precondition::JsonExact {
+                        namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
+                        key: rk.clone(),
+                        expected,
+                    },
+                    None => Precondition::JsonAbsent {
+                        namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
+                        key: rk.clone(),
+                    },
+                }],
+            )?;
+            mutations.push(Mutation::PutJson {
+                namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
+                key: rk,
+                value: encode_row(&row)?,
+            });
+        }
+    }
+    Ok((mutations, preconditions))
 }

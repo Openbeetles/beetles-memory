@@ -300,6 +300,62 @@ impl SoulStore {
         Ok(Some(plan))
     }
 
+    /// Convenience adapter for visual/transcript withdrawal callers passing `(before, after)`
+    /// `TranscriptTurnRecord` pairs and optional withdrawn perception sources.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plan_transcript_subject_soul_withdrawal_for_records(
+        &self,
+        owner: &SubjectSoulOwnerV1,
+        identity: MemoryMutationOperationIdentity,
+        operation_id: impl Into<String>,
+        actor_subject_id: impl Into<String>,
+        transaction_id: String,
+        changed_records: &[(
+            bm_core::memory::TranscriptTurnRecord,
+            bm_core::memory::TranscriptTurnRecord,
+        )],
+        withdrawn_perception_sources: &[bm_core::memory::PerceptionEpisodeSourceRef],
+        additional_preconditions: Vec<Precondition>,
+        additional_mutations: Vec<Mutation>,
+        recorded_at: u64,
+        runtime_budget: &RuntimeBudgetReport,
+    ) -> std::result::Result<Option<SubjectSoulStoreMutationPlan>, SubjectSoulStoreFailure> {
+        let mut sources = Vec::new();
+        for (before, after) in changed_records {
+            if before.permits_post_turn_learning() && !after.permits_post_turn_learning() {
+                sources.push(
+                    bm_core::memory::SubjectSoulSourceRefV1::from_transcript(before)
+                        .map_err(SubjectSoulStoreFailure::contract)?,
+                );
+            }
+        }
+        for src in withdrawn_perception_sources {
+            sources.push(bm_core::memory::SubjectSoulSourceRefV1::Perception(
+                src.clone(),
+            ));
+        }
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let intent = SubjectSoulSourceWithdrawalIntentV1 {
+            operation_id: operation_id.into(),
+            actor_subject_id: actor_subject_id.into(),
+            withdrawn_sources: sources,
+        };
+        let redacted_turns = u64::try_from(changed_records.len()).unwrap_or(u64::MAX);
+        self.plan_transcript_subject_soul_withdrawal(
+            owner,
+            identity,
+            transaction_id,
+            &intent,
+            additional_preconditions,
+            additional_mutations,
+            redacted_turns,
+            recorded_at,
+            runtime_budget,
+        )
+    }
+
     /// Evidence document withdrawal hook: appends Soul source withdrawal mutations into a
     /// governed evidence delete/update `WriteBatch`, elevating privilege to `SoulGovernance`
     /// only when a live Soul source is revoked, rejecting any pre-existing protected mutation,

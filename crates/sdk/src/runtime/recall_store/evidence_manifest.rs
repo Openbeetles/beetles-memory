@@ -46,7 +46,7 @@ pub(crate) struct GovernedEvidenceOwnerClaimMetadata {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GovernedEvidenceOwnerClaimBinding {
+pub struct GovernedEvidenceOwnerClaimBinding {
     pub owner_incarnation: u64,
     pub owner_physical_key: String,
     pub claim_physical_key: String,
@@ -225,7 +225,7 @@ impl GovernedEvidenceOwnerClaimBinding {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GovernedEvidenceSourceClaimManifest {
+pub struct GovernedEvidenceSourceClaimManifest {
     pub schema_version: u32,
     pub physical_key: String,
     pub memory_space_id: String,

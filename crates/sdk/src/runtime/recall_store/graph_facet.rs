@@ -9,9 +9,7 @@ use bm_core::memory::{
     memory_graph_scope_manifest_key, select_long_term_version_current,
     validate_memory_graph_scope_manifest, ConversationKey, GovernedMemoryOwnerRef,
     LongTermMemoryEntry, LongTermMemoryHeadManifest, LongTermMemoryVersionHeadBinding,
-    LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
-    MemoryGraphBacklinkMembership, MemoryGraphEdgeMembership, MemoryGraphNodeMembership,
-    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
+    LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest, MemoryGraphScopeManifest,
     TranscriptRedactionState, TranscriptTurnHeader, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
     MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
     MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -108,154 +106,20 @@ pub(crate) fn graph_transaction_scopes(
     Ok(scopes.into_iter().collect())
 }
 
-/// Validates graph manifest + revision + membership + recall-index closure for every graph scope
-/// touched by `batch` against `snap` (before-image) + `batch` overlay (after-image).
-pub(crate) fn validate_graph_manifest_closure_in_batch(
+/// Validates complete Memory Graph post-image closure for every graph scope touched by `batch`,
+/// honoring `graph_repair_authorized` (`allow_missing_before_owners`).
+pub(crate) fn validate_graph_manifest_closure_with_repair_in_batch(
     snap: &dyn StorageSnapshot,
     memory_space_id: &str,
-    batch: &WriteBatch,
+    batch: &mut WriteBatch,
+    graph_repair_authorized: bool,
 ) -> Result<()> {
-    let stage = "memory_write_transaction_graph_post_image_invalid";
-    let graph_touched = batch.mutations.iter().any(|m| match m {
-        Mutation::PutJson { namespace, .. }
-        | Mutation::DeleteJson { namespace, .. }
-        | Mutation::DeleteJsonIfPresent { namespace, .. } => is_graph_namespace(namespace),
-        _ => false,
-    });
-    if !graph_touched {
-        return Ok(());
-    }
-    let overlay = build_batch_overlay(batch);
-    let manifest_keys = batch_keys_in_ns(batch, MEMORY_GRAPH_MANIFEST_NAMESPACE);
-    if manifest_keys.is_empty() {
-        return Err(Error::config(
-            stage,
-            "governed graph effects require a typed graph manifest mutation",
-        ));
-    }
-    for manifest_key in manifest_keys {
-        let before: Option<MemoryGraphScopeManifest> =
-            load_before(snap, MEMORY_GRAPH_MANIFEST_NAMESPACE, &manifest_key, stage)?;
-        let after: Option<MemoryGraphScopeManifest> = load_after(
-            snap,
-            &overlay,
-            MEMORY_GRAPH_MANIFEST_NAMESPACE,
-            &manifest_key,
-            stage,
-        )?;
-        let Some(ref_manifest) = after.as_ref().or(before.as_ref()) else {
-            return Err(Error::config(
-                stage,
-                "graph manifest mutation has no typed before or after image",
-            ));
-        };
-        if ref_manifest.memory_space_id != memory_space_id
-            || manifest_key
-                != memory_graph_scope_manifest_key(
-                    &ref_manifest.memory_space_id,
-                    &ref_manifest.mounted_subject_id,
-                )
-        {
-            return Err(Error::config(
-                stage,
-                "graph manifest scope is non-canonical or crosses MemorySpace ownership",
-            ));
-        }
-        if let Some(m) = after.as_ref() {
-            if !validate_memory_graph_scope_manifest(m).verified {
-                return Err(Error::config(
-                    stage,
-                    "graph scope manifest failed verification",
-                ));
-            }
-            let rev: Option<MemoryGraphRevisionDoc> = load_after(
-                snap,
-                &overlay,
-                MEMORY_GRAPH_REVISION_NAMESPACE,
-                &m.revision.storage_key,
-                stage,
-            )?;
-            if rev.is_none() {
-                return Err(Error::config(
-                    stage,
-                    "graph after-state revision document is missing",
-                ));
-            }
-            for item in &m.node_memberships {
-                let doc: MemoryGraphNodeMembership = load_after(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-                    &item.storage_key,
-                    stage,
-                )?
-                .ok_or_else(|| Error::config(stage, "graph node membership missing"))?;
-                if load_after_raw(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_NODE_NAMESPACE,
-                    &doc.document_key,
-                )?
-                .is_none()
-                {
-                    return Err(Error::config(stage, "graph node document missing"));
-                }
-            }
-            for item in &m.edge_memberships {
-                let doc: MemoryGraphEdgeMembership = load_after(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-                    &item.storage_key,
-                    stage,
-                )?
-                .ok_or_else(|| Error::config(stage, "graph edge membership missing"))?;
-                if load_after_raw(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_EDGE_NAMESPACE,
-                    &doc.document_key,
-                )?
-                .is_none()
-                {
-                    return Err(Error::config(stage, "graph edge document missing"));
-                }
-            }
-            for item in &m.backlink_memberships {
-                let doc: MemoryGraphBacklinkMembership = load_after(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-                    &item.storage_key,
-                    stage,
-                )?
-                .ok_or_else(|| Error::config(stage, "graph backlink membership missing"))?;
-                if load_after_raw(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_BACKLINK_NAMESPACE,
-                    &doc.document_key,
-                )?
-                .is_none()
-                {
-                    return Err(Error::config(stage, "graph backlink document missing"));
-                }
-            }
-            for item in &m.recall_indexes {
-                let idx: Option<MemoryGraphRecallIndexDoc> = load_after(
-                    snap,
-                    &overlay,
-                    MEMORY_GRAPH_INDEX_NAMESPACE,
-                    &item.storage_key,
-                    stage,
-                )?;
-                if idx.is_none() {
-                    return Err(Error::config(stage, "graph recall index document missing"));
-                }
-            }
-        }
-    }
-    Ok(())
+    super::graph_post_image::validate_governed_graph_post_image_in_batch(
+        snap,
+        memory_space_id,
+        batch,
+        graph_repair_authorized,
+    )
 }
 
 /// Discovers long-term memory entries referencing any withdrawn turn key inside `snap`,
@@ -503,4 +367,215 @@ pub(super) fn load_after<T: DeserializeOwned>(
                 .map_err(|e| Error::config(stage, e.to_string()))
         })
         .transpose()
+}
+
+pub(super) fn governed_image<T: DeserializeOwned>(
+    snap: &dyn StorageSnapshot,
+    overlay: &BTreeMap<(String, String), Option<Value>>,
+    namespace: &str,
+    key: &str,
+    stage: &'static str,
+    read_keys: &mut BTreeSet<(String, String)>,
+) -> Result<bm_core::memory::GovernedDocumentImage<T>> {
+    read_keys.insert((namespace.to_string(), key.to_string()));
+    Ok(bm_core::memory::GovernedDocumentImage {
+        physical_key: key.to_string(),
+        before: load_before(snap, namespace, key, stage)?,
+        after: load_after(snap, overlay, namespace, key, stage)?,
+    })
+}
+
+pub(super) fn scoped_graph_after_keys(
+    snap: &dyn StorageSnapshot,
+    overlay: &BTreeMap<(String, String), Option<Value>>,
+    namespace: &str,
+    scope_digest: &str,
+) -> Result<BTreeSet<String>> {
+    let prefix = format!("scope:{scope_digest}:doc:");
+    let mut keys: BTreeSet<String> = snap
+        .list_json_prefix(namespace, &prefix)?
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    for ((ns, k), val) in overlay {
+        if ns == namespace && k.starts_with(&prefix) {
+            if val.is_some() {
+                keys.insert(k.clone());
+            } else {
+                keys.remove(k);
+            }
+        }
+    }
+    Ok(keys)
+}
+
+pub(super) fn batch_graph_scope_keys(
+    batch: &WriteBatch,
+    namespace: &str,
+    scope_digest: &str,
+) -> BTreeSet<String> {
+    let prefix = format!("scope:{scope_digest}:doc:");
+    batch_keys_in_ns(batch, namespace)
+        .into_iter()
+        .filter(|k| k.starts_with(&prefix))
+        .collect()
+}
+
+pub(super) fn pin_graph_read_keys(
+    snap: &dyn StorageSnapshot,
+    batch: &mut WriteBatch,
+    read_keys: BTreeSet<(String, String)>,
+    stage: &'static str,
+) -> Result<()> {
+    let mut checks = Vec::with_capacity(read_keys.len());
+    for (ns, key) in read_keys {
+        checks.push(match snap.get_json(&ns, &key)? {
+            Some(expected) => Precondition::JsonExact {
+                namespace: ns,
+                key,
+                expected,
+            },
+            None => Precondition::JsonAbsent { namespace: ns, key },
+        });
+    }
+    crate::runtime::governance_store::digest::merge_preconditions_with_stage(
+        &mut batch.preconditions,
+        checks,
+        stage,
+    )
+}
+
+pub(super) fn ensure_post_image_validation(
+    stage: &'static str,
+    result: bm_core::memory::GovernedPostImageValidation,
+) -> Result<()> {
+    if result.accepted {
+        return Ok(());
+    }
+    let detail = result.failures.join("; ");
+    Err(Error::config(
+        stage,
+        if detail.is_empty() {
+            "governed memory graph post-image validation failed".to_string()
+        } else {
+            detail
+        },
+    ))
+}
+
+pub(super) fn resolve_ltm_current_material(
+    snap: &dyn StorageSnapshot,
+    overlay: Option<&BTreeMap<(String, String), Option<Value>>>,
+    space: &str,
+    owner: &GovernedMemoryOwnerRef,
+    stage: &'static str,
+    read_keys: &mut BTreeSet<(String, String)>,
+) -> Result<(String, Option<LongTermMemoryVersionMaterial>)> {
+    let head_key = bm_core::memory::long_term_version_head_key(space, space, owner)?;
+    read_keys.insert((
+        super::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+        head_key.clone(),
+    ));
+    let head: Option<LongTermMemoryHeadManifest> = match overlay {
+        Some(ov) => load_after(
+            snap,
+            ov,
+            super::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            &head_key,
+            stage,
+        )?,
+        None => load_before(
+            snap,
+            super::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            &head_key,
+            stage,
+        )?,
+    };
+    let Some(head) = head else {
+        return Ok((String::new(), None));
+    };
+    if head.terminal_transition_ref.is_some() {
+        return Ok((String::new(), None));
+    }
+    let mat_key = long_term_version_material_key(space, space, owner, head.current_revision)?;
+    read_keys.insert((
+        super::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+        mat_key.clone(),
+    ));
+    let mat: Option<LongTermMemoryVersionMaterial> = match overlay {
+        Some(ov) => load_after(
+            snap,
+            ov,
+            super::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            &mat_key,
+            stage,
+        )?,
+        None => load_before(
+            snap,
+            super::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            &mat_key,
+            stage,
+        )?,
+    };
+    if mat.is_none() {
+        return Err(Error::config(
+            stage,
+            "active long-term head manifest is missing its current version material",
+        ));
+    }
+    Ok((mat_key, mat))
+}
+
+pub(super) fn resolve_ltm_material_image(
+    snap: &dyn StorageSnapshot,
+    overlay: &BTreeMap<(String, String), Option<Value>>,
+    space: &str,
+    owner: &GovernedMemoryOwnerRef,
+    stage: &'static str,
+    read_keys: &mut BTreeSet<(String, String)>,
+) -> Result<bm_core::memory::LongTermMemoryVersionMaterialImage> {
+    let (before_key, before) =
+        resolve_ltm_current_material(snap, None, space, owner, stage, read_keys)?;
+    let (after_key, after) =
+        resolve_ltm_current_material(snap, Some(overlay), space, owner, stage, read_keys)?;
+    Ok(bm_core::memory::LongTermMemoryVersionMaterialImage {
+        before_physical_key: (!before_key.is_empty()).then_some(before_key),
+        before,
+        after_physical_key: (!after_key.is_empty()).then_some(after_key),
+        after,
+    })
+}
+
+pub(super) fn verify_graph_mutations_covered(
+    batch: &WriteBatch,
+    manifest_keys: &BTreeSet<String>,
+    validated_scope_digests: &BTreeSet<String>,
+    stage: &'static str,
+) -> Result<()> {
+    for m in &batch.mutations {
+        let (ns, key) = match m {
+            Mutation::PutJson { namespace, key, .. }
+            | Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if is_graph_namespace(namespace) =>
+            {
+                (namespace.as_str(), key.as_str())
+            }
+            _ => continue,
+        };
+        let covered = if ns == MEMORY_GRAPH_MANIFEST_NAMESPACE {
+            manifest_keys.contains(key)
+        } else {
+            validated_scope_digests
+                .iter()
+                .any(|d| key.starts_with(&format!("scope:{d}:doc:")))
+        };
+        if !covered {
+            return Err(Error::config(
+                stage,
+                "graph mutation targets an unvalidated or non-canonical scope",
+            ));
+        }
+    }
+    Ok(())
 }

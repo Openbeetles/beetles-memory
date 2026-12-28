@@ -201,6 +201,71 @@ mod standard {
             })
         }
 
+        pub(crate) fn read_method_adopted_materials(
+            &self,
+            turn: &bm_core::memory::TranscriptTurnRecord,
+        ) -> Result<Vec<bm_core::skills::AgentToolExperienceRevisionMaterialV4>> {
+            let stage = "method_adoption_material";
+            self.storage.with_snapshot(|snap| {
+                super::method_promotion::read_method_adopted_materials_for_record_with(
+                    turn,
+                    |namespace, key| {
+                        snap.get_json(namespace, key)?.ok_or_else(|| {
+                            Error::config(stage, "adopted method material is missing")
+                        })
+                    },
+                )
+            })
+        }
+
+        pub(crate) fn read_procedural_application_ledgers_with_runtime_budget(
+            &self,
+            runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+            keys: &[String],
+        ) -> Result<Vec<(String, Value)>> {
+            runtime_budget.validate_for_admission(current_unix_secs())?;
+            let namespace = PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE;
+            let stage = "procedural_application_ledger_read";
+            let budget = runtime_budget.store_budget;
+            if keys.len() > budget.kv_max_entries {
+                return Err(crate::storage::config::budget_error(
+                    "procedural ledger keys exceed request KV budget",
+                ));
+            }
+            self.storage.with_snapshot(|snap| {
+                let mut bytes = 0usize;
+                let mut docs = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let Some(value) = snap.get_json(namespace, key)? else {
+                        continue;
+                    };
+                    if !value.is_object() {
+                        return Err(Error::config(
+                            stage,
+                            format!("procedural ledger {key} must be a JSON object"),
+                        ));
+                    }
+                    let encoded_len = bm_core::compact_runtime::json::to_vec(&value)
+                        .map_err(|_| {
+                            Error::config(stage, "procedural ledger serialization failed")
+                        })?
+                        .len();
+                    bytes = bytes.checked_add(encoded_len).ok_or_else(|| {
+                        crate::storage::config::budget_error(
+                            "procedural ledger byte count overflow",
+                        )
+                    })?;
+                    if bytes > budget.snapshot_max_bytes {
+                        return Err(crate::storage::config::budget_error(
+                            "procedural ledger bytes exceed request snapshot budget",
+                        ));
+                    }
+                    docs.push((key.clone(), value));
+                }
+                Ok(docs)
+            })
+        }
+
         pub(crate) fn mounted_relationship(
             &self,
             job: &bm_core::memory::ProceduralFeedbackJobV2,

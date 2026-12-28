@@ -30,7 +30,6 @@ use super::{
     RUNTIME_SKILL_RECORD_NAMESPACE,
 };
 
-#[allow(dead_code)]
 pub(crate) fn read_method_adopted_materials_for_record_with(
     turn: &TranscriptTurnRecord,
     read: impl FnMut(&str, &str) -> Result<Value>,

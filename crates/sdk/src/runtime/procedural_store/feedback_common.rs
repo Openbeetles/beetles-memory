@@ -590,3 +590,154 @@ pub(crate) fn procedural_feedback_mounted_relationship_in_snapshot(
 pub(crate) fn subject_scope_root_key(scope: &ProceduralSubjectScopeV1) -> Result<String> {
     scope.root_key()
 }
+
+/// Validates new transcript learning intakes and returns CAS preconditions for every
+/// Soul, runtime-skill, task-learning, tool-experience, producer, and authority row consulted.
+pub(crate) fn validate_and_pin_new_intakes_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    after_turns: &[(String, serde_json::Value)],
+    proof: Option<&super::selection::ProceduralIntakeProof>,
+) -> Result<Vec<Precondition>> {
+    use super::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE;
+    use crate::runtime::recall_store::{
+        PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE, PROCEDURAL_PRODUCER_BINDING_NAMESPACE,
+        PROCEDURAL_PRODUCER_HEAD_NAMESPACE, RUNTIME_SKILL_RECORD_NAMESPACE,
+    };
+    use crate::runtime::soul_store::keys::{
+        subject_soul_scope_key, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+        SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+    };
+    use crate::runtime::transcript_store::keys::scoped_task_learning_key;
+    use crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+    use bm_core::memory::{
+        GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, ProceduralFeedbackAuthorityV2,
+        TranscriptTurnHeader,
+    };
+    use bm_core::skills::{
+        agent_tool_experience_head_key, canonical_runtime_skill_owner_key,
+        AgentToolExperienceOwningScopeV1,
+    };
+
+    super::selection::validate_new_intakes_in_snapshot(snap, after_turns, proof)?;
+    let mut keys = std::collections::BTreeSet::<(String, String)>::new();
+    let mut extra = Vec::new();
+    for (turn_key, value) in after_turns {
+        let header: TranscriptTurnHeader = bm_core::compact_runtime::json::from_value_ref(value)
+            .map_err(|e| Error::config("procedural_selection_authority", e.to_string()))?;
+        if header.turn_phase.is_open() {
+            continue;
+        }
+        // Always pin the target turn's before-image so concurrent settlement/redaction
+        // cannot race with intake validation between snapshot and commit.
+        keys.insert((
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            turn_key.clone(),
+        ));
+        let Some(evidence) = header.learning_evidence.as_deref() else {
+            continue;
+        };
+        if let Some(prev_val) = snap.get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, turn_key)? {
+            let prev: TranscriptTurnHeader =
+                bm_core::compact_runtime::json::from_value_ref(&prev_val)
+                    .map_err(|e| Error::config("procedural_selection_authority", e.to_string()))?;
+            if prev.turn_phase.is_settled() && prev.learning_evidence == header.learning_evidence {
+                continue;
+            }
+        }
+        if let Some(receipt) = &evidence.selection_receipt {
+            keys.insert((
+                super::signer::NAMESPACE.to_string(),
+                super::signer::authority_key(&header.key.memory_space_id),
+            ));
+            if let Some(admission) = &receipt.soul_source_admission {
+                let sk = subject_soul_scope_key(
+                    &admission.owner.memory_space_id,
+                    &admission.owner.subject_id,
+                    &admission.owner.soul_id,
+                )?;
+                keys.insert((
+                    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.to_string(),
+                    sk.clone(),
+                ));
+                keys.insert((SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.to_string(), sk));
+            }
+            for sel in &receipt.agent_tool_experiences {
+                if evidence.agent_tool_feedback.iter().any(|fb| {
+                    fb.registry_ref == sel.registry_ref
+                        && fb.tool_id == sel.tool_id
+                        && fb.schema_fingerprint == sel.schema_fingerprint
+                }) {
+                    let owner = GovernedMemoryOwnerRef::new(
+                        GovernedMemoryOwnerPlane::AgentToolExperience,
+                        &sel.experience_owner_id,
+                    );
+                    let scope = AgentToolExperienceOwningScopeV1::Subject {
+                        mounted_subject_id: header.mounted_subject_id.clone(),
+                    };
+                    let hk = agent_tool_experience_head_key(
+                        &header.key.memory_space_id,
+                        &scope,
+                        &owner,
+                    )?;
+                    keys.insert((AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_string(), hk));
+                }
+            }
+        }
+        for fb in &evidence.runtime_skill_feedback {
+            let rk = canonical_runtime_skill_owner_key(
+                &header.key.memory_space_id,
+                fb.locator.owning_scope(),
+                fb.locator.owner_id(),
+            )?;
+            keys.insert((RUNTIME_SKILL_RECORD_NAMESPACE.to_string(), rk));
+        }
+        for fb in &evidence.task_learning_feedback {
+            let tk = scoped_task_learning_key(
+                &header.key.memory_space_id,
+                &header.mounted_subject_id,
+                &fb.learning_id,
+            );
+            keys.insert(("task_learning".to_string(), tk));
+        }
+        if let ProceduralFeedbackAuthorityV2::Producer {
+            producer_revision, ..
+        } = &evidence.authority
+        {
+            keys.insert((
+                super::signer::NAMESPACE.to_string(),
+                super::signer::authority_key(&evidence.memory_space_id),
+            ));
+            keys.insert((
+                PROCEDURAL_PRODUCER_HEAD_NAMESPACE.to_string(),
+                producer_revision.binding_key.clone(),
+            ));
+            if let Some(p) = proof {
+                keys.insert((
+                    PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.to_string(),
+                    p.current_head.scope.scope_index_key()?,
+                ));
+                for r in &p.current_head.retained_revisions {
+                    keys.insert((
+                        PROCEDURAL_PRODUCER_BINDING_NAMESPACE.to_string(),
+                        r.material_key(),
+                    ));
+                }
+                extra.extend(p.source_preconditions.iter().cloned());
+            }
+        }
+    }
+    for (ns, k) in keys {
+        extra.push(match snap.get_json(&ns, &k)? {
+            Some(expected) => Precondition::JsonExact {
+                namespace: ns,
+                key: k,
+                expected,
+            },
+            None => Precondition::JsonAbsent {
+                namespace: ns,
+                key: k,
+            },
+        });
+    }
+    Ok(extra)
+}

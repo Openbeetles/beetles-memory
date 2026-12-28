@@ -528,9 +528,10 @@ pub(crate) fn append_governed_write_events_for_mutations(
                     continue;
                 }
                 let event_scope = graph_effect_event_scope(scope, namespace, key, &graph_scopes);
+                let event_kind = governed_put_event_kind(namespace);
                 let mut ev = MemoryStoreEvent::new(
                     next_event_id("gov-put"),
-                    MemoryStoreEventKind::MemoryWrite,
+                    event_kind,
                     event_scope,
                     timestamp_unix_secs,
                 )
@@ -561,9 +562,17 @@ pub(crate) fn append_governed_write_events_for_mutations(
                     continue;
                 };
                 let event_scope = graph_effect_event_scope(scope, namespace, key, &graph_scopes);
+                let del_kind = if namespace
+                    == bm_core::memory::LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
+                    || namespace == crate::storage::schema::SUBJECT_AUTHORITY_NAMESPACE
+                {
+                    MemoryStoreEventKind::MemoryPolicy
+                } else {
+                    MemoryStoreEventKind::MemoryDelete
+                };
                 let ev = MemoryStoreEvent::new(
                     next_event_id("gov-del"),
-                    MemoryStoreEventKind::MemoryDelete,
+                    del_kind,
                     event_scope,
                     timestamp_unix_secs,
                 )
@@ -614,5 +623,133 @@ pub(crate) fn append_governed_write_events_for_mutations(
         }
     }
     batch.mutations.extend(events);
+    Ok(())
+}
+
+/// Preserves exact semantic event kinds (`MemoryPolicy`, `MemoryControl`, `MemoryWrite`)
+/// rather than flattening policy and control-plane puts into `MemoryWrite`.
+pub(super) fn governed_put_event_kind(namespace: &str) -> MemoryStoreEventKind {
+    use crate::runtime::perception_store::{
+        PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+        PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE, PERCEPTION_SOURCE_FENCE_NAMESPACE,
+        PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, PERCEPTION_TURN_TAINT_NAMESPACE,
+    };
+    use crate::runtime::recall_store::{
+        RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+    };
+    use crate::storage::schema::{
+        is_relationship_protected_namespace, is_soul_protected_namespace,
+        SUBJECT_AUTHORITY_NAMESPACE,
+    };
+    use bm_core::memory::{
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    };
+    if matches!(
+        namespace,
+        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE | SUBJECT_AUTHORITY_NAMESPACE
+    ) {
+        MemoryStoreEventKind::MemoryPolicy
+    } else if matches!(
+        namespace,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE
+            | LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE
+            | LONG_TERM_CONTROL_AUDIT_NAMESPACE
+            | MEMORY_MUTATION_RECEIPT_NAMESPACE
+            | "memory_mutation_audit"
+            | RUNTIME_SKILL_RECORD_NAMESPACE
+            | RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE
+            | PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
+            | PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE
+            | PERCEPTION_SOURCE_FENCE_NAMESPACE
+            | PERCEPTION_TURN_TAINT_NAMESPACE
+            | PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE
+            | PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
+    ) || is_soul_protected_namespace(namespace)
+        || is_relationship_protected_namespace(namespace)
+    {
+        MemoryStoreEventKind::MemoryControl
+    } else {
+        MemoryStoreEventKind::MemoryWrite
+    }
+}
+
+/// Enforces PFI-2 intake authority & Soul turn admission on any settled transcript turn
+/// written inside a governed mutation batch, pinning exact before-image CAS fences for
+/// every consulted key (including keys mutated by the same batch and `turn_key` itself).
+pub(super) fn validate_governed_turn_intakes_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    batch: &mut WriteBatch,
+    intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+) -> Result<()> {
+    use crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+    let mut after_turns = Vec::new();
+    for m in &batch.mutations {
+        if let Mutation::PutJson {
+            namespace,
+            key,
+            value,
+        } = m
+        {
+            if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
+                after_turns.push((key.clone(), value.clone()));
+            }
+        }
+    }
+    if after_turns.is_empty() {
+        return Ok(());
+    }
+    let checks =
+        crate::runtime::procedural_store::selection::validate_and_pin_new_intakes_in_snapshot(
+            snap,
+            &after_turns,
+            intake_proof,
+        )?;
+    crate::runtime::governance_store::digest::merge_preconditions_with_stage(
+        &mut batch.preconditions,
+        checks,
+        "procedural_selection_authority",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn validate_explicit_long_term_control_authorization(
+    snap: &dyn StorageSnapshot,
+    batch: &WriteBatch,
+    authorizer: Option<&super::extended_validators::LongTermControlRevisionAuthorizer>,
+) -> Result<()> {
+    use bm_core::memory::{
+        LongTermMemoryControlRevision, LongTermTransitionBasis,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    };
+    for m in &batch.mutations {
+        let Mutation::PutJson {
+            namespace,
+            key,
+            value,
+        } = m
+        else {
+            continue;
+        };
+        if namespace != LONG_TERM_CONTROL_REVISION_NAMESPACE {
+            continue;
+        }
+        if snap.get_json(namespace, key)?.as_ref() == Some(value) {
+            continue;
+        }
+        let rev: LongTermMemoryControlRevision =
+            bm_core::compact_runtime::json::from_value_ref(value)
+                .map_err(|e| Error::config("long_term_control_authority", e.to_string()))?;
+        rev.validate_contract()?;
+        if matches!(rev.basis, LongTermTransitionBasis::ExplicitControl)
+            && !authorizer.is_some_and(|auth| auth.authorizes(&rev))
+        {
+            return Err(Error::config_code(
+                "long_term_control_authority",
+                "explicit_long_term_control_authority_required",
+            ));
+        }
+    }
     Ok(())
 }

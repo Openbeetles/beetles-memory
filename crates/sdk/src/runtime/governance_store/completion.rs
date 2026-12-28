@@ -318,10 +318,46 @@ impl GovernanceStore {
         lease_owner: &str,
         lease_epoch: u64,
         decision_summary: PostTurnGovernanceDecisionSummaryV1,
+        soul_plan: SubjectSoulStoreMutationPlan,
+        additional_mutations: Vec<Mutation>,
+        additional_preconditions: Vec<Precondition>,
+        now_secs: u64,
+    ) -> Result<SubjectSoulGovernanceCompletionOutcome> {
+        self.complete_governance_job_with_subject_soul_plan_with(
+            runtime_budget,
+            job_id,
+            lease_owner,
+            lease_epoch,
+            decision_summary,
+            soul_plan,
+            additional_mutations,
+            additional_preconditions,
+            now_secs,
+            |plan, budget| {
+                SoulStore::new(self.storage().clone()).commit_subject_soul_mutation(plan, budget)
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn complete_governance_job_with_subject_soul_plan_with(
+        &self,
+        runtime_budget: &RuntimeBudgetReport,
+        job_id: &str,
+        lease_owner: &str,
+        lease_epoch: u64,
+        decision_summary: PostTurnGovernanceDecisionSummaryV1,
         mut soul_plan: SubjectSoulStoreMutationPlan,
         additional_mutations: Vec<Mutation>,
         additional_preconditions: Vec<Precondition>,
         now_secs: u64,
+        commit_soul: impl FnOnce(
+            SubjectSoulStoreMutationPlan,
+            &RuntimeBudgetReport,
+        ) -> std::result::Result<
+            SubjectSoulStoreMutationOutcome,
+            SubjectSoulStoreFailure,
+        >,
     ) -> Result<SubjectSoulGovernanceCompletionOutcome> {
         let stage = "post_turn_governance_subject_soul_complete";
         runtime_budget.validate_for_admission(now_secs)?;
@@ -413,8 +449,7 @@ impl GovernanceStore {
         soul_plan
             .bind_governance_completion(&tx_id, extra_pre, extra_mut)
             .map_err(SubjectSoulStoreFailure::into_store_error)?;
-        let soul = match SoulStore::new(self.storage().clone())
-            .commit_subject_soul_mutation(soul_plan, runtime_budget)
+        let soul = match commit_soul(soul_plan, runtime_budget)
             .map_err(SubjectSoulStoreFailure::into_store_error)
         {
             Ok(outcome) => outcome,

@@ -704,3 +704,5 @@ fn validate_producer_and_tool_intake_in_snapshot(
     }
     Ok(())
 }
+
+pub(crate) use super::feedback_common::validate_and_pin_new_intakes_in_snapshot;

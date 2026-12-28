@@ -90,41 +90,7 @@ impl LongTermControlRevisionAuthorizer {
     }
 }
 
-pub(crate) fn validate_explicit_long_term_control_authorization(
-    snap: &dyn StorageSnapshot,
-    batch: &WriteBatch,
-    authorizer: Option<&LongTermControlRevisionAuthorizer>,
-) -> Result<()> {
-    for m in &batch.mutations {
-        let Mutation::PutJson {
-            namespace,
-            key,
-            value,
-        } = m
-        else {
-            continue;
-        };
-        if namespace != LONG_TERM_CONTROL_REVISION_NAMESPACE {
-            continue;
-        }
-        if snap.get_json(namespace, key)?.as_ref() == Some(value) {
-            continue;
-        }
-        let rev: LongTermMemoryControlRevision =
-            bm_core::compact_runtime::json::from_value_ref(value)
-                .map_err(|e| Error::config("long_term_control_authority", e.to_string()))?;
-        rev.validate_contract()?;
-        if matches!(rev.basis, LongTermTransitionBasis::ExplicitControl)
-            && !authorizer.is_some_and(|auth| auth.authorizes(&rev))
-        {
-            return Err(Error::config_code(
-                "long_term_control_authority",
-                "explicit_long_term_control_authority_required",
-            ));
-        }
-    }
-    Ok(())
-}
+pub(crate) use super::commit_validators::validate_explicit_long_term_control_authorization;
 
 fn pin_json_before_image(
     snap: &dyn StorageSnapshot,
@@ -514,11 +480,34 @@ pub(crate) fn validate_extended_governed_post_image_in_snapshot(
     runtime_budget: &RuntimeBudgetReport,
     authorizer: Option<&LongTermControlRevisionAuthorizer>,
 ) -> Result<()> {
+    validate_extended_governed_post_image_with_intake_in_snapshot(
+        snap,
+        scope,
+        batch,
+        runtime_budget,
+        authorizer,
+        None,
+    )
+}
+
+pub(crate) fn validate_extended_governed_post_image_with_intake_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    scope: &StoreEventScope,
+    batch: &mut WriteBatch,
+    runtime_budget: &RuntimeBudgetReport,
+    authorizer: Option<&LongTermControlRevisionAuthorizer>,
+    intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
+) -> Result<()> {
     validate_explicit_long_term_control_authorization(snap, batch, authorizer)?;
     assert_selection_authority_immutable_in_batch(batch, false)?;
     let exp_budget = AgentToolExperienceStoreBudget::from_runtime_budget(runtime_budget);
     validate_agent_tool_experience_post_image_in_snapshot(snap, scope, batch, exp_budget)?;
     validate_runtime_skill_owner_transitions_in_snapshot(snap, &batch.mutations)?;
+    super::commit_validators::validate_governed_turn_intakes_in_snapshot(
+        snap,
+        batch,
+        intake_proof,
+    )?;
 
     let mut touches_perception = false;
     let mut touches_cross_plane = false;

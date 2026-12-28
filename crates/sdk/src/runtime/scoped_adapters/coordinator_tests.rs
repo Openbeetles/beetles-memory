@@ -111,6 +111,87 @@ fn open_in_memory_platform(space: &str, subject: &str) -> ScopedStoragePlatform 
     ScopedStoragePlatform::open(cfg).unwrap()
 }
 
+fn append_evidence_graph_closure(
+    p: &ScopedStoragePlatform,
+    space: &str,
+    subject: &str,
+    doc: Option<&GovernedEvidenceDocument>,
+    plan: &mut GovernedMutationPlan,
+) {
+    let manifest_key = memory_graph_scope_manifest_key(space, subject);
+    let previous = p
+        .storage()
+        .with_snapshot(|snap| {
+            let Some(raw) = snap.get_json(MEMORY_GRAPH_MANIFEST_NAMESPACE, &manifest_key)? else {
+                return Ok(None);
+            };
+            let manifest: bm_core::memory::MemoryGraphScopeManifest =
+                serde_json::from_value(raw).unwrap();
+            let closure = super::graph_closure::load_memory_graph_closure_in_snapshot(
+                snap,
+                &manifest,
+                &manifest.recall_indexes,
+                None,
+            )
+            .unwrap();
+            Ok(Some(closure))
+        })
+        .unwrap();
+    plan.preconditions.extend(
+        super::graph_closure::memory_graph_closure_preconditions(previous.as_ref(), space, subject)
+            .unwrap(),
+    );
+    let Some(doc) = doc else {
+        if let Some(prev) = previous.as_ref() {
+            plan.mutations
+                .extend(super::graph_closure::memory_graph_closure_delete_mutations(
+                    prev,
+                ));
+        }
+        return;
+    };
+    let generation = previous
+        .as_ref()
+        .map_or(1, |c| c.manifest.manifest_generation + 1);
+    let node = MemoryGraphNode {
+        node_id: format!("node-{}", doc.document_id),
+        kind: MemoryGraphNodeKind::MemoryRecord,
+        label: format!("Evidence {}", doc.document_id),
+        evidence_refs: vec![format!("ev:{}", doc.document_id)],
+    };
+    let backlink = EvidenceBacklink {
+        source_kind: "evidence".into(),
+        source_id: format!("ev:{}", doc.document_id),
+        fingerprint: doc.content_digest.clone(),
+    };
+    let persistence = build_memory_graph_persistence_plan(
+        space,
+        subject,
+        generation,
+        vec![node.clone()],
+        vec![],
+        vec![backlink.clone()],
+        vec![MemoryGraphOwnerBinding {
+            node_id: node.node_id.clone(),
+            owner_ref: GovernedMemoryOwnerRef::new(
+                GovernedMemoryOwnerPlane::EvidenceDocument,
+                doc.document_id.clone(),
+            ),
+            owner_revision: doc.owner_revision,
+            visible: true,
+        }],
+    );
+    assert!(persistence.accepted, "{:?}", persistence.failures);
+    let write_plan = bm_core::memory::MemoryGraphWritePlan {
+        nodes: vec![node],
+        backlinks: vec![backlink],
+        ..Default::default()
+    };
+    let planned =
+        temporal_memory_graph_plan_mutations(&write_plan, &persistence, previous.as_ref()).unwrap();
+    plan.mutations.extend(planned.mutations);
+}
+
 fn sample_turn_intent(
     space: &str,
     subject: &str,
@@ -1187,6 +1268,7 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
         value: serde_json::to_value(&claim_manifest).unwrap(),
     });
     ok_ev.mutations.extend(f_plan.mutations);
+    append_evidence_graph_closure(&p, space, subject, Some(&doc), &mut ok_ev);
     ok_ev
         .mutations
         .push(Mutation::AppendEvent(make_maintain_lifecycle_event(
@@ -1401,6 +1483,7 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
         value: serde_json::to_value(&empty_claim).unwrap(),
     });
     del_ev.mutations.extend(f_del_plan.mutations);
+    append_evidence_graph_closure(&p, space, subject, None, &mut del_ev);
     del_ev
         .mutations
         .push(Mutation::AppendEvent(make_maintain_lifecycle_event(
@@ -1878,6 +1961,7 @@ fn red_team_round1_evidence_overwrite_guard_blob_effect_digest_and_soul_maintena
         value: serde_json::to_value(&claim_manifest).unwrap(),
     });
     create_ev.mutations.extend(f_plan.mutations);
+    append_evidence_graph_closure(&p, space, subject, Some(&doc), &mut create_ev);
     create_ev
         .mutations
         .push(Mutation::AppendEvent(make_maintain_lifecycle_event(
@@ -2166,6 +2250,7 @@ fn red_team_round2_overlay_concurrent_r1_race_secondary_receipt_guard_export_and
         value: serde_json::to_value(&claim_manifest).unwrap(),
     });
     create_ev.mutations.extend(f_plan.mutations);
+    append_evidence_graph_closure(&p_auth, space, human_subject, Some(&doc), &mut create_ev);
     create_ev
         .mutations
         .push(Mutation::AppendEvent(make_maintain_lifecycle_event(
@@ -2219,6 +2304,7 @@ fn red_team_round2_overlay_concurrent_r1_race_secondary_receipt_guard_export_and
         value: serde_json::to_value(&empty_claim).unwrap(),
     });
     del_ev.mutations.extend(f_del_plan.mutations);
+    append_evidence_graph_closure(&p_auth, space, human_subject, None, &mut del_ev);
     del_ev
         .mutations
         .push(Mutation::AppendEvent(make_maintain_lifecycle_event(

@@ -174,6 +174,44 @@ fn producer_op(id: &str, space: &str, subject: &str) -> MemoryMutationOperationI
     .unwrap()
 }
 
+pub(super) fn build_test_producer_intake_proof(
+    storage: &MemoryStorage,
+    space: &str,
+    evidence: &PostTurnLearningEvidenceV3,
+    now: u64,
+) -> Option<super::selection::ProceduralIntakeProof> {
+    let ProceduralFeedbackAuthorityV2::Producer {
+        producer_revision, ..
+    } = &evidence.authority
+    else {
+        return None;
+    };
+    let pstore = super::ProceduralStore::new(storage.clone());
+    let budget = storage.runtime_budget(super::current_unix_secs());
+    pstore
+        .prepare_procedural_selection_authority(space, now, &budget)
+        .unwrap();
+    let store_incarnation = pstore.procedural_store_incarnation(space).unwrap();
+    let current_head: bm_core::memory::ProceduralProducerHeadV1 = storage
+        .with_snapshot(|snap| {
+            let raw = snap
+                .get_json(
+                    crate::runtime::recall_store::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
+                    &producer_revision.binding_key,
+                )?
+                .expect("producer head must exist for test intake proof");
+            super::decode(&raw, "test_intake_proof")
+        })
+        .unwrap();
+    Some(super::selection::ProceduralIntakeProof {
+        store_authority_digest: format!("sha256:{}", "6".repeat(64)),
+        store_incarnation,
+        current_head,
+        evidence: evidence.clone(),
+        source_preconditions: Vec::new(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn seed_settled_turn_header(
     storage: &MemoryStorage,
@@ -279,14 +317,16 @@ fn seed_settled_turn_header(
         now,
     )
     .unwrap();
+    let proof = build_test_producer_intake_proof(storage, space, &evidence, now);
     let tx_store = crate::runtime::transcript_store::TranscriptStore::new(storage.clone()).unwrap();
     tx_store
-        .append_transcript_intake_atomic(
+        .append_authorized_transcript_intake_atomic(
             &bm_core::memory::TranscriptAppendIntent {
                 record,
                 conversation_alias: None,
             },
             None,
+            proof.as_ref(),
             Vec::new(),
             None,
         )

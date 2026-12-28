@@ -43,6 +43,7 @@ pub(crate) struct RecallReadContext<'a> {
         Option<Arc<LongTermMemoryVersionScopeManifest>>,
     )>,
     catalog_completed: RecallReadMetrics,
+    catalog_batch_digests: Vec<String>,
     batch_bytes: usize,
     pub(super) archive_catalog: Option<MaterializedArchiveCatalog>,
     pub(super) json_cache: BTreeMap<(String, String), Option<serde_json::Value>>,
@@ -80,6 +81,7 @@ impl<'a> RecallReadContext<'a> {
             catalog_mode: false,
             catalog_scope_root: None,
             catalog_completed: RecallReadMetrics::default(),
+            catalog_batch_digests: Vec::new(),
             batch_bytes: 0,
             archive_catalog: None,
             json_cache: BTreeMap::new(),
@@ -151,6 +153,8 @@ impl<'a> RecallReadContext<'a> {
         self.catalog_completed = self
             .catalog_completed
             .checked_add(batch, "long_term_catalog_read")?;
+        let batch_digest = self.hash_current_batch_digest()?;
+        self.catalog_batch_digests.push(batch_digest);
         self.batch_bytes = 0;
         self.json_cache.clear();
         self.blob_cache.clear();
@@ -542,6 +546,76 @@ impl<'a> RecallReadContext<'a> {
         self.budget_deferred_graph_index_keys.insert(index_key);
     }
 
+    fn hash_current_batch_digest(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+
+        let mut hasher = Sha256::new();
+        hasher.update(b"bm/recall-read-batch/1\0");
+        let mut hash_json_map = |tag: &[u8],
+                                 map: &BTreeMap<(String, String), Option<serde_json::Value>>|
+         -> Result<()> {
+            hasher.update(tag);
+            hasher.update((map.len() as u64).to_le_bytes());
+            for ((ns, key), val) in map {
+                hasher.update((ns.len() as u64).to_le_bytes());
+                hasher.update(ns.as_bytes());
+                hasher.update((key.len() as u64).to_le_bytes());
+                hasher.update(key.as_bytes());
+                match val {
+                    Some(v) => {
+                        let raw = bm_core::compact_runtime::json::to_vec(v).map_err(|e| {
+                            Error::config("recall_immutable_read_session", e.to_string())
+                        })?;
+                        hasher.update([1u8]);
+                        hasher.update((raw.len() as u64).to_le_bytes());
+                        hasher.update(&raw);
+                    }
+                    None => hasher.update([0u8]),
+                }
+            }
+            Ok(())
+        };
+        hash_json_map(b"json_cache\0", &self.json_cache)?;
+        hash_json_map(b"json_obs\0", &self.json_observations)?;
+        let mut hash_blob_map = |tag: &[u8], map: &BTreeMap<(String, String), Option<Vec<u8>>>| {
+            hasher.update(tag);
+            hasher.update((map.len() as u64).to_le_bytes());
+            for ((ns, key), val) in map {
+                hasher.update((ns.len() as u64).to_le_bytes());
+                hasher.update(ns.as_bytes());
+                hasher.update((key.len() as u64).to_le_bytes());
+                hasher.update(key.as_bytes());
+                match val {
+                    Some(bytes) => {
+                        hasher.update([1u8]);
+                        hasher.update(crate::storage::backend::sha256_bytes(bytes));
+                    }
+                    None => hasher.update([0u8]),
+                }
+            }
+        };
+        hash_blob_map(b"blob_cache\0", &self.blob_cache);
+        hash_blob_map(b"blob_obs\0", &self.blob_observations);
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    pub(crate) fn compute_session_receipt_fields(&mut self) -> Result<(String, u64, bool)> {
+        use sha2::{Digest, Sha256};
+
+        self.ensure_not_finalized()?;
+        let final_batch = self.hash_current_batch_digest()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"bm/recall-read-receipt/1\0");
+        hasher.update(self.snap.generation()?.to_le_bytes());
+        hasher.update((self.catalog_batch_digests.len() as u64).to_le_bytes());
+        for digest in &self.catalog_batch_digests {
+            hasher.update(digest.as_bytes());
+        }
+        hasher.update(final_batch.as_bytes());
+        // Recall read sessions never read bm_events (event_count == 0; zero O(N) full-table scan).
+        Ok((format!("{:x}", hasher.finalize()), 0, true))
+    }
+
     pub(crate) fn take_materialized_view(&mut self) -> RecallReadView {
         RecallReadView::from_context_parts(
             self.archive_catalog.take(),
@@ -584,4 +658,77 @@ pub(crate) fn validate_long_term_scope_root_shape(
         ));
     }
     Ok(())
+}
+
+impl crate::store::sharing::recall::Reader for RecallReadContext<'_> {
+    fn index(&mut self, key: &str) -> Result<Option<crate::store::sharing::recall::Index>> {
+        use crate::runtime::subject_authority_store::decode_share_index;
+        use crate::storage::schema::SUBJECT_AUTHORITY_NAMESPACE;
+        self.read_json_value(SUBJECT_AUTHORITY_NAMESPACE, key)?
+            .map(|value| decode_share_index(key, &value))
+            .transpose()
+    }
+
+    fn journal(&mut self, key: &str) -> Result<Option<crate::store::sharing::Journal>> {
+        use crate::runtime::subject_authority_store::decode_share_journal;
+        use crate::storage::schema::SUBJECT_AUTHORITY_NAMESPACE;
+        self.read_json_value(SUBJECT_AUTHORITY_NAMESPACE, key)?
+            .map(|value| decode_share_journal(key, &value))
+            .transpose()
+    }
+
+    fn turn(
+        &mut self,
+        source: &crate::store::sharing::Source,
+    ) -> Result<Option<Box<bm_core::memory::TranscriptTurnRecord>>> {
+        use crate::storage::schema::{
+            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        };
+        use bm_core::memory::{
+            project_settled_turn_record, TranscriptItemRecord, TranscriptTurnHeader,
+        };
+        let invalid = || Error::config_code("subject_authority_store", "invalid_authority_record");
+        let key = TranscriptTurnHeader::storage_key_for(
+            &source.key,
+            &source.sender.agent.owner_component(),
+            &source.turn_id,
+        );
+        let Some(raw_header) =
+            self.read_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &key)?
+        else {
+            return Ok(None);
+        };
+        let header: TranscriptTurnHeader =
+            bm_core::compact_runtime::json::from_value(raw_header).map_err(|_| invalid())?;
+        if header.turn_phase.is_open() {
+            return Ok(None);
+        }
+        let mut items = Vec::new();
+        if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+            for seq in header.first_item_seq..=header.last_item_seq {
+                let item_key = TranscriptItemRecord::storage_key_for(
+                    &header.key,
+                    &header.mounted_subject_id,
+                    seq,
+                );
+                let Some(val) =
+                    self.read_json_value(CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, &item_key)?
+                else {
+                    continue;
+                };
+                let item: TranscriptItemRecord =
+                    bm_core::compact_runtime::json::from_value(val).map_err(|_| invalid())?;
+                if item.turn_id == header.turn_id {
+                    items.push(item);
+                }
+            }
+            items.sort_by_key(|item| item.item_seq);
+        }
+        let record = project_settled_turn_record(&header, &items, |blob_key| {
+            self.read_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key)
+        })
+        .map_err(|_| invalid())?;
+        Ok(Some(Box::new(record)))
+    }
 }

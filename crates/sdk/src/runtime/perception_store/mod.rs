@@ -153,6 +153,20 @@ pub(crate) fn compaction_visual_authority_in_snapshot(
     now_secs: u64,
     checks: &mut Vec<crate::storage::types::Precondition>,
 ) -> Result<bool> {
+    compaction_visual_authority_with_reader(source, max_entries, now_secs, checks, &mut |ns, k| {
+        snap.get_json(ns, k)
+    })
+}
+
+/// Closure-reader variant of [`compaction_visual_authority_in_snapshot`] so `RecallReadContext`
+/// accounts every consulted perception/policy key in its session read budget.
+pub(crate) fn compaction_visual_authority_with_reader(
+    source: &bm_core::memory::PerceptionEpisodeSourceRef,
+    max_entries: usize,
+    now_secs: u64,
+    checks: &mut Vec<crate::storage::types::Precondition>,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<bool> {
     let owner = perception_episode_storage_key(
         &source.memory_space_id,
         &source.subject_id,
@@ -165,17 +179,17 @@ pub(crate) fn compaction_visual_authority_in_snapshot(
         source.relationship_id.as_deref(),
         &source.source,
     )?;
-    let policy = authorization::policy_manifest_precondition_in_snapshot(
-        snap,
+    let policy = authorization::policy_manifest_precondition_with_reader(
         &source.memory_space_id,
         max_entries,
+        read_json,
     )?;
-    if authorization::broad_visual_retention_blocked_in_snapshot(
-        snap,
+    if authorization::broad_visual_retention_blocked_with_reader(
         &source.memory_space_id,
         &source.subject_id,
         now_secs,
         max_entries,
+        read_json,
     )? {
         return Ok(false);
     }
@@ -190,7 +204,7 @@ pub(crate) fn compaction_visual_authority_in_snapshot(
         (PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, owner.as_str()),
         (PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, fence.as_str()),
     ] {
-        proof.push(match snap.get_json(ns, key)? {
+        proof.push(match read_json(ns, key)? {
             Some(expected) => crate::storage::types::Precondition::JsonExact {
                 namespace: ns.to_string(),
                 key: key.to_string(),
@@ -214,7 +228,7 @@ pub(crate) fn compaction_visual_authority_in_snapshot(
     ) {
         return Ok(false);
     }
-    let episode = authorization::assert_episode_replay_allowed_in_snapshot(snap, source)?;
+    let episode = authorization::assert_episode_replay_allowed_with_reader(source, read_json)?;
     if !episode.retention_ceiling.permits_durable_semantic() || episode.observation.is_none() {
         return Ok(false);
     }
