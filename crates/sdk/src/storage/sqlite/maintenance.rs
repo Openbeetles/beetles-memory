@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use bm_core::budget::RuntimeBudgetAuthority;
 use bm_core::{Error, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 
@@ -17,8 +18,9 @@ use crate::storage::error::{
 };
 use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 use crate::storage::sqlite::capacity::{
-    observe_sqlite_file_sizes, sidecar_path, volume_growth_allowance,
+    authority_growth_allowance, observe_sqlite_file_sizes, sidecar_path,
 };
+use crate::storage::sqlite::cleanup_sqlite_files;
 use crate::storage::sqlite::ddl::SQLITE_APPLICATION_ID;
 use crate::storage::sqlite::queries::SqliteSnapshot;
 use crate::storage::sqlite::tx::{read_counts, verify_preconditions_in_tx};
@@ -36,26 +38,31 @@ pub(crate) fn remove_file_if_present(path: &Path, stage: &'static str) -> Result
     }
 }
 
-fn push_finding(report: &mut SqliteVerificationReport, finding: SqliteVerificationFinding) {
+fn push_finding(
+    report: &mut SqliteVerificationReport,
+    stage: &'static str,
+    namespace: Option<String>,
+    row_id: Option<i64>,
+    derived_index: bool,
+) {
     if report.findings.len() < MAX_REPORTED_FINDINGS {
-        report.findings.push(finding);
+        report.findings.push(SqliteVerificationFinding {
+            stage,
+            namespace,
+            row_id,
+            derived_index,
+        });
     } else {
         report.omitted_findings = report.omitted_findings.saturating_add(1);
     }
 }
 
-fn finding(
-    stage: &'static str,
-    namespace: Option<String>,
-    row_id: Option<i64>,
-    derived_index: bool,
-) -> SqliteVerificationFinding {
-    SqliteVerificationFinding {
-        stage,
-        namespace,
-        row_id,
-        derived_index,
-    }
+fn cap_err() -> Error {
+    Error::config_code(STORE_MEDIUM_CAPACITY_STAGE, "filesystem_headroom_exhausted")
+}
+
+fn mcode(code: &'static str) -> Error {
+    Error::config_code(MAINT_STAGE, code)
 }
 
 pub(crate) fn verify_connection(
@@ -85,10 +92,7 @@ fn verify_connection_with_snapshot(
         .map_err(|e| Error::storage(MAINT_STAGE, e))?;
     report.physical_complete = integrity.eq_ignore_ascii_case("ok");
     if !report.physical_complete {
-        push_finding(
-            &mut report,
-            finding("sqlite_integrity_check", None, None, false),
-        );
+        push_finding(&mut report, "sqlite_integrity_check", None, None, false);
         return Ok(report);
     }
 
@@ -121,12 +125,14 @@ fn verify_connection_with_snapshot(
                 }
                 push_finding(
                     &mut report,
-                    finding("corrupt_json_value", Some(ns), Some(rowid), derived),
+                    "corrupt_json_value",
+                    Some(ns),
+                    Some(rowid),
+                    derived,
                 );
             }
         }
     }
-
     {
         let mut stmt = conn
             .prepare("SELECT rowid, namespace, value_blob, sha256, byte_len FROM bm_blobs")
@@ -153,12 +159,14 @@ fn verify_connection_with_snapshot(
             {
                 push_finding(
                     &mut report,
-                    finding("corrupt_blob_checksum", Some(ns), Some(rowid), false),
+                    "corrupt_blob_checksum",
+                    Some(ns),
+                    Some(rowid),
+                    false,
                 );
             }
         }
     }
-
     {
         let mut stmt = conn
             .prepare("SELECT seq, payload_json FROM bm_events")
@@ -170,10 +178,7 @@ fn verify_connection_with_snapshot(
             let (seq, raw) = row.map_err(merr)?;
             report.checked_events = report.checked_events.saturating_add(1);
             if serde_json::from_str::<MemoryStoreEvent>(&raw).is_err() {
-                push_finding(
-                    &mut report,
-                    finding("corrupt_event_json", None, Some(seq), false),
-                );
+                push_finding(&mut report, "corrupt_event_json", None, Some(seq), false);
             }
         }
     }
@@ -183,47 +188,10 @@ fn verify_connection_with_snapshot(
         false
     } else {
         conn.query_row(
-            "SELECT
-                EXISTS(
-                    SELECT 1 FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j
-                    WHERE m.namespace = 'conversation_message_index'
-                      AND json_valid(m.value_json)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM bm_transcript_terms t
-                          WHERE t.space = m.value_json ->> '$.locator.key.memory_space_id'
-                            AND t.subject = m.value_json ->> '$.locator.mounted_subject_id'
-                            AND t.term = unhex(j.value)
-                            AND t.document_key = m.key
-                            AND t.message_row = m.rowid
-                      )
-                )
-                OR EXISTS(
-                    SELECT 1 FROM bm_transcript_terms t
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j
-                        WHERE m.rowid = t.message_row
-                          AND m.namespace = 'conversation_message_index'
-                          AND json_valid(m.value_json)
-                          AND m.key = t.document_key
-                          AND m.value_json ->> '$.locator.key.memory_space_id' = t.space
-                          AND m.value_json ->> '$.locator.mounted_subject_id' = t.subject
-                          AND unhex(j.value) = t.term
-                    )
-                )
-                OR EXISTS(
-                    SELECT 1 FROM bm_term_counts c
-                    WHERE c.entries != (
-                        SELECT COUNT(*) FROM bm_transcript_terms t
-                        WHERE t.space = c.space AND t.subject = c.subject AND t.term = c.term
-                    )
-                )
-                OR EXISTS(
-                    SELECT 1 FROM bm_transcript_terms t
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM bm_term_counts c
-                        WHERE c.space = t.space AND c.subject = t.subject AND c.term = t.term
-                    )
-                )",
+            "SELECT EXISTS(SELECT 1 FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j WHERE m.namespace = 'conversation_message_index' AND json_valid(m.value_json) AND NOT EXISTS (SELECT 1 FROM bm_transcript_terms t WHERE t.space = m.value_json ->> '$.locator.key.memory_space_id' AND t.subject = m.value_json ->> '$.locator.mounted_subject_id' AND t.term = unhex(j.value) AND t.document_key = m.key AND t.message_row = m.rowid)) \
+             OR EXISTS(SELECT 1 FROM bm_transcript_terms t WHERE NOT EXISTS (SELECT 1 FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j WHERE m.rowid = t.message_row AND m.namespace = 'conversation_message_index' AND json_valid(m.value_json) AND m.key = t.document_key AND m.value_json ->> '$.locator.key.memory_space_id' = t.space AND m.value_json ->> '$.locator.mounted_subject_id' = t.subject AND unhex(j.value) = t.term)) \
+             OR EXISTS(SELECT 1 FROM bm_term_counts c WHERE c.entries != (SELECT COUNT(*) FROM bm_transcript_terms t WHERE t.space = c.space AND t.subject = c.subject AND t.term = c.term)) \
+             OR EXISTS(SELECT 1 FROM bm_transcript_terms t WHERE NOT EXISTS (SELECT 1 FROM bm_term_counts c WHERE c.space = t.space AND c.subject = t.subject AND c.term = t.term))",
             [],
             |r| r.get(0),
         )
@@ -232,20 +200,18 @@ fn verify_connection_with_snapshot(
     if term_mismatch {
         push_finding(
             &mut report,
-            finding(
-                "transcript_term_index_mismatch",
-                Some("conversation_message_index".to_string()),
-                None,
-                true,
-            ),
+            "transcript_term_index_mismatch",
+            Some("conversation_message_index".to_string()),
+            None,
+            true,
         );
     }
 
     // 4. Run optional domain hook unless authoritative JSON is unparseable.
     if !has_authoritative_corrupt_json {
         if let Some(hook) = domain_hook {
-            for finding in hook.verify_domain(snap)? {
-                push_finding(&mut report, finding);
+            for f in hook.verify_domain(snap)? {
+                push_finding(&mut report, f.stage, f.namespace, f.row_id, f.derived_index);
             }
         }
     }
@@ -296,28 +262,13 @@ pub(crate) fn verify_sqlite_offline(
 /// Rebuild derived transcript term index tables from valid `bm_kv` rows inside an active tx.
 pub(crate) fn rebuild_transcript_term_indexes_in_tx(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "DELETE FROM bm_transcript_terms;
-         DELETE FROM bm_term_counts;
+        "DELETE FROM bm_transcript_terms; DELETE FROM bm_term_counts;
          INSERT INTO bm_term_counts(space, subject, term, entries)
-         SELECT
-           m.value_json ->> '$.locator.key.memory_space_id',
-           m.value_json ->> '$.locator.mounted_subject_id',
-           unhex(j.value),
-           COUNT(*)
+         SELECT m.value_json ->> '$.locator.key.memory_space_id', m.value_json ->> '$.locator.mounted_subject_id', unhex(j.value), COUNT(*)
          FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j
-         WHERE m.namespace = 'conversation_message_index' AND json_valid(m.value_json)
-         GROUP BY 1, 2, 3;
+         WHERE m.namespace = 'conversation_message_index' AND json_valid(m.value_json) GROUP BY 1, 2, 3;
          INSERT INTO bm_transcript_terms(space, subject, term, document_key, channel, conversation, lifecycle, observed, message_row)
-         SELECT
-           m.value_json ->> '$.locator.key.memory_space_id',
-           m.value_json ->> '$.locator.mounted_subject_id',
-           unhex(j.value),
-           m.key,
-           m.value_json ->> '$.locator.key.channel_id',
-           m.value_json ->> '$.locator.key.conversation_id',
-           m.value_json ->> '$.lifecycle',
-           substr('00000000000000000000' || (m.value_json -> '$.locator.observed_at'), -20),
-           m.rowid
+         SELECT m.value_json ->> '$.locator.key.memory_space_id', m.value_json ->> '$.locator.mounted_subject_id', unhex(j.value), m.key, m.value_json ->> '$.locator.key.channel_id', m.value_json ->> '$.locator.key.conversation_id', m.value_json ->> '$.lifecycle', substr('00000000000000000000' || (m.value_json -> '$.locator.observed_at'), -20), m.rowid
          FROM bm_kv m, json_each(CASE WHEN json_valid(m.value_json) THEN m.value_json ELSE '{}' END, '$.terms') j
          WHERE m.namespace = 'conversation_message_index' AND json_valid(m.value_json);",
     )
@@ -329,14 +280,12 @@ pub(crate) fn rebuild_transcript_term_indexes_in_tx(conn: &Connection) -> Result
 pub(crate) fn repair_connection_atomic(
     conn: &mut Connection,
     db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     domain_hook: Option<&dyn DomainMaintenanceHook>,
 ) -> Result<SqliteRepairOutcome> {
-    if volume_growth_allowance(db_path)? == 0 {
-        return Err(Error::config_code(
-            STORE_MEDIUM_CAPACITY_STAGE,
-            "filesystem_headroom_exhausted",
-        ));
+    if authority_growth_allowance(authority, db_path)? == 0 {
+        return Err(cap_err());
     }
     let initial = verify_connection(conn, domain_hook)?;
     if initial.is_valid() {
@@ -409,10 +358,7 @@ fn apply_repair_batch_in_tx(
     batch: WriteBatch,
 ) -> Result<()> {
     if batch.idempotency.is_some() {
-        return Err(Error::config_code(
-            MAINT_STAGE,
-            "repair_batch_idempotency_unsupported",
-        ));
+        return Err(mcode("repair_batch_idempotency_unsupported"));
     }
     let current_gen: i64 = tx
         .query_row("SELECT generation FROM bm_meta WHERE id = 1", [], |r| {
@@ -454,12 +400,7 @@ fn apply_repair_batch_in_tx(
                 )
                 .map_err(merr)?;
             }
-            _ => {
-                return Err(Error::config_code(
-                    MAINT_STAGE,
-                    "repair_mutation_outside_derived_namespace",
-                ));
-            }
+            _ => return Err(mcode("repair_mutation_outside_derived_namespace")),
         }
     }
     let (kv_after, _, _) = read_counts(tx)?;
@@ -482,10 +423,7 @@ struct TempFileGuard(Option<PathBuf>);
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(sidecar_path(&path, "-wal"));
-            let _ = fs::remove_file(sidecar_path(&path, "-shm"));
-            let _ = fs::remove_file(sidecar_path(&path, "-journal"));
+            cleanup_sqlite_files(&path);
         }
     }
 }
@@ -494,19 +432,18 @@ impl Drop for TempFileGuard {
 pub(crate) fn compact_drained_store(
     writer_slot: &mut Option<Connection>,
     main_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     expected_store_id: [u8; 16],
     fsync: bool,
 ) -> Result<SqliteCompactionReport> {
-    if volume_growth_allowance(main_path)? == 0 {
-        return Err(Error::config_code(
-            STORE_MEDIUM_CAPACITY_STAGE,
-            "filesystem_headroom_exhausted",
-        ));
-    }
+    let avail = authority_growth_allowance(authority, main_path)?;
     let (before_bytes, before_wal_bytes) = observe_sqlite_file_sizes(main_path);
+    if avail == 0 || before_bytes > avail {
+        return Err(cap_err());
+    }
     let writer = writer_slot
         .as_mut()
-        .ok_or_else(|| Error::config_code(MAINT_STAGE, "sqlite_writer_closed"))?;
+        .ok_or_else(|| mcode("sqlite_writer_closed"))?;
 
     let (busy, _, _): (i64, i64, i64) = writer
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
@@ -514,10 +451,11 @@ pub(crate) fn compact_drained_store(
         })
         .map_err(merr)?;
     if busy != 0 {
-        return Err(Error::config_code(
-            MAINT_STAGE,
-            "wal_checkpoint_busy_during_compaction",
-        ));
+        return Err(mcode("wal_checkpoint_busy_during_compaction"));
+    }
+    let post_avail = authority_growth_allowance(authority, main_path)?;
+    if post_avail == 0 || observe_sqlite_file_sizes(main_path).0 > post_avail {
+        return Err(cap_err());
     }
 
     let tmp_path = sidecar_path(main_path, ".compact.tmp");
@@ -542,10 +480,7 @@ pub(crate) fn compact_drained_store(
             .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
             .map_err(merr)?;
         if !ok.eq_ignore_ascii_case("ok") {
-            return Err(Error::config_code(
-                MAINT_STAGE,
-                "compacted_candidate_integrity_failed",
-            ));
+            return Err(mcode("compacted_candidate_integrity_failed"));
         }
         let candidate_id: Vec<u8> = verify_conn
             .query_row("SELECT store_id FROM bm_meta WHERE id = 1", [], |r| {
@@ -553,10 +488,7 @@ pub(crate) fn compact_drained_store(
             })
             .map_err(merr)?;
         if candidate_id.as_slice() != expected_store_id.as_slice() {
-            return Err(Error::config_code(
-                MAINT_STAGE,
-                "compacted_candidate_store_id_mismatch",
-            ));
+            return Err(mcode("compacted_candidate_store_id_mismatch"));
         }
     }
 

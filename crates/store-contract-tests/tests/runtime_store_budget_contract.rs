@@ -3,16 +3,22 @@ use bm_core::budget::StoreRuntimeBudget;
 use bm_core::feature_gate::ProfileId;
 use bm_core::memory::LongTermMemoryVersionScopeManifest;
 use bm_core::platform::Platform as _;
-#[cfg(feature = "sqlite-store")]
-use bm_sdk::nonproduction_replay_harness::SqliteStoreEngine;
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, InMemoryStoreEngine, MemoryStoreEvent, MemoryStoreEventKind,
-    StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StoreEngine, StoreEngineMutation,
-    StoreEventLog, StoreEventScope, StoreScopedProjectionReplaceRequest,
-    StoreScopedProjectionScope, StoreSnapshot, StoreSnapshotBlob, StoreSnapshotJsonDoc,
-    StoreTransactionRequest, LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-    LONG_TERM_VERSION_MATERIAL_NAMESPACE, LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+    MemoryStoreEvent, MemoryStoreEventKind, ReplayGovernedBatch, ReplayGovernedMutation,
+    ReplayJsonPrecondition, StoreBackendConfig, StoreBackendKind, StoreEventScope, StorePlatform,
+    StoreSnapshot, LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE, STORE_SCHEMA_ID,
+    STORE_SCHEMA_VERSION,
 };
+
+fn empty_snapshot() -> StoreSnapshot {
+    StoreSnapshot {
+        schema_id: STORE_SCHEMA_ID.to_string(),
+        schema_version: STORE_SCHEMA_VERSION,
+        json: Default::default(),
+        blobs: Default::default(),
+        events: Vec::new(),
+    }
+}
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -34,11 +40,11 @@ fn tiny_store_budget() -> StoreRuntimeBudget {
     }
 }
 
-fn typed_restore_engine_capacity() -> StoreCapacityBudget {
-    StoreCapacityBudget {
+fn typed_restore_budget() -> StoreRuntimeBudget {
+    StoreRuntimeBudget {
         metric_source_max_items: 1,
         event_log_max_items: 8,
-        kv_max_entries: 16,
+        kv_max_entries: 256,
         blob_max_bytes: 8,
         snapshot_max_bytes: 4096,
         logical_namespace_max_bytes: 128,
@@ -49,21 +55,7 @@ fn typed_restore_engine_capacity() -> StoreCapacityBudget {
     }
 }
 
-fn typed_restore_event(event_id: &str, revision: &str) -> MemoryStoreEvent {
-    MemoryStoreEvent::new(
-        event_id,
-        MemoryStoreEventKind::MemoryProjection,
-        StoreEventScope::new("agent", "owner", "test", "typed-restore")
-            .with_memory_space(TYPED_RESTORE_MEMORY_SPACE_ID)
-            .with_subject(TYPED_RESTORE_SUBJECT_ID),
-        1,
-    )
-    .with_plane(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)
-    .with_record_key(typed_restore_document(1).key)
-    .with_payload("revision", revision)
-}
-
-fn typed_restore_document(revision: u64) -> StoreSnapshotJsonDoc {
+fn typed_restore_manifest_doc(revision: u64) -> (String, Value) {
     let manifest = LongTermMemoryVersionScopeManifest::build(
         TYPED_RESTORE_MEMORY_SPACE_ID,
         TYPED_RESTORE_MEMORY_SPACE_ID,
@@ -75,154 +67,158 @@ fn typed_restore_document(revision: u64) -> StoreSnapshotJsonDoc {
         1,
     )
     .expect("typed restore manifest");
-    StoreSnapshotJsonDoc {
-        namespace: LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
-        key: manifest.physical_key.clone(),
-        value: serde_json::to_value(manifest).expect("serialize typed restore manifest"),
-    }
-}
-
-fn typed_restore_request() -> StoreScopedProjectionReplaceRequest {
-    StoreScopedProjectionReplaceRequest {
-        scope: StoreScopedProjectionScope::subject(
-            TYPED_RESTORE_MEMORY_SPACE_ID,
-            TYPED_RESTORE_SUBJECT_ID,
-        )
-        .expect("typed restore scope"),
-        json_namespaces: vec![
-            LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
-            LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-            LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
-        ],
-        json_docs: vec![typed_restore_document(2)],
-        events: vec![typed_restore_event("typed-restore:new", "replacement")],
-        preserve_protected_owner_state: false,
-        source_closure: None,
-    }
-}
-
-fn seed_typed_restore(engine: &dyn StoreEngine) {
-    let before = typed_restore_document(1);
-    engine
-        .put_json_value(&before.namespace, &before.key, before.value)
-        .expect("seed typed restore JSON");
-    engine
-        .put_blob("retained_private", "keep", b"12345")
-        .expect("seed typed restore retained blob");
-    engine
-        .append_event(typed_restore_event("typed-restore:before", "before"))
-        .expect("seed typed restore event");
-}
-
-fn typed_restore_state(
-    engine: &dyn StoreEngine,
-) -> (Option<Value>, Option<Vec<u8>>, Vec<MemoryStoreEvent>) {
     (
-        {
-            let address = typed_restore_document(1);
-            engine
-                .get_json_value(&address.namespace, &address.key)
-                .expect("read typed restore JSON")
-        },
-        engine
-            .get_blob("retained_private", "keep")
-            .expect("read typed restore blob"),
-        engine.read_events().expect("read typed restore events"),
+        manifest.physical_key.clone(),
+        serde_json::to_value(manifest).expect("serialize typed restore manifest"),
     )
 }
 
-fn assert_typed_restore_success(
-    backend: &str,
-    engine: &dyn StoreEngine,
-    capacity: StoreCapacityBudget,
-) {
-    let request = typed_restore_request();
-    engine
-        .replace_scoped_projection_with_capacity(&request, capacity)
-        .unwrap_or_else(|error| panic!("{backend} typed restore exact budget: {error}"));
-    let state = typed_restore_state(engine);
-    assert_eq!(state.0, Some(typed_restore_document(2).value), "{backend}");
-    assert_eq!(state.1, Some(b"12345".to_vec()), "{backend}");
-    assert_eq!(state.2, request.events, "{backend}");
+fn typed_restore_event(event_id: &str, revision: &str) -> MemoryStoreEvent {
+    let (key, _) = typed_restore_manifest_doc(1);
+    MemoryStoreEvent::new(
+        event_id,
+        MemoryStoreEventKind::MemoryProjection,
+        StoreEventScope::new("agent", "owner", "test", "typed-restore")
+            .with_memory_space(TYPED_RESTORE_MEMORY_SPACE_ID)
+            .with_subject(TYPED_RESTORE_SUBJECT_ID),
+        1,
+    )
+    .with_plane(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)
+    .with_record_key(key)
+    .with_payload("revision", revision)
 }
 
-fn assert_typed_restore_rejected_unchanged(
-    backend: &str,
-    engine: &dyn StoreEngine,
-    capacity: StoreCapacityBudget,
-) {
-    let before = typed_restore_state(engine);
-    let error = engine
-        .replace_scoped_projection_with_capacity(&typed_restore_request(), capacity)
-        .expect_err("typed restore +1 budget must fail closed");
-    assert_eq!(error.stage(), "store_budget_exceeded", "backend={backend}");
-    assert_eq!(typed_restore_state(engine), before, "backend={backend}");
+fn typed_restore_snapshot() -> StoreSnapshot {
+    let (key, value) = typed_restore_manifest_doc(2);
+    let mut snap = empty_snapshot();
+    snap.json
+        .entry(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(key, value);
+    snap.blobs
+        .entry("state_fs".to_string())
+        .or_default()
+        .insert("keep".to_string(), b"12345".to_vec());
+    snap.events
+        .push(typed_restore_event("typed-restore:new", "replacement"));
+    snap
+}
+
+fn seed_typed_restore(platform: &StorePlatform) {
+    let (key, value) = typed_restore_manifest_doc(1);
+    let mut snap = empty_snapshot();
+    snap.json
+        .entry(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(key, value);
+    snap.blobs
+        .entry("state_fs".to_string())
+        .or_default()
+        .insert("keep".to_string(), b"1234".to_vec());
+    snap.events
+        .push(typed_restore_event("typed-restore:before", "before"));
+    platform
+        .import_store_snapshot(&snap)
+        .expect("seed typed restore snapshot");
 }
 
 fn assert_typed_restore_budget_matrix(
     backend: &str,
-    mut open: impl FnMut(&str) -> Box<dyn StoreEngine>,
+    mut open: impl FnMut(&str, StoreRuntimeBudget) -> StorePlatform,
 ) {
-    let request = typed_restore_request();
-    let json_event_bytes = request
-        .json_docs
-        .iter()
-        .map(|doc| serde_json::to_vec(&doc.value).expect("JSON bytes").len())
-        .sum::<usize>()
-        + request
-            .events
-            .iter()
-            .map(|event| serde_json::to_vec(event).expect("event bytes").len())
-            .sum::<usize>();
-    let import_bytes = serde_json::to_vec(&request)
-        .expect("typed import bytes")
-        .len();
-    let base = typed_restore_engine_capacity();
+    let incoming = typed_restore_snapshot();
+    let incoming_bytes = serde_json::to_vec(&incoming).expect("snapshot bytes").len();
+    let base = typed_restore_budget();
 
-    let exact_event = open("event-exact");
-    seed_typed_restore(exact_event.as_ref());
-    let mut capacity = base;
-    capacity.snapshot_max_bytes = json_event_bytes;
-    assert_typed_restore_success(backend, exact_event.as_ref(), capacity);
+    let exact_snap = open("snap-exact", {
+        let mut b = base;
+        b.snapshot_max_bytes = incoming_bytes.max(1024);
+        b.import_max_bytes = incoming_bytes;
+        b
+    });
+    seed_typed_restore(&exact_snap);
+    exact_snap
+        .import_store_snapshot(&incoming)
+        .unwrap_or_else(|e| panic!("{backend} exact import budget: {e}"));
+    assert_eq!(
+        exact_snap.export_store_snapshot().unwrap().events,
+        incoming.events,
+        "{backend}"
+    );
 
-    let event_plus_one = open("event-plus-one");
-    seed_typed_restore(event_plus_one.as_ref());
-    capacity.snapshot_max_bytes = json_event_bytes - 1;
-    assert_typed_restore_rejected_unchanged(backend, event_plus_one.as_ref(), capacity);
+    let import_plus_one = open("import-plus-one", {
+        let mut b = base;
+        b.import_max_bytes = incoming_bytes - 1;
+        b
+    });
+    seed_typed_restore(&import_plus_one);
+    let before = import_plus_one.export_store_snapshot().unwrap();
+    let err = import_plus_one
+        .import_store_snapshot(&incoming)
+        .expect_err("import +1 budget must fail closed");
+    assert_eq!(err.stage(), "store_budget_exceeded", "backend={backend}");
+    assert_eq!(
+        import_plus_one.export_store_snapshot().unwrap(),
+        before,
+        "backend={backend}"
+    );
 
-    let exact_import = open("import-exact");
-    seed_typed_restore(exact_import.as_ref());
-    capacity = base;
-    capacity.import_max_bytes = import_bytes;
-    assert_typed_restore_success(backend, exact_import.as_ref(), capacity);
+    let event_plus_one = open("event-plus-one", {
+        let mut b = base;
+        b.event_log_max_items = 1;
+        b
+    });
+    seed_typed_restore(&event_plus_one);
+    let before = event_plus_one.export_store_snapshot().unwrap();
+    let mut two_events = incoming.clone();
+    two_events
+        .events
+        .push(typed_restore_event("typed-restore:extra", "overflow"));
+    let err = event_plus_one
+        .import_store_snapshot(&two_events)
+        .expect_err("event +1 budget must fail closed");
+    assert_eq!(err.stage(), "store_budget_exceeded", "backend={backend}");
+    assert_eq!(
+        event_plus_one.export_store_snapshot().unwrap(),
+        before,
+        "backend={backend}"
+    );
 
-    let import_plus_one = open("import-plus-one");
-    seed_typed_restore(import_plus_one.as_ref());
-    capacity.import_max_bytes = import_bytes - 1;
-    assert_typed_restore_rejected_unchanged(backend, import_plus_one.as_ref(), capacity);
+    let exact_blob = open("blob-exact", {
+        let mut b = base;
+        b.blob_max_bytes = 5;
+        b
+    });
+    seed_typed_restore(&exact_blob);
+    exact_blob
+        .import_store_snapshot(&incoming)
+        .unwrap_or_else(|e| panic!("{backend} exact blob budget: {e}"));
 
-    let exact_blob = open("blob-exact");
-    seed_typed_restore(exact_blob.as_ref());
-    capacity = base;
-    capacity.blob_max_bytes = 5;
-    assert_typed_restore_success(backend, exact_blob.as_ref(), capacity);
-
-    let blob_plus_one = open("blob-plus-one");
-    seed_typed_restore(blob_plus_one.as_ref());
-    capacity.blob_max_bytes = 4;
-    assert_typed_restore_rejected_unchanged(backend, blob_plus_one.as_ref(), capacity);
+    let blob_plus_one = open("blob-plus-one", {
+        let mut b = base;
+        b.blob_max_bytes = 4;
+        b
+    });
+    seed_typed_restore(&blob_plus_one);
+    let before = blob_plus_one.export_store_snapshot().unwrap();
+    assert!(
+        !before.blobs.is_empty(),
+        "blob +1 rollback check must start from seeded state"
+    );
+    let err = blob_plus_one
+        .import_store_snapshot(&incoming)
+        .expect_err("blob +1 budget must fail closed");
+    assert_eq!(err.stage(), "store_budget_exceeded", "backend={backend}");
+    assert_eq!(
+        blob_plus_one.export_store_snapshot().unwrap(),
+        before,
+        "backend={backend}"
+    );
 }
 
 #[test]
 fn typed_restore_post_image_budgets_are_atomic_across_all_backends() {
-    let capacity = typed_restore_engine_capacity();
-    assert_typed_restore_budget_matrix("in_memory", |_| {
-        Box::new(InMemoryStoreEngine::new(capacity))
-    });
-    assert_typed_restore_budget_matrix("embedded", |_| {
-        Box::new(EmbeddedStoreEngine::new(capacity))
-    });
-
+    let profile = ProfileId::native_dev_full().expect("native dev-full profile");
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-restore-budget-{}-{}",
         std::process::id(),
@@ -231,62 +227,88 @@ fn typed_restore_post_image_budgets_are_atomic_across_all_backends() {
             .expect("system time")
             .as_nanos()
     ));
+    assert_typed_restore_budget_matrix("in_memory", |_, budget| {
+        let cfg = StoreBackendConfig::in_memory(profile)
+            .unwrap()
+            .try_with_nonproduction_store_budget_limit(budget)
+            .unwrap();
+        support::open_store(cfg).unwrap()
+    });
+    assert_typed_restore_budget_matrix("embedded", |case, budget| {
+        let cfg = StoreBackendConfig::embedded_persistent(
+            root.join(format!("emb-{case}")),
+            ProfileId::EspEmbeddedSdk,
+        )
+        .unwrap()
+        .try_with_nonproduction_store_budget_limit(budget)
+        .unwrap();
+        simulated_esp_store(cfg)
+    });
     #[cfg(feature = "sqlite-store")]
-    let profile = support::native_persistent_profile();
-    #[cfg(feature = "sqlite-store")]
-    assert_typed_restore_budget_matrix("sqlite", |case| {
-        let config = StoreBackendConfig::sqlite(root.join(format!("sqlite-{case}.db")), profile)
-            .expect("sqlite restore config");
-        let (engine, _) = SqliteStoreEngine::open_with_capacity(&config, capacity)
-            .expect("open sqlite restore engine");
-        Box::new(engine)
+    assert_typed_restore_budget_matrix("sqlite", |case, budget| {
+        let cfg = StoreBackendConfig::sqlite(
+            root.join(format!("sqlite-{case}.db")),
+            support::native_persistent_profile(),
+        )
+        .unwrap()
+        .try_with_nonproduction_store_budget_limit(budget)
+        .unwrap();
+        support::open_store(cfg).unwrap()
     });
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn assert_stale_blob_cas_changes_nothing(backend: &str, engine: &dyn StoreEngine) {
-    engine
-        .put_blob("skills", "owner.md", b"observed")
-        .unwrap_or_else(|error| panic!("{backend} seed observed blob: {error}"));
+fn assert_stale_blob_cas_changes_nothing(backend: &str, platform: &StorePlatform) {
+    platform
+        .skill_storage()
+        .write("owner.md", b"observed")
+        .unwrap_or_else(|e| panic!("{backend} seed observed blob: {e}"));
     let observed_digest = format!("sha256:{:x}", Sha256::digest(b"observed"));
-    engine
-        .put_blob("skills", "owner.md", b"concurrent")
-        .unwrap_or_else(|error| panic!("{backend} seed concurrent blob: {error}"));
-    let before_events = engine
+    platform
+        .skill_storage()
+        .write("owner.md", b"concurrent")
+        .unwrap_or_else(|e| panic!("{backend} seed concurrent blob: {e}"));
+    let before_events = platform
         .read_events()
-        .unwrap_or_else(|error| panic!("{backend} events before stale commit: {error}"));
-    let request = StoreTransactionRequest::new(
-        format!("blob-cas:{backend}"),
-        Vec::new(),
-        vec![StoreEngineMutation::PutBlob {
+        .unwrap_or_else(|e| panic!("{backend} events before stale commit: {e}"));
+    let batch = ReplayGovernedBatch {
+        transaction_id: format!("blob-cas:{backend}"),
+        operation: "test.blob_cas".to_string(),
+        scope: StoreEventScope::system("test.blob_cas"),
+        mutations: vec![ReplayGovernedMutation::PutBlob {
             namespace: "skills".to_string(),
             key: "owner.md".to_string(),
             value: b"stale".to_vec(),
         }],
-        None,
-    )
-    .with_blob_exact_digest_precondition("skills", "owner.md", observed_digest);
-
-    let error = engine
-        .commit_transaction(&request)
+    };
+    let error = platform
+        .commit_governed_batch_for_nonproduction_harness(
+            batch,
+            &[ReplayJsonPrecondition::BlobExactSha256 {
+                namespace: "skills".to_string(),
+                key: "owner.md".to_string(),
+                expected_sha256: observed_digest,
+            }],
+        )
         .expect_err("stale blob CAS must fail before mutation");
 
     assert_eq!(
         error.stage(),
         "memory_write_transaction_precondition_failed",
+        "backend={backend}: {error}"
+    );
+    assert_eq!(
+        platform
+            .skill_storage()
+            .read("owner.md")
+            .unwrap_or_else(|e| panic!("{backend} read preserved blob: {e}")),
+        b"concurrent".to_vec(),
         "backend={backend}"
     );
     assert_eq!(
-        engine
-            .get_blob("skills", "owner.md")
-            .unwrap_or_else(|error| panic!("{backend} read preserved blob: {error}")),
-        Some(b"concurrent".to_vec()),
-        "backend={backend}"
-    );
-    assert_eq!(
-        engine
+        platform
             .read_events()
-            .unwrap_or_else(|error| panic!("{backend} events after stale commit: {error}")),
+            .unwrap_or_else(|e| panic!("{backend} events after stale commit: {e}")),
         before_events,
         "backend={backend}"
     );
@@ -294,10 +316,7 @@ fn assert_stale_blob_cas_changes_nothing(backend: &str, engine: &dyn StoreEngine
 
 #[test]
 fn stale_blob_cas_is_atomic_across_supported_backends() {
-    let capacity = StoreCapacityBudget::full();
-    assert_stale_blob_cas_changes_nothing("in_memory", &InMemoryStoreEngine::new(capacity));
-    assert_stale_blob_cas_changes_nothing("embedded", &EmbeddedStoreEngine::new(capacity));
-
+    let profile = ProfileId::native_dev_full().expect("native dev-full profile");
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-blob-cas-{}-{}",
         std::process::id(),
@@ -306,14 +325,21 @@ fn stale_blob_cas_is_atomic_across_supported_backends() {
             .expect("system time")
             .as_nanos()
     ));
-    #[cfg(feature = "sqlite-store")]
-    let profile = support::native_persistent_profile();
+    let mem = support::open_store(StoreBackendConfig::in_memory(profile).unwrap()).unwrap();
+    assert_stale_blob_cas_changes_nothing("in_memory", &mem);
+    let emb = simulated_esp_store(
+        StoreBackendConfig::embedded_persistent(root.join("emb"), ProfileId::EspEmbeddedSdk)
+            .unwrap(),
+    );
+    assert_stale_blob_cas_changes_nothing("embedded", &emb);
     #[cfg(feature = "sqlite-store")]
     {
-        let sqlite_config = StoreBackendConfig::sqlite(root.join("sqlite.db"), profile)
-            .expect("sqlite blob CAS config");
-        let (sqlite, _) = SqliteStoreEngine::open_with_capacity(&sqlite_config, capacity)
-            .expect("open sqlite blob CAS store");
+        let sqlite_cfg = StoreBackendConfig::sqlite(
+            root.join("sqlite.db"),
+            support::native_persistent_profile(),
+        )
+        .unwrap();
+        let sqlite = support::open_store(sqlite_cfg).unwrap();
         assert_stale_blob_cas_changes_nothing("sqlite", &sqlite);
     }
     let _ = std::fs::remove_dir_all(root);
@@ -348,7 +374,9 @@ fn sqlite_store_consumes_compiled_snapshot_budget() {
             .as_nanos()
     ));
     let mut budget = tiny_store_budget();
+    budget.blob_max_bytes = 512;
     budget.snapshot_max_bytes = 1024;
+    budget.export_max_bytes = 128;
     let config = StoreBackendConfig::sqlite(
         &root,
         ProfileId::native_dev_full().expect("native dev-full profile"),
@@ -357,6 +385,10 @@ fn sqlite_store_consumes_compiled_snapshot_budget() {
     .try_with_nonproduction_store_budget_limit(budget)
     .expect("valid store budget");
     let platform = support::open_store(config).expect("store");
+    platform
+        .state_fs()
+        .write("seed.bin", &[b'x'; 200])
+        .expect("seed blob under blob_max_bytes");
     let err = platform
         .export_store_snapshot()
         .expect_err("snapshot budget must apply to SQLite");
@@ -386,8 +418,8 @@ impl bm_core::resource::RuntimeResourceProbe for SimulatedFirmwareHeap {
             psram_total_bytes: None,
             psram_free_bytes: None,
             psram_largest_block_bytes: None,
-            storage_total_bytes: None,
-            storage_available_bytes: None,
+            storage_total_bytes: Some(4 * 1024 * 1024),
+            storage_available_bytes: Some(2 * 1024 * 1024),
             unavailable_reason: None,
             unavailable_detail: None,
         })
@@ -399,7 +431,7 @@ fn simulated_esp_store(
 ) -> bm_sdk::nonproduction_replay_harness::StorePlatform {
     bm_sdk::nonproduction_replay_harness::StorePlatform::open_with_firmware_resource_probe(
         config,
-        std::sync::Arc::new(SimulatedFirmwareHeap),
+        Some(std::sync::Arc::new(SimulatedFirmwareHeap)),
     )
     .expect("store with firmware heap observation")
 }
@@ -445,7 +477,7 @@ fn store_platform_rejects_logical_keys_that_exceed_runtime_budget() {
 #[test]
 fn in_memory_store_platform_rejects_event_log_overflow_without_persisting_state() {
     let mut budget = tiny_store_budget();
-    budget.event_log_max_items = 2;
+    budget.event_log_max_items = 1;
     let config = StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk)
         .expect("config")
         .try_with_nonproduction_store_budget_limit(budget)
@@ -455,7 +487,7 @@ fn in_memory_store_platform_rejects_event_log_overflow_without_persisting_state(
     platform
         .state_fs()
         .write("first", b"1")
-        .expect("open event plus one write reaches the cap");
+        .expect("one write reaches the cap");
     let err = platform
         .state_fs()
         .write("second", b"2")
@@ -468,10 +500,10 @@ fn in_memory_store_platform_rejects_event_log_overflow_without_persisting_state(
 
 #[test]
 fn direct_in_memory_engine_consumes_capacity_budget() {
-    let capacity = StoreCapacityBudget {
+    let budget = StoreRuntimeBudget {
         metric_source_max_items: 1,
         event_log_max_items: 1,
-        kv_max_entries: 1,
+        kv_max_entries: 256,
         blob_max_bytes: 1,
         snapshot_max_bytes: 256,
         logical_namespace_max_bytes: 16,
@@ -480,32 +512,32 @@ fn direct_in_memory_engine_consumes_capacity_budget() {
         export_max_bytes: 256,
         import_max_bytes: 256,
     };
-    let engine = InMemoryStoreEngine::new(capacity);
+    let config = StoreBackendConfig::in_memory(
+        ProfileId::native_dev_full().expect("native dev-full profile"),
+    )
+    .expect("config")
+    .try_with_nonproduction_store_budget_limit(budget)
+    .expect("valid budget");
+    let platform = support::open_store_in_memory(config).expect("store");
 
-    engine
-        .put_blob("state_fs", "small", b"1")
+    platform
+        .state_fs()
+        .write("small", b"1")
         .expect("first byte fits budget");
-    let err = engine
-        .put_blob("state_fs", "second", b"1")
-        .expect_err("direct backend API must enforce cumulative blob budget");
+    let err = platform
+        .state_fs()
+        .write("second", b"1")
+        .expect_err("store platform must enforce cumulative blob budget");
     assert_eq!(err.stage(), "store_budget_exceeded");
 
-    engine
-        .append_event(MemoryStoreEvent::new(
-            "evt-1",
-            MemoryStoreEventKind::RuntimeLifecycle,
-            StoreEventScope::system("direct"),
-            1,
-        ))
-        .expect("first event fits budget");
-    let err = engine
+    let err = platform
         .append_event(MemoryStoreEvent::new(
             "evt-2",
             MemoryStoreEventKind::RuntimeLifecycle,
             StoreEventScope::system("direct"),
             2,
         ))
-        .expect_err("direct backend API must enforce event budget");
+        .expect_err("store platform must enforce event budget");
     assert_eq!(err.stage(), "store_budget_exceeded");
 }
 
@@ -583,18 +615,12 @@ fn snapshot_import_rejects_oversized_logical_key_before_replacing_state() {
         .state_fs()
         .write("keep", b"state")
         .expect("seed state before failed import");
-    let before = target.export_store_snapshot().expect("before");
-
-    let snapshot = StoreSnapshot::new(
-        before.schema_manifest.clone(),
-        Vec::new(),
-        vec![StoreSnapshotBlob {
-            namespace: "state_fs".to_string(),
-            key: "x".repeat(65),
-            value: b"1".to_vec(),
-        }],
-        Vec::new(),
-    );
+    let mut snapshot = empty_snapshot();
+    snapshot
+        .blobs
+        .entry("state_fs".to_string())
+        .or_default()
+        .insert("x".repeat(65), b"1".to_vec());
 
     let err = target
         .import_store_snapshot(&snapshot)

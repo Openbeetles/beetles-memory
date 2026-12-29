@@ -56,29 +56,55 @@ fn validate_control_document_for_scope(
     _control_owner_id: &str,
 ) -> Result<()> {
     let stage = "control_plane_scope_manifest";
+    fn invalid(kind: &str, e: impl std::fmt::Display) -> Error {
+        Error::config(
+            "control_plane_scope_manifest",
+            format!("invalid {kind}: {e}"),
+        )
+    }
     let expected_key = match namespace {
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
             let doc: LongTermMemoryControlRevision =
                 bm_core::compact_runtime::json::from_value_ref(value)
-                    .map_err(|e| Error::config(stage, format!("invalid control revision: {e}")))?;
+                    .map_err(|e| invalid("control revision", e))?;
+            doc.validate_contract()
+                .map_err(|e| invalid("control revision", e))?;
+            if doc.memory_space_id != memory_space_id || doc.factual_owner_id != memory_space_id {
+                return Err(invalid("control scope", "revision scope mismatch"));
+            }
             scoped_long_term_control_storage_key(memory_space_id, namespace, &doc.revision_id)?
         }
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
             let doc: LongTermMemoryTombstone =
                 bm_core::compact_runtime::json::from_value_ref(value)
-                    .map_err(|e| Error::config(stage, format!("invalid control tombstone: {e}")))?;
+                    .map_err(|e| invalid("control tombstone", e))?;
+            doc.validate_contract()
+                .map_err(|e| invalid("control tombstone", e))?;
+            if doc.memory_space_id != memory_space_id || doc.factual_owner_id != memory_space_id {
+                return Err(invalid("control scope", "tombstone scope mismatch"));
+            }
             scoped_long_term_control_storage_key(memory_space_id, namespace, &doc.record_id)?
         }
         LONG_TERM_CONTROL_AUDIT_NAMESPACE => {
             let doc: LongTermMemoryControlAuditEvent =
                 bm_core::compact_runtime::json::from_value_ref(value)
-                    .map_err(|e| Error::config(stage, format!("invalid control audit: {e}")))?;
+                    .map_err(|e| invalid("control audit", e))?;
+            if doc.memory_space_id.as_deref() != Some(memory_space_id)
+                || doc.factual_owner_id != memory_space_id
+            {
+                return Err(invalid("control scope", "audit scope mismatch"));
+            }
             scoped_long_term_control_storage_key(memory_space_id, namespace, &doc.event_id)?
         }
         LONG_TERM_GOVERNANCE_POLICY_NAMESPACE => {
             let doc: MemoryLongTermGovernancePolicy =
                 bm_core::compact_runtime::json::from_value_ref(value)
-                    .map_err(|e| Error::config(stage, format!("invalid governance policy: {e}")))?;
+                    .map_err(|e| invalid("governance policy", e))?;
+            doc.validate_contract()
+                .map_err(|e| invalid("governance policy", e))?;
+            if doc.memory_space_id != memory_space_id {
+                return Err(invalid("control scope", "policy scope mismatch"));
+            }
             scoped_long_term_control_storage_key(memory_space_id, namespace, &doc.policy_id)?
         }
         _ => {
@@ -712,45 +738,5 @@ pub(super) fn validate_governed_turn_intakes_in_snapshot(
         checks,
         "procedural_selection_authority",
     )?;
-    Ok(())
-}
-
-pub(crate) fn validate_explicit_long_term_control_authorization(
-    snap: &dyn StorageSnapshot,
-    batch: &WriteBatch,
-    authorizer: Option<&super::extended_validators::LongTermControlRevisionAuthorizer>,
-) -> Result<()> {
-    use bm_core::memory::{
-        LongTermMemoryControlRevision, LongTermTransitionBasis,
-        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-    };
-    for m in &batch.mutations {
-        let Mutation::PutJson {
-            namespace,
-            key,
-            value,
-        } = m
-        else {
-            continue;
-        };
-        if namespace != LONG_TERM_CONTROL_REVISION_NAMESPACE {
-            continue;
-        }
-        if snap.get_json(namespace, key)?.as_ref() == Some(value) {
-            continue;
-        }
-        let rev: LongTermMemoryControlRevision =
-            bm_core::compact_runtime::json::from_value_ref(value)
-                .map_err(|e| Error::config("long_term_control_authority", e.to_string()))?;
-        rev.validate_contract()?;
-        if matches!(rev.basis, LongTermTransitionBasis::ExplicitControl)
-            && !authorizer.is_some_and(|auth| auth.authorizes(&rev))
-        {
-            return Err(Error::config_code(
-                "long_term_control_authority",
-                "explicit_long_term_control_authority_required",
-            ));
-        }
-    }
     Ok(())
 }

@@ -90,8 +90,6 @@ impl LongTermControlRevisionAuthorizer {
     }
 }
 
-pub(crate) use super::commit_validators::validate_explicit_long_term_control_authorization;
-
 fn pin_json_before_image(
     snap: &dyn StorageSnapshot,
     batch: &mut WriteBatch,
@@ -480,12 +478,14 @@ pub(crate) fn validate_extended_governed_post_image_in_snapshot(
     runtime_budget: &RuntimeBudgetReport,
     authorizer: Option<&LongTermControlRevisionAuthorizer>,
 ) -> Result<()> {
+    super::evidence_validators::validate_explicit_long_term_control_authorization(
+        snap, batch, authorizer,
+    )?;
     validate_extended_governed_post_image_with_intake_in_snapshot(
         snap,
         scope,
         batch,
         runtime_budget,
-        authorizer,
         None,
     )
 }
@@ -495,12 +495,10 @@ pub(crate) fn validate_extended_governed_post_image_with_intake_in_snapshot(
     scope: &StoreEventScope,
     batch: &mut WriteBatch,
     runtime_budget: &RuntimeBudgetReport,
-    authorizer: Option<&LongTermControlRevisionAuthorizer>,
     intake_proof: Option<&crate::runtime::procedural_store::selection::ProceduralIntakeProof>,
 ) -> Result<()> {
-    validate_explicit_long_term_control_authorization(snap, batch, authorizer)?;
-    assert_selection_authority_immutable_in_batch(batch, false)?;
     let exp_budget = AgentToolExperienceStoreBudget::from_runtime_budget(runtime_budget);
+    assert_selection_authority_immutable_in_batch(batch, false)?;
     validate_agent_tool_experience_post_image_in_snapshot(snap, scope, batch, exp_budget)?;
     validate_runtime_skill_owner_transitions_in_snapshot(snap, &batch.mutations)?;
     super::commit_validators::validate_governed_turn_intakes_in_snapshot(

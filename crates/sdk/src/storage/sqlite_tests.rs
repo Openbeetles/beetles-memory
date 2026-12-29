@@ -891,3 +891,124 @@ fn archive_swap_rejects_deleting_always_preserve_local_namespace() {
     drop(main);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn authority_headroom_guards_repair_compact_and_readonly_upgrade() {
+    use crate::storage::error::StoreMountMode;
+    use bm_core::resource::{
+        HostRuntimeResourceProbe, RuntimeResourceObservation, RuntimeResourceProbe,
+    };
+    use std::sync::atomic::AtomicU64;
+
+    struct AdjustableProbe {
+        host: HostRuntimeResourceProbe,
+        total_bytes: u64,
+        available_bytes: AtomicU64,
+    }
+    impl RuntimeResourceProbe for AdjustableProbe {
+        fn probe(&self, now_unix_secs: u64) -> Result<RuntimeResourceObservation> {
+            let mut sample = self.host.probe(now_unix_secs)?;
+            sample.storage_total_bytes = Some(self.total_bytes);
+            sample.storage_available_bytes = Some(self.available_bytes.load(Ordering::SeqCst));
+            sample.ttl_ms = 300_000;
+            Ok(sample)
+        }
+    }
+
+    let dir = temp_dir("authority_headroom_maint_and_upgrade");
+    let db_path = dir.join("memory.sqlite3");
+    let profile = native_persistent_profile();
+    let total = 32 * 1024 * 1024u64;
+    let reserve = bm_core::budget::FilesystemHeadroom::from_volume_bytes(total, total)
+        .unwrap()
+        .reserve_bytes;
+    let probe = Arc::new(AdjustableProbe {
+        host: HostRuntimeResourceProbe::for_persistent_filesystem(&dir).unwrap(),
+        total_bytes: total,
+        available_bytes: AtomicU64::new(total),
+    });
+
+    let cfg = StoreBackendConfig::sqlite(&db_path, profile).unwrap();
+    let storage =
+        MemoryStorage::open_with_firmware_resource_probe(cfg.clone(), Some(probe.clone())).unwrap();
+    assert_eq!(storage.open_report().mount_mode, StoreMountMode::ReadWrite);
+    assert!(!storage.is_read_only_capacity());
+
+    storage
+        .commit(WriteBatch::new("tx-seed").with_mutation(Mutation::PutJson {
+            namespace: "skill_meta".to_string(),
+            key: "order".to_string(),
+            value: json!({"order": ["alpha"]}),
+        }))
+        .unwrap();
+
+    // Shrink authority headroom to 1 byte while OS volume still has plenty of space.
+    probe.available_bytes.store(reserve + 1, Ordering::SeqCst);
+    let now = crate::storage::sqlite::capacity::now_unix_secs().max(1);
+    storage.runtime_budget_authority().refresh(now).unwrap();
+
+    let del_batch = WriteBatch::new("tx-del").with_mutation(Mutation::DeleteJson {
+        namespace: "skill_meta".to_string(),
+        key: "order".to_string(),
+    });
+    assert_eq!(
+        storage.commit(del_batch.clone()).unwrap_err().stage(),
+        "store_medium_capacity"
+    );
+    assert_eq!(
+        storage.compact_sqlite().unwrap_err().stage(),
+        "store_medium_capacity"
+    );
+
+    // Exhaust authority headroom to 0 bytes -> repair_sqlite fails closed on ReadWrite store.
+    probe.available_bytes.store(reserve, Ordering::SeqCst);
+    storage.runtime_budget_authority().refresh(now + 1).unwrap();
+    assert_eq!(
+        storage.repair_sqlite(None).unwrap_err().stage(),
+        "store_medium_capacity"
+    );
+
+    // Restore headroom -> delete-only batch, repair, and compact all succeed.
+    probe.available_bytes.store(total, Ordering::SeqCst);
+    storage.runtime_budget_authority().refresh(now + 2).unwrap();
+    storage.commit(del_batch).unwrap();
+    storage.repair_sqlite(None).unwrap();
+    storage.compact_sqlite().unwrap();
+    drop(storage);
+
+    // Reopen existing store at 0 headroom -> mounts ReadOnlyCapacity and upgrades cleanly in place.
+    probe.available_bytes.store(reserve, Ordering::SeqCst);
+    let ro = MemoryStorage::open_with_firmware_resource_probe(cfg, Some(probe.clone())).unwrap();
+    assert_eq!(
+        ro.open_report().mount_mode,
+        StoreMountMode::ReadOnlyCapacity
+    );
+    assert!(ro.is_read_only_capacity());
+    assert_eq!(
+        ro.commit(
+            WriteBatch::new("tx-ro-blocked").with_mutation(Mutation::PutJson {
+                namespace: "skill_meta".to_string(),
+                key: "after".to_string(),
+                value: json!({"ok": true}),
+            })
+        )
+        .unwrap_err()
+        .stage(),
+        "store_medium_capacity"
+    );
+    probe.available_bytes.store(total, Ordering::SeqCst);
+    ro.runtime_budget_authority().refresh(now + 3).unwrap();
+    ro.commit(
+        WriteBatch::new("tx-ro-upgraded").with_mutation(Mutation::PutJson {
+            namespace: "skill_meta".to_string(),
+            key: "after".to_string(),
+            value: json!({"ok": true}),
+        }),
+    )
+    .unwrap();
+    assert!(!ro.is_read_only_capacity());
+
+    drop(ro);
+    let _ = fs::remove_dir_all(&dir);
+}

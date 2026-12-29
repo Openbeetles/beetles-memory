@@ -2,20 +2,24 @@
 
 use std::path::Path;
 
+use bm_core::budget::RuntimeBudgetAuthority;
 use bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE;
 use bm_core::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 
 use crate::storage::backend::{
-    enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes, STORAGE_TX_STAGE,
+    enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes,
+    validate_snapshot_import_envelope, STORAGE_TX_STAGE,
 };
 use crate::storage::config::{budget_error, StoreCapacityBudget};
 use crate::storage::error::{
     SqliteMutationCapacity, StoreMutationBudgetReport, STORE_MEDIUM_CAPACITY_STAGE,
 };
-use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
-use crate::storage::sqlite::capacity::{observe_sqlite_file_sizes, volume_growth_allowance};
+use crate::storage::sqlite::capacity::{
+    authority_growth_allowance, estimate_batch_write_bytes, estimate_snapshot_write_bytes,
+    observe_sqlite_file_sizes,
+};
 use crate::storage::sqlite::queries::prefix_upper_bound;
 use crate::storage::types::{Mutation, Precondition, StoreSnapshot, WriteBatch, WriteCommitReport};
 
@@ -35,11 +39,12 @@ fn tx_cfg(e: impl std::fmt::Display) -> Error {
 pub(crate) fn commit_batch(
     conn: &mut Connection,
     db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     batch: WriteBatch,
 ) -> Result<WriteCommitReport> {
-    let available_growth = volume_growth_allowance(db_path)?;
-    if available_growth == 0 {
+    let available_growth = authority_growth_allowance(authority, db_path)?;
+    if available_growth == 0 || estimate_batch_write_bytes(&batch) > available_growth {
         return Err(Error::config_code(
             STORE_MEDIUM_CAPACITY_STAGE,
             "filesystem_headroom_exhausted",
@@ -283,6 +288,12 @@ pub(crate) fn commit_batch(
         )
         .map_err(tx_err)?;
     }
+    if authority_growth_allowance(authority, db_path)? == 0 {
+        return Err(Error::config_code(
+            STORE_MEDIUM_CAPACITY_STAGE,
+            "filesystem_headroom_exhausted",
+        ));
+    }
     tx.commit().map_err(tx_err)?;
 
     let (main_bytes, wal_bytes) = observe_sqlite_file_sizes(db_path);
@@ -308,43 +319,17 @@ pub(crate) fn commit_batch(
 pub(crate) fn replace_full_snapshot(
     conn: &mut Connection,
     db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     snapshot: StoreSnapshot,
 ) -> Result<()> {
-    if snapshot.schema_id != STORE_SCHEMA_ID || snapshot.schema_version != STORE_SCHEMA_VERSION {
-        return Err(Error::config_code(
-            STORAGE_TX_STAGE,
-            "unsupported_store_schema_version",
-        ));
-    }
-    if volume_growth_allowance(db_path)? == 0 {
+    validate_snapshot_import_envelope(&snapshot, capacity)?;
+    let avail = authority_growth_allowance(authority, db_path)?;
+    if avail == 0 || estimate_snapshot_write_bytes(&snapshot) > avail {
         return Err(Error::config_code(
             STORE_MEDIUM_CAPACITY_STAGE,
             "filesystem_headroom_exhausted",
         ));
-    }
-    let kv_count: usize = snapshot
-        .json
-        .values()
-        .map(std::collections::BTreeMap::len)
-        .sum();
-    if kv_count > capacity.kv_max_entries {
-        return Err(budget_error(format!(
-            "snapshot kv entries {} exceed {}",
-            kv_count, capacity.kv_max_entries
-        )));
-    }
-    let total_blob_bytes: usize = snapshot
-        .blobs
-        .values()
-        .flat_map(|m| m.values())
-        .map(Vec::len)
-        .sum();
-    if total_blob_bytes > capacity.blob_max_bytes {
-        return Err(budget_error(format!(
-            "snapshot blob bytes {} exceed {}",
-            total_blob_bytes, capacity.blob_max_bytes
-        )));
     }
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)

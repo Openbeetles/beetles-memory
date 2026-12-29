@@ -11,7 +11,6 @@ use crate::runtime::recall_store::index::{
     ConversationTranscriptAuxManifest, RecallIndexAddress, TypedRecallIndex,
 };
 use crate::storage::backend::StorageSnapshot;
-use crate::storage::error::StoreMountMode;
 use crate::storage::schema::{
     CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
@@ -113,7 +112,7 @@ impl TranscriptStore {
         memory_space_id: &str,
     ) -> Result<TranscriptQueryKeyringV1> {
         let now = current_unix_secs().max(1);
-        if self.storage().open_report().mount_mode == StoreMountMode::ReadOnlyCapacity {
+        if self.storage().is_read_only_capacity() {
             if let Some(ring) = self.storage().with_snapshot(|snap| {
                 stored_query_keyring_with_reader(memory_space_id, &mut |ns, k| snap.get_json(ns, k))
             })? {

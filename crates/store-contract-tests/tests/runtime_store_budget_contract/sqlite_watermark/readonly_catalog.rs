@@ -71,7 +71,7 @@ fn expired_cursor_keys_allow_scoped_read_only_pagination_without_persistent_even
     }
     let path = medium.root.join("memory.db");
     assert_eq!(Connection::open(&path).unwrap().execute(
-        "UPDATE bm_kv_rows SET value_json = json_set(value_json, '$.current.created_at', 1, '$.current.expires_at', 2)
+        "UPDATE bm_kv SET value_json = json_set(value_json, '$.current.created_at', 1, '$.current.expires_at', 2)
          WHERE namespace = 'conversation_transcript_query_keyring_private'", [],
     ).unwrap(), 1);
     let blocker = medium.root.join("other-user-data");

@@ -144,6 +144,10 @@ impl StorageBackend for OverlayStorageBackend {
         &self.open_report
     }
 
+    fn is_read_only_capacity(&self) -> bool {
+        self.base.is_read_only_capacity()
+    }
+
     fn capacity(&self) -> StoreCapacityBudget {
         self.capacity
     }

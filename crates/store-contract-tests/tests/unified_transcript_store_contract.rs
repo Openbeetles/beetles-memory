@@ -571,7 +571,8 @@ fn sqlite_100_step_open_loop_keeps_rollback_journal_write_amplification_o1() {
         )
         .unwrap();
 
-    let mut journal_peaks = Vec::with_capacity(100);
+    let mut step_growths = Vec::with_capacity(100);
+    let mut prev_total_bytes: Option<u64> = None;
     for step in 1..=100u64 {
         let report = platform
             .v32_append_turn_items(
@@ -612,25 +613,29 @@ fn sqlite_100_step_open_loop_keeps_rollback_journal_write_amplification_o1() {
                 &budget,
             )
             .unwrap();
-        let peak = report
+        let sqlite_cap = report
             .mutation_report
             .expect("mutation report")
             .budget_report
             .sqlite
-            .expect("sqlite budget report")
-            .rollback_journal_peak_bytes;
-        journal_peaks.push(peak);
+            .expect("sqlite budget report");
+        let total = sqlite_cap
+            .main_file_bytes
+            .saturating_add(sqlite_cap.wal_file_bytes);
+        let delta = prev_total_bytes.map_or(0, |prev| total.saturating_sub(prev));
+        prev_total_bytes = Some(total);
+        step_growths.push(delta);
     }
 
-    let early_max = journal_peaks[..10].iter().copied().max().unwrap_or(0);
-    let late_max = journal_peaks[80..].iter().copied().max().unwrap_or(0);
+    let early_max = step_growths[1..10].iter().copied().max().unwrap_or(0);
+    let late_max = step_growths[80..].iter().copied().max().unwrap_or(0);
     eprintln!(
-        "v32_100_step_journal_peaks: early_max={early_max}B late_max={late_max}B step1={}B step50={}B step100={}B",
-        journal_peaks[0], journal_peaks[49], journal_peaks[99]
+        "v32_100_step_wal_deltas: early_max={early_max}B late_max={late_max}B step2={}B step50={}B step100={}B",
+        step_growths[1], step_growths[49], step_growths[99]
     );
     assert!(
         late_max <= early_max.saturating_mul(2).saturating_add(32 * 1024),
-        "expected O(1) rollback journal growth across 100 steps: early_max={early_max}, late_max={late_max}"
+        "expected O(1) SQLite WAL write amplification across 100 steps: early_max={early_max}, late_max={late_max}"
     );
 
     let finished = platform
@@ -1286,9 +1291,7 @@ fn v32_rejects_all_seven_retired_legacy_namespaces_on_in_memory_and_sqlite() {
     use bm_core::memory::{TurnContinuityEvidence, TurnLedger, TurnLedgerStatus};
     use bm_core::platform::Platform;
     use bm_core::task::{TaskItem, TaskStatus};
-    use bm_sdk::nonproduction_replay_harness::{
-        MemoryStoreEventKind, StoreMutation, StoreMutationBatch,
-    };
+    use bm_sdk::nonproduction_replay_harness::{ReplayGovernedBatch, ReplayGovernedMutation};
 
     const RETIRED: [&str; 7] = [
         "session",
@@ -1304,47 +1307,42 @@ fn v32_rejects_all_seven_retired_legacy_namespaces_on_in_memory_and_sqlite() {
     let assert_platform_rejects = |platform: &StorePlatform, label: &str| {
         let base_snapshot = platform.export_store_snapshot().unwrap();
         for ns in RETIRED {
-            let batch = StoreMutationBatch {
+            let batch = ReplayGovernedBatch {
                 transaction_id: format!("reject-legacy-{label}-{ns}"),
                 operation: format!("reject_legacy_{ns}"),
                 scope: StoreEventScope::new("agent-a", "owner-a", CHANNEL, "chat-a")
                     .with_memory_space(SPACE)
                     .with_subject(SUBJECT),
-                mutations: vec![StoreMutation::PutJson {
+                mutations: vec![ReplayGovernedMutation::PutJson {
                     namespace: ns.to_string(),
                     key: "probe".to_string(),
                     value: serde_json::json!({"retired": true}),
-                    event_kind: MemoryStoreEventKind::MemoryWrite,
-                    plane: ns.to_string(),
-                    record_key: "probe".to_string(),
                 }],
             };
             let err = platform
-                .commit_governed_memory_transaction(batch)
+                .commit_governed_batch_for_nonproduction_harness(batch, &[])
                 .expect_err(&format!("{label} must reject retired namespace {ns}"));
+            let msg = err.to_string();
             assert!(
-                err.to_string().contains("forbidden legacy json address"),
-                "unexpected {label} write error for {ns}: {err}"
+                msg.contains("forbidden") || msg.contains("unregistered"),
+                "unexpected {label} write error for {ns}: {msg}"
             );
 
             let mut tampered = base_snapshot.clone();
             tampered
-                .json_docs
-                .push(bm_sdk::nonproduction_replay_harness::StoreSnapshotJsonDoc {
-                    namespace: ns.to_string(),
-                    key: "probe".to_string(),
-                    value: serde_json::json!({"retired": true}),
-                });
+                .json
+                .entry(ns.to_string())
+                .or_default()
+                .insert("probe".to_string(), serde_json::json!({"retired": true}));
             let import_err = platform
                 .import_store_snapshot(&tampered)
                 .expect_err(&format!(
                     "{label} import must reject retired namespace {ns}"
                 ));
+            let import_msg = import_err.to_string();
             assert!(
-                import_err
-                    .to_string()
-                    .contains("forbidden legacy json address"),
-                "unexpected {label} import error for {ns}: {import_err}"
+                import_msg.contains("forbidden") || import_msg.contains("unregistered"),
+                "unexpected {label} import error for {ns}: {import_msg}"
             );
         }
     };

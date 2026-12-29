@@ -9,9 +9,11 @@ pub(crate) mod tx;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::Duration;
 
+use bm_core::budget::RuntimeBudgetAuthority;
 use bm_core::{Error, Result};
 use rusqlite::{Connection, OpenFlags};
 
@@ -28,7 +30,10 @@ use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 #[cfg(test)]
 use crate::storage::sqlite::archive_swap::replace_exact_scope_via_attach;
 use crate::storage::sqlite::archive_swap::{ExactScopeSwapReport, ExactScopeSwapSpec};
-use crate::storage::sqlite::capacity::{observe_sqlite_file_sizes, sidecar_path};
+use crate::storage::sqlite::capacity::{
+    authority_growth_allowance, now_unix_secs, observe_sqlite_disk_bytes,
+    observe_sqlite_file_sizes, sidecar_path,
+};
 use crate::storage::sqlite::ddl::{install_fresh_schema, SQLITE_APPLICATION_ID};
 use crate::storage::sqlite::maintenance::{
     compact_drained_store, remove_file_if_present, repair_connection_atomic, verify_connection,
@@ -179,8 +184,10 @@ pub(crate) struct SqliteBackend {
     fsync: bool,
     lock_timeout: Duration,
     capacity: StoreCapacityBudget,
+    budget_authority: Arc<RuntimeBudgetAuthority>,
     physical_store_id: [u8; 16],
     open_report: StoreOpenReport,
+    writer_readonly: AtomicBool,
     /// Outer maintenance gate: normal reads/writes take `.read()`; compaction takes `.write()`
     /// to drain and close all `ReadPool` and `writer` handles before atomic file replacement.
     lifecycle_gate: RwLock<()>,
@@ -193,6 +200,7 @@ impl SqliteBackend {
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
         mount_mode: StoreMountMode,
+        budget_authority: Arc<RuntimeBudgetAuthority>,
     ) -> Result<Self> {
         let path = config
             .data_path()
@@ -208,14 +216,31 @@ impl SqliteBackend {
         let existed = path.exists() && fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
 
         let (writer, created, physical_store_id, commit_generation) = if !existed {
-            let mut writer = open_write_connection(&path, lock_timeout)?;
+            let avail = authority_growth_allowance(&budget_authority, &path)?;
+            if avail == 0 {
+                return Err(Error::config_code(
+                    STORE_MEDIUM_CAPACITY_STAGE,
+                    "filesystem_headroom_exhausted",
+                ));
+            }
             let store_id = generate_store_id()?;
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            install_fresh_schema(&mut writer, store_id, now)?;
-            configure_journal_pragmas(&writer, &path, journal_mode, fsync, capacity)?;
+            let mut writer = open_write_connection(&path, lock_timeout)?;
+            let init_res = (|| -> Result<()> {
+                install_fresh_schema(&mut writer, store_id, now_unix_secs())?;
+                configure_journal_pragmas(&writer, &path, journal_mode, fsync, capacity)?;
+                if observe_sqlite_disk_bytes(&path) > avail {
+                    return Err(Error::config_code(
+                        STORE_MEDIUM_CAPACITY_STAGE,
+                        "filesystem_headroom_exhausted",
+                    ));
+                }
+                Ok(())
+            })();
+            if let Err(err) = init_res {
+                drop(writer);
+                cleanup_sqlite_files(&path);
+                return Err(err);
+            }
             (writer, true, store_id, 0u64)
         } else if mount_mode == StoreMountMode::ReadOnlyCapacity {
             let writer = open_readonly_connection(&path, lock_timeout)?;
@@ -233,7 +258,16 @@ impl SqliteBackend {
                 let pool_size = config
                     .sqlite_reader_pool_size()
                     .unwrap_or_else(default_reader_pool_size);
-                ReadPool::open(&path, pool_size, lock_timeout)?
+                match ReadPool::open(&path, pool_size, lock_timeout) {
+                    Ok(pool) => pool,
+                    Err(err) => {
+                        if created {
+                            drop(writer);
+                            cleanup_sqlite_files(&path);
+                        }
+                        return Err(err);
+                    }
+                }
             }
             SqliteJournalMode::DeleteStrict => ReadPool::empty(),
         };
@@ -262,22 +296,80 @@ impl SqliteBackend {
             fsync,
             lock_timeout,
             capacity,
+            budget_authority,
             physical_store_id,
             open_report,
+            writer_readonly: AtomicBool::new(mount_mode == StoreMountMode::ReadOnlyCapacity),
             lifecycle_gate: RwLock::new(()),
             writer: Mutex::new(Some(writer)),
             readers,
         })
     }
 
-    fn require_writable(&self) -> Result<()> {
-        if self.open_report.mount_mode == StoreMountMode::ReadOnlyCapacity {
+    fn read_gate(&self, stage: &'static str) -> Result<std::sync::RwLockReadGuard<'_, ()>> {
+        read_rwlock(
+            &self.lifecycle_gate,
+            stage,
+            "sqlite_lifecycle_lock_poisoned",
+        )
+    }
+
+    fn write_gate(&self, stage: &'static str) -> Result<std::sync::RwLockWriteGuard<'_, ()>> {
+        write_rwlock(
+            &self.lifecycle_gate,
+            stage,
+            "sqlite_lifecycle_lock_poisoned",
+        )
+    }
+
+    fn lock_writer(
+        &self,
+        stage: &'static str,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Connection>>> {
+        lock_mutex(&self.writer, stage, "sqlite_writer_lock_poisoned")
+    }
+
+    fn upgrade_readonly_to_writable(&self, stage: &'static str) -> Result<()> {
+        if !self.writer_readonly.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _write_gate = self.write_gate(stage)?;
+        if !self.writer_readonly.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if authority_growth_allowance(&self.budget_authority, &self.path)? == 0 {
             return Err(Error::config_code(
                 STORE_MEDIUM_CAPACITY_STAGE,
                 "store_mounted_read_only_capacity",
             ));
         }
-        Ok(())
+        let mut guard = self.lock_writer(stage)?;
+        self.readers.drain_and_close()?;
+        *guard = None;
+        let upgrade_res = (|| -> Result<Connection> {
+            let conn = open_write_connection(&self.path, self.lock_timeout)?;
+            configure_journal_pragmas(
+                &conn,
+                &self.path,
+                self.journal_mode,
+                self.fsync,
+                self.capacity,
+            )?;
+            self.readers.reopen(&self.path, self.lock_timeout)?;
+            Ok(conn)
+        })();
+        match upgrade_res {
+            Ok(conn) => {
+                *guard = Some(conn);
+                self.writer_readonly.store(false, Ordering::Release);
+                Ok(())
+            }
+            Err(err) => {
+                *guard = open_readonly_connection(&self.path, self.lock_timeout).ok();
+                let _ = self.readers.reopen(&self.path, self.lock_timeout);
+                Err(err)
+            }
+        }
     }
 
     fn with_writer_ref<T>(
@@ -285,12 +377,8 @@ impl SqliteBackend {
         stage: &'static str,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            stage,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let guard = lock_mutex(&self.writer, stage, "sqlite_writer_lock_poisoned")?;
+        let _gate = self.read_gate(stage)?;
+        let guard = self.lock_writer(stage)?;
         let conn = guard
             .as_ref()
             .ok_or_else(|| Error::config_code(stage, "sqlite_writer_closed"))?;
@@ -302,13 +390,11 @@ impl SqliteBackend {
         stage: &'static str,
         f: impl FnOnce(&mut Connection) -> Result<T>,
     ) -> Result<T> {
-        self.require_writable()?;
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            stage,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let mut guard = lock_mutex(&self.writer, stage, "sqlite_writer_lock_poisoned")?;
+        if self.writer_readonly.load(Ordering::Acquire) {
+            self.upgrade_readonly_to_writable(stage)?;
+        }
+        let _gate = self.read_gate(stage)?;
+        let mut guard = self.lock_writer(stage)?;
         let conn = guard
             .as_mut()
             .ok_or_else(|| Error::config_code(stage, "sqlite_writer_closed"))?;
@@ -322,7 +408,14 @@ impl SqliteBackend {
         spec: &ExactScopeSwapSpec<'_>,
     ) -> Result<ExactScopeSwapReport> {
         self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
-            replace_exact_scope_via_attach(conn, &self.path, self.capacity, staged_db_path, spec)
+            replace_exact_scope_via_attach(
+                conn,
+                &self.path,
+                &self.budget_authority,
+                self.capacity,
+                staged_db_path,
+                spec,
+            )
         })
     }
 
@@ -336,6 +429,7 @@ impl SqliteBackend {
             crate::storage::sqlite::archive_swap::replace_exact_scope_via_attach_with_guard(
                 conn,
                 &self.path,
+                &self.budget_authority,
                 self.capacity,
                 staged_db_path,
                 spec,
@@ -366,20 +460,12 @@ impl SqliteBackend {
     }
 
     fn with_reader_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let _gate = read_rwlock(
-            &self.lifecycle_gate,
-            STORAGE_TX_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
+        let _gate = self.read_gate(STORAGE_TX_STAGE)?;
         if self.journal_mode == SqliteJournalMode::Wal {
             let reader = self.readers.checkout()?;
             f(reader.conn())
         } else {
-            let guard = lock_mutex(
-                &self.writer,
-                STORAGE_TX_STAGE,
-                "sqlite_writer_lock_poisoned",
-            )?;
+            let guard = self.lock_writer(STORAGE_TX_STAGE)?;
             let conn = guard
                 .as_ref()
                 .ok_or_else(|| Error::config_code(STORAGE_TX_STAGE, "sqlite_writer_closed"))?;
@@ -461,6 +547,10 @@ impl StorageBackend for SqliteBackend {
         &self.open_report
     }
 
+    fn is_read_only_capacity(&self) -> bool {
+        self.writer_readonly.load(Ordering::Acquire)
+    }
+
     fn capacity(&self) -> StoreCapacityBudget {
         self.capacity
     }
@@ -473,16 +563,27 @@ impl StorageBackend for SqliteBackend {
     }
 
     fn commit(&self, batch: WriteBatch) -> Result<WriteCommitReport> {
-        self.require_writable()?;
         validate_write_batch(&batch, self.capacity)?;
         self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
-            commit_batch(conn, &self.path, self.capacity, batch)
+            commit_batch(
+                conn,
+                &self.path,
+                &self.budget_authority,
+                self.capacity,
+                batch,
+            )
         })
     }
 
     fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
         self.with_writer_mut(STORAGE_TX_STAGE, |conn| {
-            replace_full_snapshot(conn, &self.path, self.capacity, snapshot)
+            replace_full_snapshot(
+                conn,
+                &self.path,
+                &self.budget_authority,
+                self.capacity,
+                snapshot,
+            )
         })
     }
 
@@ -500,23 +601,20 @@ impl StorageBackend for SqliteBackend {
         domain_hook: Option<&dyn DomainMaintenanceHook>,
     ) -> Result<SqliteRepairOutcome> {
         self.with_writer_mut(SQLITE_OPEN_STAGE, |conn| {
-            repair_connection_atomic(conn, &self.path, self.capacity, domain_hook)
+            repair_connection_atomic(
+                conn,
+                &self.path,
+                &self.budget_authority,
+                self.capacity,
+                domain_hook,
+            )
         })
     }
 
     fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
-        self.require_writable()?;
-        // Acquire exclusive maintenance gate so zero concurrent readers or writers hold handles.
-        let _gate = write_rwlock(
-            &self.lifecycle_gate,
-            SQLITE_OPEN_STAGE,
-            "sqlite_lifecycle_lock_poisoned",
-        )?;
-        let mut writer_guard = lock_mutex(
-            &self.writer,
-            SQLITE_OPEN_STAGE,
-            "sqlite_writer_lock_poisoned",
-        )?;
+        self.upgrade_readonly_to_writable(SQLITE_OPEN_STAGE)?;
+        let _gate = self.write_gate(SQLITE_OPEN_STAGE)?;
+        let mut writer_guard = self.lock_writer(SQLITE_OPEN_STAGE)?;
 
         // 1. Drain and close ALL read-only pool connections before checkpointing.
         self.readers.drain_and_close()?;
@@ -525,6 +623,7 @@ impl StorageBackend for SqliteBackend {
         let compact_res = compact_drained_store(
             &mut writer_guard,
             &self.path,
+            &self.budget_authority,
             self.physical_store_id,
             self.fsync,
         );
@@ -551,6 +650,17 @@ impl StorageBackend for SqliteBackend {
             (Err(err), _) => Err(err),
             (Ok(_), Err(reopen_err)) => Err(reopen_err),
         }
+    }
+}
+
+pub(crate) fn cleanup_sqlite_files(path: &Path) {
+    for p in [
+        path.to_path_buf(),
+        sidecar_path(path, "-wal"),
+        sidecar_path(path, "-shm"),
+        sidecar_path(path, "-journal"),
+    ] {
+        let _ = remove_file_if_present(&p, SQLITE_OPEN_STAGE);
     }
 }
 
@@ -584,6 +694,10 @@ fn open_readonly_connection(path: &Path, lock_timeout: Duration) -> Result<Conne
     Ok(conn)
 }
 
+fn open_code(code: &'static str) -> Error {
+    Error::config_code(SQLITE_OPEN_STAGE, code)
+}
+
 fn configure_journal_pragmas(
     conn: &Connection,
     path: &Path,
@@ -599,16 +713,10 @@ fn configure_journal_pragmas(
                 .pragma_update_and_check(Some("main"), "journal_mode", "WAL", |r| r.get(0))
                 .map_err(open_err)?;
             if !actual.eq_ignore_ascii_case("wal") {
-                return Err(Error::config_code(
-                    SQLITE_OPEN_STAGE,
-                    "sqlite_wal_mode_unavailable",
-                ));
+                return Err(open_code("sqlite_wal_mode_unavailable"));
             }
             conn.execute_batch(&format!(
-                "PRAGMA synchronous = {sync_mode};
-                 PRAGMA foreign_keys = ON;
-                 PRAGMA wal_autocheckpoint = 1000;
-                 PRAGMA journal_size_limit = {journal_limit};"
+                "PRAGMA synchronous = {sync_mode}; PRAGMA foreign_keys = ON; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = {journal_limit};"
             ))
             .map_err(open_err)?;
         }
@@ -621,29 +729,20 @@ fn configure_journal_pragmas(
                     .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
                     .map_err(open_err)?;
                 if busy != 0 {
-                    return Err(Error::config_code(
-                        SQLITE_OPEN_STAGE,
-                        "wal_checkpoint_busy_during_mode_switch",
-                    ));
+                    return Err(open_code("wal_checkpoint_busy_during_mode_switch"));
                 }
             }
             let actual: String = conn
                 .pragma_update_and_check(Some("main"), "journal_mode", "DELETE", |r| r.get(0))
                 .map_err(open_err)?;
             if !actual.eq_ignore_ascii_case("delete") {
-                return Err(Error::config_code(
-                    SQLITE_OPEN_STAGE,
-                    "sqlite_delete_mode_unavailable",
-                ));
+                return Err(open_code("sqlite_delete_mode_unavailable"));
             }
             let secure: i64 = conn
                 .pragma_update_and_check(Some("main"), "secure_delete", "ON", |r| r.get(0))
                 .map_err(open_err)?;
             if secure != 1 {
-                return Err(Error::config_code(
-                    SQLITE_OPEN_STAGE,
-                    "secure_delete_required",
-                ));
+                return Err(open_code("secure_delete_required"));
             }
             conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
                 .map_err(open_err)?;
@@ -662,10 +761,7 @@ fn verify_existing_schema(conn: &Connection) -> Result<([u8; 16], u64)> {
         .pragma_query_value(Some("main"), "user_version", |r| r.get(0))
         .map_err(open_err)?;
     if app_id != SQLITE_APPLICATION_ID || user_version != STORE_SCHEMA_VERSION {
-        return Err(Error::config_code(
-            SQLITE_OPEN_STAGE,
-            "unsupported_store_schema_version",
-        ));
+        return Err(open_code("unsupported_store_schema_version"));
     }
     let (schema_id, schema_version, store_id_vec, generation): (String, u32, Vec<u8>, i64) = conn
         .query_row(
@@ -673,16 +769,13 @@ fn verify_existing_schema(conn: &Connection) -> Result<([u8; 16], u64)> {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .map_err(|_| Error::config_code(SQLITE_OPEN_STAGE, "unsupported_store_schema_version"))?;
+        .map_err(|_| open_code("unsupported_store_schema_version"))?;
     if schema_id != STORE_SCHEMA_ID || schema_version != STORE_SCHEMA_VERSION {
-        return Err(Error::config_code(
-            SQLITE_OPEN_STAGE,
-            "unsupported_store_schema_version",
-        ));
+        return Err(open_code("unsupported_store_schema_version"));
     }
     let store_id: [u8; 16] = store_id_vec
         .try_into()
-        .map_err(|_| Error::config_code(SQLITE_OPEN_STAGE, "invalid_store_id_length"))?;
+        .map_err(|_| open_code("invalid_store_id_length"))?;
     Ok((store_id, generation.max(0) as u64))
 }
 

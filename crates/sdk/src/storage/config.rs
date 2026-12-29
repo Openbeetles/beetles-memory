@@ -544,7 +544,21 @@ fn sample_persistent_store_file(
     path: &std::path::Path,
 ) -> Option<Box<dyn bm_core::resource::StoreFileSample>> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Some(Box::new(StaticStoreFileSample(meta.len()))),
+        Ok(meta) if meta.is_file() => {
+            let mut total = meta.len();
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                total = total.saturating_add(
+                    std::fs::symlink_metadata(sidecar)
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map(|m| m.len())
+                        .unwrap_or(0),
+                );
+            }
+            Some(Box::new(StaticStoreFileSample(total)))
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Some(Box::new(StaticStoreFileSample(0)))
         }

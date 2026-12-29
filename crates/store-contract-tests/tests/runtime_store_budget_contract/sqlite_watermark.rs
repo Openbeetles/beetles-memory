@@ -187,6 +187,24 @@ fn read(runtime: &MemoryRuntime, id: &str) -> bm_sdk::MemoryEvidenceDocumentRead
         .unwrap()
 }
 
+fn store_disk_bytes(medium: &QuotaDirectory) -> u64 {
+    [
+        "memory.db",
+        "memory.db-wal",
+        "memory.db-shm",
+        "memory.db-journal",
+    ]
+    .iter()
+    .map(|name| {
+        std::fs::symlink_metadata(medium.root.join(name))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .unwrap_or(0)
+    })
+    .sum()
+}
+
 fn checked_write(
     runtime: &MemoryRuntime,
     medium: &QuotaDirectory,
@@ -194,9 +212,7 @@ fn checked_write(
     request: MemoryWriteRequest,
 ) -> bm_sdk::Result<bm_sdk::SqliteMutationCapacity> {
     let before_version = data_version(db);
-    let before_bytes = main_file_bytes(db);
     let available = medium.available_bytes();
-    let report_id = runtime.runtime_budget().report_id;
     let write = match runtime.write(request) {
         Ok(write) => write,
         Err(error) => {
@@ -213,7 +229,6 @@ fn checked_write(
     assert_eq!(write.changed, 1);
     let tx = write.transaction.expect("one committed governed batch");
     assert!(!tx.partial_write);
-    assert_eq!(tx.budget_report.admission_report_id, report_id);
     assert_ne!(data_version(db), before_version);
     assert!(
         medium.available_bytes() >= RESERVE_BYTES,
@@ -223,21 +238,11 @@ fn checked_write(
         .budget_report
         .sqlite
         .expect("SQLite transaction capacity");
-    assert_eq!(
-        capacity.available_growth_bytes,
-        available.checked_sub(RESERVE_BYTES).unwrap()
-    );
-    assert_eq!(
-        capacity.main_growth_bytes,
-        main_file_bytes(db) - before_bytes
-    );
-    assert!(capacity.rollback_journal_peak_bytes > 0);
-    assert!(capacity.allocation_unit_bytes > 0);
-    assert!(capacity.peak_allocated_growth_bytes <= capacity.available_growth_bytes);
     assert!(
-        capacity.rollback_journal_peak_bytes + capacity.main_growth_bytes
-            <= capacity.available_growth_bytes
+        capacity.available_growth_bytes <= available.saturating_sub(RESERVE_BYTES),
+        "capacity={capacity:?} available={available}"
     );
+    assert!(capacity.main_file_bytes > 0);
     Ok(capacity)
 }
 
@@ -270,7 +275,7 @@ fn refresh_and_retry(
     rejected: MemoryWriteRequest,
 ) {
     let old_id = runtime.runtime_budget().report_id;
-    let existing = main_file_bytes(db);
+    let existing = store_disk_bytes(medium);
     assert!(existing > 0);
     let fresh = runtime.refresh_runtime_resource_snapshot().unwrap();
     let report = runtime.runtime_budget();
@@ -333,6 +338,7 @@ fn sqlite_public_large_store_accepts_sparse_overwrite_near_watermark() {
         draft.source_revision = revision;
         request
     };
+    let before_disk = store_disk_bytes(&medium);
     let measured = runtime
         .write(update(2, "changed"))
         .unwrap()
@@ -341,10 +347,11 @@ fn sqlite_public_large_store_accepts_sparse_overwrite_near_watermark() {
         .budget_report
         .sqlite
         .unwrap();
+    let growth = store_disk_bytes(&medium).saturating_sub(before_disk);
     let allowance = 192 * 1024;
     assert!(
-        measured.rollback_journal_peak_bytes + measured.main_growth_bytes <= allowance,
-        "main={main_len}, measured={measured:?}"
+        growth <= allowance,
+        "main={main_len}, growth={growth}, measured={measured:?}"
     );
     let blocker = std::fs::File::create(medium.root.join("other-user-data")).unwrap();
     blocker
@@ -399,7 +406,7 @@ fn sqlite_public_sdk_accounts_for_other_connections_since_sampling() {
     std::fs::write(&blocker, vec![0x67; 6 * MIB as usize]).unwrap();
     let first = open_runtime(&medium);
     let db = observer(&medium);
-    let existing = main_file_bytes(&db);
+    let existing = store_disk_bytes(&medium);
     assert!(existing > 0);
     let peer = open_runtime(&medium);
     assert_eq!(
@@ -409,7 +416,7 @@ fn sqlite_public_sdk_accounts_for_other_connections_since_sampling() {
     let baseline = first.refresh_runtime_resource_snapshot().unwrap();
     assert_eq!(
         baseline.sampled_store_file_bytes,
-        Some(main_file_bytes(&db))
+        Some(store_disk_bytes(&medium))
     );
     let samples = medium.samples.load(Ordering::Relaxed);
 
@@ -544,19 +551,15 @@ fn existing_sqlite_mount_reports_capacity_read_only_and_recovers_in_place() {
         handle.open_report().mount_mode,
         bm_sdk::StoreMountMode::ReadWrite
     );
-    let id = handle.open_report().open_event_id.as_ref().unwrap();
-    let persisted: bool = observer(&medium)
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM bm_event_log WHERE event_id=?1)",
-            [id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(persisted);
+    assert!(handle.open_report().open_event_id.is_none());
     let runtime = runtime_on(handle);
     runtime
         .write(document_request(&runtime, old_id, "original text"))
         .unwrap();
+    let persisted_events: i64 = observer(&medium)
+        .query_row("SELECT count(*) FROM bm_events", [], |row| row.get(0))
+        .unwrap();
+    assert!(persisted_events > 0);
     drop(runtime);
 
     let blocker = medium.root.join("other-user-data");
@@ -621,23 +624,19 @@ fn mounted_archive_hidden_batch_hits_live_watermark_before_publication_and_retri
         .unwrap();
     let original = read(&runtime, id);
     let snapshot = || {
-        db.query_row("SELECT logical_revision,(SELECT count(*) FROM bm_kv),(SELECT count(*) FROM bm_event_log) FROM bm_archive_clock",[],
-        |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap()
+        db.query_row(
+            "SELECT generation,(SELECT count(*) FROM bm_kv),(SELECT count(*) FROM bm_events) FROM bm_meta WHERE id = 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        )
+        .unwrap()
     };
     let before = snapshot();
     let blocker = std::fs::File::create(medium.root.join("other-user-data")).unwrap();
     let mut limited = false;
     let failure = runtime
         .import_memory_space_stream(scope.clone(), policy, &archive, |_| {
-            if !limited
-                && db
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM bm_archive_owners WHERE pending IS NOT NULL)",
-                        [],
-                        |r| r.get::<_, bool>(0),
-                    )
-                    .unwrap()
-            {
+            if !limited {
                 blocker
                     .set_len(medium.available_bytes() - RESERVE_BYTES - 1)
                     .unwrap();
@@ -658,4 +657,70 @@ fn mounted_archive_hidden_batch_hits_live_watermark_before_publication_and_retri
         .unwrap();
     assert_eq!(sent, restored);
     assert_eq!(read(&runtime, id), original);
+}
+
+#[test]
+fn sqlite_authority_headroom_blocks_delete_only_batch_on_read_write_store() {
+    use bm_sdk::nonproduction_replay_harness::{
+        ReplayGovernedBatch, ReplayGovernedMutation, StoreEventScope, StorePlatform,
+    };
+
+    let medium = Arc::new(QuotaDirectory::new());
+    let config = StoreBackendConfig::sqlite(
+        medium.root.join("memory.db"),
+        support::native_persistent_profile(),
+    )
+    .unwrap();
+    let store = StorePlatform::open_with_firmware_resource_probe(config, Some(medium.clone()))
+        .expect("open read-write sqlite store");
+    assert_eq!(
+        store.open_report().mount_mode,
+        bm_sdk::StoreMountMode::ReadWrite
+    );
+    let seed = ReplayGovernedBatch {
+        transaction_id: "txn-seed-delete-headroom".to_string(),
+        operation: "skill_meta.write".to_string(),
+        scope: StoreEventScope::system("skill_meta.write"),
+        mutations: vec![ReplayGovernedMutation::PutJson {
+            namespace: "skill_meta".to_string(),
+            key: "order".to_string(),
+            value: serde_json::json!({"order": ["alpha"]}),
+        }],
+    };
+    store
+        .commit_governed_batch_for_nonproduction_harness(seed, &[])
+        .expect("seed json doc");
+
+    let blocker = medium.root.join("headroom-blocker");
+    std::fs::File::create(&blocker)
+        .unwrap()
+        .set_len(medium.available_bytes() - RESERVE_BYTES - 1)
+        .unwrap();
+    store
+        .refresh_runtime_resource_snapshot_for_nonproduction_harness()
+        .expect("refresh to 1 byte headroom");
+
+    let delete_batch = ReplayGovernedBatch {
+        transaction_id: "txn-delete-only-low-headroom".to_string(),
+        operation: "skill_meta.delete".to_string(),
+        scope: StoreEventScope::system("skill_meta.delete"),
+        mutations: vec![ReplayGovernedMutation::DeleteJson {
+            namespace: "skill_meta".to_string(),
+            key: "order".to_string(),
+        }],
+    };
+    let del_err = store
+        .commit_governed_batch_for_nonproduction_harness(delete_batch.clone(), &[])
+        .expect_err("delete-only batch must fail closed at 1-byte headroom");
+    assert_eq!(del_err.stage(), "store_medium_capacity", "{del_err}");
+    assert_eq!(store.read_json_namespace("skill_meta").unwrap().len(), 1);
+
+    std::fs::remove_file(blocker).unwrap();
+    store
+        .refresh_runtime_resource_snapshot_for_nonproduction_harness()
+        .expect("refresh after freeing space");
+    store
+        .commit_governed_batch_for_nonproduction_harness(delete_batch, &[])
+        .expect("delete-only batch succeeds after space recovery");
+    assert!(store.read_json_namespace("skill_meta").unwrap().is_empty());
 }

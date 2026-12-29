@@ -49,7 +49,8 @@ use super::commit_validators::{
 };
 use super::evidence_validators::{
     validate_evidence_effect_address_closure_in_batch,
-    validate_evidence_lifecycle_closure_in_batch, verify_preconditions_in_snapshot,
+    validate_evidence_lifecycle_closure_in_batch,
+    validate_explicit_long_term_control_authorization, verify_preconditions_in_snapshot,
 };
 use super::extended_validators::{
     validate_extended_governed_post_image_with_intake_in_snapshot,
@@ -646,6 +647,11 @@ impl ScopedStoragePlatform {
             // 3. Post-image validators over the SAME snapshot.
             validate_compaction_checkpoint_guard(&batch, plan.idempotency_operation.as_ref())?;
             validate_control_audit_closure_in_batch(snap, &plan.scope, &batch)?;
+            validate_explicit_long_term_control_authorization(
+                snap,
+                &batch,
+                plan.long_term_control_authority.as_ref(),
+            )?;
             validate_evidence_lifecycle_closure_in_batch(
                 &plan.operation,
                 &plan.transaction_id,
@@ -674,7 +680,6 @@ impl ScopedStoragePlatform {
                 &plan.scope,
                 &mut batch,
                 &runtime_budget,
-                plan.long_term_control_authority.as_ref(),
                 plan.intake_proof.as_ref(),
             )?;
 
@@ -707,38 +712,29 @@ impl ScopedStoragePlatform {
                 );
                 batch.mutations.push(Mutation::AppendEvent(receipt_ev));
             }
-            let event_ids: Vec<String> = batch
-                .mutations
-                .iter()
-                .filter_map(|m| match m {
-                    Mutation::AppendEvent(ev) => Some(ev.event_id.clone()),
-                    _ => None,
-                })
-                .collect();
-            let learning_work_enqueued = batch.mutations.iter().any(|m| {
-                matches!(
-                    m,
-                    Mutation::PutJson { namespace, .. }
-                        if namespace == "post_turn_governance_jobs"
-                            || namespace == "procedural_feedback_jobs"
-                )
-            });
             let mutation_count = batch.mutations.len();
-            let mut changed_json = 0usize;
-            let mut changed_blobs = 0usize;
+            let (mut event_ids, mut learning_work_enqueued, mut changed_json, mut changed_blobs) =
+                (Vec::new(), false, 0usize, 0usize);
             for m in &batch.mutations {
                 match m {
-                    Mutation::PutJson { .. }
-                    | Mutation::DeleteJson { .. }
-                    | Mutation::DeleteJsonIfPresent { .. } => {
-                        changed_json = changed_json.saturating_add(1);
+                    Mutation::PutJson { namespace, .. } => {
+                        changed_json += 1;
+                        if namespace == "post_turn_governance_jobs"
+                            || namespace == "procedural_feedback_jobs"
+                        {
+                            learning_work_enqueued = true;
+                        }
+                    }
+                    Mutation::DeleteJson { .. } | Mutation::DeleteJsonIfPresent { .. } => {
+                        changed_json += 1;
                     }
                     Mutation::PutBlob { .. }
                     | Mutation::DeleteBlob { .. }
                     | Mutation::DeleteBlobIfPresent { .. } => {
-                        changed_blobs = changed_blobs.saturating_add(1);
+                        changed_blobs += 1;
                     }
-                    Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
+                    Mutation::AppendEvent(ev) => event_ids.push(ev.event_id.clone()),
+                    Mutation::DeleteEventIfPresent { .. } => {}
                 }
             }
             Ok((

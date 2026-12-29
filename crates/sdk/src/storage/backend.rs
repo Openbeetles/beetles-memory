@@ -108,6 +108,10 @@ pub(crate) trait DomainMaintenanceHook: Send + Sync {
 pub(crate) trait StorageBackend: Send + Sync {
     fn open_report(&self) -> &StoreOpenReport;
 
+    fn is_read_only_capacity(&self) -> bool {
+        self.open_report().mount_mode == crate::storage::error::StoreMountMode::ReadOnlyCapacity
+    }
+
     fn capacity(&self) -> StoreCapacityBudget;
 
     fn with_snapshot(&self, f: &mut dyn FnMut(&dyn StorageSnapshot) -> Result<()>) -> Result<()>;
@@ -605,6 +609,44 @@ pub(crate) fn validate_snapshot_import_envelope(
             snapshot.events.len(),
             cap.event_log_max_items
         )));
+    }
+    fn check_ns_keys<V>(
+        ns: &str,
+        rows: &BTreeMap<String, V>,
+        cap: StoreCapacityBudget,
+    ) -> Result<()> {
+        if ns.len() > cap.logical_namespace_max_bytes {
+            return Err(budget_error(format!(
+                "logical namespace {} exceeds {}",
+                ns.len(),
+                cap.logical_namespace_max_bytes
+            )));
+        }
+        for key in rows.keys() {
+            if key.len() > cap.logical_key_max_bytes {
+                return Err(budget_error(format!(
+                    "logical key {} exceeds {}",
+                    key.len(),
+                    cap.logical_key_max_bytes
+                )));
+            }
+        }
+        Ok(())
+    }
+    for (ns, rows) in &snapshot.json {
+        check_ns_keys(ns, rows, cap)?;
+    }
+    for (ns, rows) in &snapshot.blobs {
+        check_ns_keys(ns, rows, cap)?;
+    }
+    for ev in &snapshot.events {
+        if ev.record_key.len() > cap.event_record_key_max_bytes {
+            return Err(budget_error(format!(
+                "event record key {} exceeds {}",
+                ev.record_key.len(),
+                cap.event_record_key_max_bytes
+            )));
+        }
     }
     let mut seen_events = BTreeSet::new();
     if snapshot

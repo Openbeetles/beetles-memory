@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use bm_core::budget::RuntimeBudgetAuthority;
 use bm_core::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -17,7 +18,7 @@ use crate::storage::schema::{
     ArchiveDocumentPolicy, ScopedReplacePreservePolicy, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
     SUBJECT_AUTHORITY_NAMESPACE, TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
-use crate::storage::sqlite::capacity::volume_growth_allowance;
+use crate::storage::sqlite::capacity::{authority_growth_allowance, observe_sqlite_disk_bytes};
 use crate::storage::sqlite::tx::read_counts;
 
 const PROCEDURAL_SOURCE_DEPENDENTS_NS: &str = "procedural_source_dependents";
@@ -83,21 +84,34 @@ impl Drop for DetachGuard<'_> {
     }
 }
 
+fn check_archive_headroom(
+    authority: &RuntimeBudgetAuthority,
+    main_db_path: &Path,
+    required_bytes: u64,
+) -> Result<()> {
+    let avail = authority_growth_allowance(authority, main_db_path)?;
+    if avail == 0 || required_bytes > avail {
+        return Err(Error::config_code(
+            STORE_MEDIUM_CAPACITY_STAGE,
+            "filesystem_headroom_exhausted",
+        ));
+    }
+    Ok(())
+}
+
 fn with_staged_attach_tx<T>(
     conn: &mut Connection,
     main_db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     staged_db_path: &Path,
     expected_generation: u64,
     before_publish: impl FnOnce() -> Result<()>,
     apply: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,
 ) -> Result<(T, u64)> {
-    if volume_growth_allowance(main_db_path)? == 0 {
-        return Err(Error::config_code(
-            STORE_MEDIUM_CAPACITY_STAGE,
-            "filesystem_headroom_exhausted",
-        ));
-    }
+    let staged_bytes = observe_sqlite_disk_bytes(staged_db_path);
+    let disk_before = observe_sqlite_disk_bytes(main_db_path);
+    check_archive_headroom(authority, main_db_path, staged_bytes)?;
     let staged_str = staged_db_path.to_str().ok_or_else(|| {
         Error::invalid_input(STORAGE_TX_STAGE, "staged archive path must be valid UTF-8")
     })?;
@@ -154,6 +168,12 @@ fn with_staged_attach_tx<T>(
         )
         .map_err(serr)?;
         before_publish()?;
+        let already_spilled = observe_sqlite_disk_bytes(main_db_path).saturating_sub(disk_before);
+        check_archive_headroom(
+            authority,
+            main_db_path,
+            staged_bytes.saturating_sub(already_spilled),
+        )?;
         tx.commit().map_err(serr)?;
         Ok((out, next_gen.max(0) as u64))
     })();
@@ -205,6 +225,7 @@ fn query_distinct_namespaces(tx: &Transaction<'_>, table: &str) -> Result<Vec<St
 pub(crate) fn replace_exact_scope_via_attach(
     conn: &mut Connection,
     main_db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     staged_db_path: &Path,
     spec: &ExactScopeSwapSpec<'_>,
@@ -212,6 +233,7 @@ pub(crate) fn replace_exact_scope_via_attach(
     replace_exact_scope_via_attach_with_guard(
         conn,
         main_db_path,
+        authority,
         capacity,
         staged_db_path,
         spec,
@@ -222,6 +244,7 @@ pub(crate) fn replace_exact_scope_via_attach(
 pub(crate) fn replace_exact_scope_via_attach_with_guard(
     conn: &mut Connection,
     main_db_path: &Path,
+    authority: &RuntimeBudgetAuthority,
     capacity: StoreCapacityBudget,
     staged_db_path: &Path,
     spec: &ExactScopeSwapSpec<'_>,
@@ -230,6 +253,7 @@ pub(crate) fn replace_exact_scope_via_attach_with_guard(
     let (mut report, generation) = with_staged_attach_tx(
         conn,
         main_db_path,
+        authority,
         capacity,
         staged_db_path,
         spec.expected_generation,

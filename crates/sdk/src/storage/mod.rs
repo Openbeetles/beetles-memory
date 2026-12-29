@@ -164,6 +164,7 @@ impl MemoryStorage {
         capacity: StoreCapacityBudget,
         mount_mode: StoreMountMode,
     ) -> Result<Self> {
+        let budget_authority = Arc::new(authority);
         #[cfg(feature = "sqlite-store")]
         let mut sqlite_backend = None;
 
@@ -177,7 +178,12 @@ impl MemoryStorage {
             StoreBackendKind::Sqlite => {
                 #[cfg(feature = "sqlite-store")]
                 {
-                    let sqlite = Arc::new(SqliteBackend::open(&config, capacity, mount_mode)?);
+                    let sqlite = Arc::new(SqliteBackend::open(
+                        &config,
+                        capacity,
+                        mount_mode,
+                        Arc::clone(&budget_authority),
+                    )?);
                     sqlite_backend = Some(Arc::clone(&sqlite));
                     sqlite
                 }
@@ -193,7 +199,7 @@ impl MemoryStorage {
 
         Ok(Self {
             config,
-            budget_authority: Arc::new(authority),
+            budget_authority,
             backend,
             mounted_engine_id: NEXT_MOUNTED_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             #[cfg(feature = "sqlite-store")]
@@ -241,6 +247,10 @@ impl MemoryStorage {
 
     pub(crate) fn open_report(&self) -> &StoreOpenReport {
         self.backend.open_report()
+    }
+
+    pub(crate) fn is_read_only_capacity(&self) -> bool {
+        self.backend.is_read_only_capacity()
     }
 
     pub(crate) fn capacity(&self) -> StoreCapacityBudget {
