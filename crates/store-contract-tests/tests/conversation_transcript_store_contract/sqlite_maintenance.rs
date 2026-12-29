@@ -6,7 +6,7 @@ use std::path::Path;
 fn large_transcript_database(path: &Path, config: &StoreBackendConfig) -> Connection {
     let db = Connection::open(path).unwrap();
     db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)
-        INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))) FROM n",[]).unwrap();
+        INSERT INTO bm_kv(namespace,key,value_json,updated_seq) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))),0 FROM n",[]).unwrap();
     let report = MemoryStoreHandle::verify_sqlite(config).unwrap();
     assert!(
         report.is_valid() && report.checked_json > 4100,
@@ -26,6 +26,7 @@ fn expect_lost_authority(
     let outcome = MemoryStoreHandle::repair_sqlite(config).unwrap();
     assert!(
         !outcome.repaired
+            && !outcome.verification.is_valid()
             && outcome.verification.physical_complete
             && outcome.verification.logical_complete
             && namespaces
@@ -36,7 +37,6 @@ fn expect_lost_authority(
                     .iter()
                     .any(|f| f.stage == stage
                         && f.namespace.as_deref() == Some(*namespace)
-                        && f.row_id.is_some()
                         && !f.derived_index)),
         "{outcome:?}"
     );
@@ -61,7 +61,7 @@ pub(super) fn check_erased_session(
         "human",
     );
     db.execute(
-        "INSERT INTO bm_kv_rows(rowid,namespace,key,value_json) VALUES ((SELECT rowid FROM bm_kv WHERE namespace='session' AND key=?1),'session',?1,?2) ON CONFLICT(rowid) DO UPDATE SET value_json=excluded.value_json",
+        "INSERT INTO bm_kv(namespace,key,value_json,updated_seq) VALUES ('session',?1,?2,0) ON CONFLICT(namespace,key) DO UPDATE SET value_json=excluded.value_json",
         rusqlite::params![
             record.session_chat_id,
             serde_json::to_string(&[retained]).unwrap()
@@ -79,7 +79,9 @@ pub(super) fn check_erased_session(
                 .verification
                 .findings
                 .iter()
-                .any(|f| f.stage == "sqlite_store_verify" && f.row_id.is_some()),
+                .any(|f| f.stage == "erased_transcript_session_retained"
+                    && f.namespace.as_deref() == Some("session")
+                    && !f.derived_index),
         "{outcome:?}"
     );
     assert!(std::fs::read(&path).unwrap() == bytes);
@@ -91,7 +93,7 @@ pub(super) fn check_attr_membership(root: &Path, config: &StoreBackendConfig) {
     let db = large_transcript_database(&root.join("memory.sqlite3"), config);
     assert_eq!(
         db.execute(
-            "DELETE FROM bm_kv_rows WHERE namespace='conversation_transcript_aux_manifests'",
+            "DELETE FROM bm_kv WHERE namespace='conversation_transcript_aux_manifests'",
             []
         )
         .unwrap(),

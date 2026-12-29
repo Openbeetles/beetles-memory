@@ -150,6 +150,7 @@ impl ScopedStoragePlatform {
                 "sqlite_store_required",
             ));
         }
+        let _maint_guard = super::maintenance_hook::acquire_sqlite_maintenance_guard(config)?;
         let storage = MemoryStorage::open(config.clone())?;
         let budget = storage.runtime_budget(current_unix_secs().max(1));
         let hook = SdkDomainMaintenanceHook::from_runtime_budget(&budget);
@@ -165,6 +166,7 @@ impl ScopedStoragePlatform {
                 "sqlite_store_required",
             ));
         }
+        let _maint_guard = super::maintenance_hook::acquire_sqlite_maintenance_guard(config)?;
         let storage = MemoryStorage::open(config.clone())?;
         let budget = storage.runtime_budget(current_unix_secs().max(1));
         let hook = SdkDomainMaintenanceHook::from_runtime_budget(&budget);

@@ -17,6 +17,10 @@ use bm_core::skills::RuntimeSkillOwnerRecord;
 use bm_core::{Error, Result};
 use serde_json::Value;
 
+use crate::runtime::recall_store::index::{
+    decode_typed_recall_index, ConversationRecallManifest, ConversationTranscriptAuxManifest,
+    ConversationTranscriptPageIndex, TypedRecallIndex,
+};
 use crate::runtime::recall_store::manifests::{
     governed_evidence_source_claim_manifest_key, GovernedEvidenceOwnerClaimBinding,
     GovernedEvidenceSourceClaimManifest, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
@@ -103,6 +107,18 @@ pub(crate) fn admit_store_json_document(
                     "conversation meta key differs from canonical storage key",
                 ));
             }
+        }
+        ConversationRecallManifest::NAMESPACE => {
+            decode_typed_recall_index::<ConversationRecallManifest>(key, value.clone())
+                .map_err(|e| Error::config(stage, e.to_string()))?;
+        }
+        ConversationTranscriptPageIndex::NAMESPACE => {
+            decode_typed_recall_index::<ConversationTranscriptPageIndex>(key, value.clone())
+                .map_err(|e| Error::config(stage, e.to_string()))?;
+        }
+        ConversationTranscriptAuxManifest::NAMESPACE => {
+            decode_typed_recall_index::<ConversationTranscriptAuxManifest>(key, value.clone())
+                .map_err(|e| Error::config(stage, e.to_string()))?;
         }
         GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
             let doc: GovernedEvidenceDocument =
@@ -210,6 +226,29 @@ pub(crate) fn admit_store_json_document(
     Ok(())
 }
 
+pub(crate) fn validate_blob_admission_key(
+    namespace: &str,
+    key: &str,
+    stage: &'static str,
+) -> Result<()> {
+    if lookup_blob_namespace(namespace).is_none() {
+        return Err(Error::config(
+            stage,
+            format!("unknown or forbidden blob namespace: {namespace}"),
+        ));
+    }
+    if key.is_empty() || key.chars().any(char::is_control) {
+        return Err(Error::config(stage, "invalid blob store key"));
+    }
+    if namespace == "skills" && key.starts_with("agent_tool_experience") {
+        return Err(Error::config(
+            stage,
+            "legacy unscoped Agent Tool experience blob in skills namespace is forbidden",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_store_snapshot_closure(
     snapshot: &StoreSnapshot,
     capacity: StoreCapacityBudget,
@@ -227,12 +266,15 @@ pub(crate) fn validate_store_snapshot_closure(
             admit_store_json_document(ns, k, v, stage)?;
         }
     }
-    for ns in snapshot.blobs.keys() {
+    for (ns, blobs) in &snapshot.blobs {
         if lookup_blob_namespace(ns).is_none() {
             return Err(Error::config(
                 stage,
                 format!("unknown or forbidden blob namespace: {ns}"),
             ));
+        }
+        for k in blobs.keys() {
+            validate_blob_admission_key(ns, k, stage)?;
         }
     }
 

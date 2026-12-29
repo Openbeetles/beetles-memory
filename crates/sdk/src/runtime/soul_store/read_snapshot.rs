@@ -69,6 +69,29 @@ pub(crate) fn read_subject_soul_in_snapshot(
                     "exact Soul selector cannot read pristine absent Soul",
                 ));
             }
+            let extra = [
+                SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
+                SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
+                SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
+            ];
+            let str_eq = |v: &Value, f, e| v.get(f).and_then(Value::as_str) == Some(e);
+            for ns in
+                crate::runtime::soul_store::keys::subject_global_soul_namespaces().chain(extra)
+            {
+                let rows = snap
+                    .list_json_prefix(ns, "")
+                    .map_err(SubjectSoulStoreFailure::from_store)?;
+                if rows.iter().any(|(k, v)| {
+                    k.starts_with(&scope_key)
+                        || (str_eq(v, "memory_space_id", memory_space_id)
+                            && str_eq(v, "subject_id", &request.target_subject_id)
+                            && str_eq(v, "soul_id", soul_id))
+                }) {
+                    return Err(SubjectSoulStoreFailure::repair(
+                        "orphan subject soul document detected for unseeded owner",
+                    ));
+                }
+            }
             if let Some(rid) = relationship_id {
                 hydrate_relationship(
                     snap,

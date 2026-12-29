@@ -3,11 +3,9 @@ mod support;
 use bm_core::feature_gate::ProfileId;
 #[cfg(feature = "sqlite-store")]
 use bm_core::memory::SubjectSoulOwnedDocumentV1;
-#[cfg(feature = "sqlite-store")]
-use bm_sdk::nonproduction_replay_harness::StoreEngine;
 use bm_sdk::nonproduction_replay_harness::{
-    MemoryStoreEventKind, StoreBackendConfig, StoreCapacityBudget, StoreEventScope,
-    StoreJsonPrecondition, StoreMutation, StoreMutationBatch,
+    MemoryStoreEvent, MemoryStoreEventKind, ReplayGovernedBatch, ReplayGovernedMutation,
+    ReplayJsonPrecondition, StoreBackendConfig, StoreCapacityBudget, StoreEventScope,
 };
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::{
@@ -184,19 +182,19 @@ fn assert_active_double_root_snapshot(
     ] {
         assert!(
             snapshot
-                .json_docs
-                .iter()
-                .any(|document| document.namespace == namespace),
+                .json
+                .get(namespace)
+                .is_some_and(|docs| !docs.is_empty()),
             "active double-root closure is missing {namespace}"
         );
     }
     let projection = snapshot
-        .json_docs
-        .iter()
-        .find(|document| document.namespace == "subject_soul_relationship_projections")
+        .json
+        .get("subject_soul_relationship_projections")
+        .and_then(|docs| docs.values().next())
         .expect("relationship projection document");
     assert_eq!(
-        projection.value["relationship_source_revision"],
+        projection["relationship_source_revision"],
         json!(relationship_revision)
     );
 }
@@ -376,15 +374,18 @@ fn founding_raw_documents(
     platform
         .export_store_snapshot()
         .expect("snapshot Soul raw closure")
-        .json_docs
+        .json
         .into_iter()
-        .filter(|document| {
+        .filter(|(namespace, _)| {
             matches!(
-                document.namespace.as_str(),
+                namespace.as_str(),
                 "subject_soul_revision_materials" | "self_authored_core" | "core_revision_ledger"
             )
         })
-        .map(|document| (document.namespace, document.key, document.value))
+        .flat_map(|(namespace, docs)| {
+            docs.into_iter()
+                .map(move |(key, value)| (namespace.clone(), key, value))
+        })
         .collect()
 }
 
@@ -398,9 +399,10 @@ fn assert_addresses_absent(
         .expect("snapshot after destructive lifecycle");
     for address in addresses {
         assert!(
-            !snapshot.json_docs.iter().any(|document| {
-                (&document.namespace, &document.key) == (&address.0, &address.1)
-            }),
+            !snapshot
+                .json
+                .get(&address.0)
+                .is_some_and(|docs| docs.contains_key(&address.1)),
             "terminated generation raw address survived destructive lifecycle: {address:?}"
         );
     }
@@ -415,10 +417,7 @@ fn assert_reseed_replaced_or_removed_old_generation(
         .export_store_snapshot()
         .expect("snapshot after reseed");
     for (namespace, key, old_value) in old_documents {
-        let current = snapshot
-            .json_docs
-            .iter()
-            .find(|document| document.namespace == *namespace && document.key == *key);
+        let current = snapshot.json.get(namespace).and_then(|docs| docs.get(key));
         if namespace == "subject_soul_revision_materials" {
             assert!(
                 current.is_none(),
@@ -427,12 +426,11 @@ fn assert_reseed_replaced_or_removed_old_generation(
         } else {
             let current = current.expect("scope-key current view must be atomically replaced");
             assert_ne!(
-                &current.value, old_value,
+                current, old_value,
                 "old generation current-view bytes survived reseed"
             );
-            let envelope: SubjectSoulOwnedDocumentV1 =
-                serde_json::from_value(current.value.clone())
-                    .expect("decode reseeded Core/ledger envelope");
+            let envelope: SubjectSoulOwnedDocumentV1 = serde_json::from_value(current.clone())
+                .expect("decode reseeded Core/ledger envelope");
             assert_eq!(envelope.generation, 2);
         }
     }
@@ -467,15 +465,15 @@ fn reset_founding_and_assert_raw_purge(
         .export_store_snapshot()
         .expect("snapshot before destructive reset");
     let raw_addresses = before
-        .json_docs
+        .json
         .iter()
-        .filter(|document| {
+        .filter(|(namespace, _)| {
             matches!(
-                document.namespace.as_str(),
+                namespace.as_str(),
                 "subject_soul_revision_materials" | "self_authored_core" | "core_revision_ledger"
             )
         })
-        .map(|document| (document.namespace.clone(), document.key.clone()))
+        .flat_map(|(namespace, docs)| docs.keys().map(move |key| (namespace.clone(), key.clone())))
         .collect::<Vec<_>>();
     assert_eq!(
         raw_addresses.len(),
@@ -522,9 +520,9 @@ fn reset_founding_and_assert_raw_purge(
     for address in &raw_addresses {
         assert!(
             !after
-                .json_docs
-                .iter()
-                .any(|document| (&document.namespace, &document.key) == (&address.0, &address.1)),
+                .json
+                .get(&address.0)
+                .is_some_and(|docs| docs.contains_key(&address.1)),
             "terminated generation raw address survived reset: {address:?}"
         );
     }
@@ -800,11 +798,11 @@ fn primitive_subject_soul_write_is_rejected_even_with_an_address_precondition() 
     let platform = support::open_store(config).expect("open store");
     let namespace = "self_model";
     let key = "space:test/subject:agent-a/soul:soul-a/generation:1/self-model";
-    let batch = StoreMutationBatch {
+    let batch = ReplayGovernedBatch {
         transaction_id: "txn-forged-primitive-subject-soul".to_string(),
         operation: "test.forged_primitive_subject_soul".to_string(),
         scope: StoreEventScope::system("test.forged_primitive_subject_soul"),
-        mutations: vec![StoreMutation::PutJson {
+        mutations: vec![ReplayGovernedMutation::PutJson {
             namespace: namespace.to_string(),
             key: key.to_string(),
             value: json!({
@@ -814,15 +812,12 @@ fn primitive_subject_soul_write_is_rejected_even_with_an_address_precondition() 
                 "generation": 1,
                 "body": "must never enter through a primitive writer"
             }),
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: namespace.to_string(),
-            record_key: key.to_string(),
         }],
     };
     let error = platform
-        .commit_governed_memory_transaction_with_preconditions(
+        .commit_governed_batch_for_nonproduction_harness(
             batch,
-            &[StoreJsonPrecondition::Absent {
+            &[ReplayJsonPrecondition::Absent {
                 namespace: namespace.to_string(),
                 key: key.to_string(),
             }],
@@ -903,7 +898,7 @@ fn stale_exact_soul_roots_fail_with_zero_post_image_change() {
 #[test]
 fn subject_soul_budget_overflow_rejects_the_entire_owner_closure() {
     let mut budget = StoreCapacityBudget::full();
-    budget.event_log_max_items = 2;
+    budget.event_log_max_items = 1;
     let config = StoreBackendConfig::in_memory(
         ProfileId::native_dev_full().expect("native dev-full profile"),
     )
@@ -912,6 +907,28 @@ fn subject_soul_budget_overflow_rejects_the_entire_owner_closure() {
     .expect("valid constrained Store budget");
     let platform = support::open_store(config).expect("open constrained store");
     let runtime = support::runtime_for_scope(&platform, "space:test", 100);
+    if platform.export_store_snapshot().unwrap().events.is_empty() {
+        platform
+            .commit_governed_batch_for_nonproduction_harness(
+                ReplayGovernedBatch {
+                    transaction_id: "txn-seed-event-budget".to_string(),
+                    operation: "test.seed_event_budget".to_string(),
+                    scope: StoreEventScope::system("test.seed_event_budget"),
+                    mutations: vec![ReplayGovernedMutation::AppendEvent(
+                        MemoryStoreEvent::new(
+                            "seed-budget-event-1",
+                            MemoryStoreEventKind::RuntimeLifecycle,
+                            StoreEventScope::system("test.seed_event_budget"),
+                            99,
+                        )
+                        .with_plane("runtime_lifecycle")
+                        .with_record_key("seed"),
+                    )],
+                },
+                &[],
+            )
+            .expect("fill event budget to capacity");
+    }
     let before = platform
         .export_store_snapshot()
         .expect("snapshot before Soul budget rejection");
@@ -964,24 +981,25 @@ fn sqlite_large_store_verifies_exact_soul_authority_and_finds_a_missing_source()
     }
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)
-       INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))) FROM n",[]).unwrap();
+       INSERT INTO bm_kv(namespace,key,value_json,updated_seq) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))),0 FROM n",[]).unwrap();
     let before = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
     assert!(
         before.is_valid() && before.checked_json > 4100,
         "{before:?}"
     );
-    assert_eq!(db.execute("DELETE FROM bm_kv_rows WHERE rowid=(SELECT rowid FROM bm_kv WHERE namespace='subject_soul_scope_manifests' LIMIT 1)",[]).unwrap(),1);
+    assert_eq!(db.execute("DELETE FROM bm_kv WHERE rowid=(SELECT rowid FROM bm_kv WHERE namespace='subject_soul_scope_manifests' LIMIT 1)",[]).unwrap(),1);
     drop(db);
     let bytes = std::fs::read(&path).unwrap();
     let result = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
     assert!(
         !result.repaired
+            && !result.verification.is_valid()
             && result.verification.logical_complete
             && result
                 .verification
                 .findings
                 .iter()
-                .any(|f| !f.derived_index && f.row_id.is_some()),
+                .any(|f| !f.derived_index),
         "{result:?}"
     );
     assert!(
@@ -1027,10 +1045,13 @@ fn sqlite_reopen_preserves_reset_tombstone_and_no_terminated_raw_body() {
     let reopened_snapshot = reopened
         .export_store_snapshot()
         .expect("snapshot reopened reset closure");
-    assert!(reopened_snapshot.json_docs.iter().all(|document| !matches!(
-        document.namespace.as_str(),
-        "subject_soul_revision_materials" | "self_authored_core" | "core_revision_ledger"
-    )));
+    assert!(reopened_snapshot.json.iter().all(|(namespace, docs)| {
+        docs.is_empty()
+            || !matches!(
+                namespace.as_str(),
+                "subject_soul_revision_materials" | "self_authored_core" | "core_revision_ledger"
+            )
+    }));
     std::fs::remove_file(path).expect("remove sqlite fixture");
 }
 
@@ -1077,15 +1098,16 @@ fn sqlite_read_and_maintenance_reject_orphan_subject_soul_address() {
         (memory_space_id, subject_id, soul_id)
     };
 
-    let (engine, _) = support::open_sqlite_engine(&config).expect("open raw sqlite engine");
-    engine
-        .put_json_value(
-            "self_model",
-            "space:test/subject:agent-a/soul:soul-a/generation:1/self-model",
-            json!({"memory_space_id":space,"subject_id":subject,"soul_id":soul,"generation":1,"body":"orphan Subject Soul material"}),
-        )
-        .expect("inject orphan through nonproduction raw engine");
-    drop(engine);
+    {
+        let tamper = support::open_store(config.clone()).expect("open sqlite for tamper");
+        tamper
+            .tamper_json_document_for_nonproduction_harness(
+                "self_model",
+                "space:test/subject:agent-a/soul:soul-a/generation:1/self-model",
+                json!({"memory_space_id":space,"subject_id":subject,"soul_id":soul,"generation":1,"body":"orphan Subject Soul material"}),
+            )
+            .expect("inject orphan through nonproduction tamper helper");
+    }
 
     let before = std::fs::read(&root).unwrap();
     let platform =
@@ -1124,18 +1146,19 @@ fn sqlite_read_and_maintenance_reject_partial_subject_soul_roots() {
             .expect("commit founding Soul before corruption");
     }
 
-    let (engine, _) = support::open_sqlite_engine(&config).expect("open raw sqlite engine");
-    let manifest_keys = engine
-        .list_json_keys("subject_soul_scope_manifests")
-        .expect("list manifest keys");
-    assert_eq!(manifest_keys.len(), 1);
-    assert!(
-        engine
-            .delete_json_value("subject_soul_scope_manifests", &manifest_keys[0])
-            .expect("delete manifest root"),
-        "fixture must remove the manifest half of the root pair"
-    );
-    drop(engine);
+    {
+        let tamper = support::open_store(config.clone()).expect("open sqlite for tamper");
+        let manifests = tamper
+            .read_json_namespace_unchecked_for_nonproduction_harness("subject_soul_scope_manifests")
+            .expect("list manifest keys");
+        assert_eq!(manifests.len(), 1);
+        tamper
+            .delete_json_document_for_nonproduction_harness(
+                "subject_soul_scope_manifests",
+                &manifests[0].0,
+            )
+            .expect("delete manifest root");
+    }
 
     let before = std::fs::read(&path).unwrap();
     let platform =
@@ -1174,20 +1197,22 @@ fn sqlite_read_and_maintenance_reject_subject_soul_digest_corruption() {
             .expect("commit founding Soul before corruption");
     }
 
-    let (engine, _) = support::open_sqlite_engine(&config).expect("open raw sqlite engine");
-    let manifest_keys = engine
-        .list_json_keys("subject_soul_scope_manifests")
-        .expect("list manifest keys");
-    assert_eq!(manifest_keys.len(), 1);
-    let mut manifest = engine
-        .get_json_value("subject_soul_scope_manifests", &manifest_keys[0])
-        .expect("read manifest root")
-        .expect("manifest root exists");
-    manifest["closure_digest"] = json!("0".repeat(64));
-    engine
-        .put_json_value("subject_soul_scope_manifests", &manifest_keys[0], manifest)
-        .expect("inject digest-corrupt manifest through raw engine");
-    drop(engine);
+    {
+        let tamper = support::open_store(config.clone()).expect("open sqlite for tamper");
+        let manifests = tamper
+            .read_json_namespace_unchecked_for_nonproduction_harness("subject_soul_scope_manifests")
+            .expect("list manifest keys");
+        assert_eq!(manifests.len(), 1);
+        let (manifest_key, mut manifest) = manifests.into_iter().next().unwrap();
+        manifest["closure_digest"] = json!("0".repeat(64));
+        tamper
+            .tamper_json_document_for_nonproduction_harness(
+                "subject_soul_scope_manifests",
+                &manifest_key,
+                manifest,
+            )
+            .expect("inject digest-corrupt manifest through nonproduction tamper helper");
+    }
 
     let before = std::fs::read(&path).unwrap();
     let platform =

@@ -184,8 +184,8 @@ pub(crate) struct SqliteBackend {
     /// Outer maintenance gate: normal reads/writes take `.read()`; compaction takes `.write()`
     /// to drain and close all `ReadPool` and `writer` handles before atomic file replacement.
     lifecycle_gate: RwLock<()>,
-    writer: Mutex<Option<Connection>>,
     readers: ReadPool,
+    writer: Mutex<Option<Connection>>,
 }
 
 impl SqliteBackend {

@@ -66,25 +66,25 @@ fn capsule_archive_round_trip_preserves_identity_and_isolates_subjects() {
     .archive;
     let bytes = archive.to_verified_bytes().unwrap();
     let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let docs = wire["snapshot"]["json_docs"].as_array().unwrap();
+    let json_map = wire["snapshot"]["json"].as_object().unwrap();
     for (namespace, count) in [
         ("continuity_capsule", 2),
         ("continuity_capsule_scope_indexes", 1),
     ] {
-        let values = docs
-            .iter()
-            .filter(|doc| doc["namespace"] == namespace)
-            .collect::<Vec<_>>();
+        let values = json_map
+            .get(namespace)
+            .and_then(|v| v.as_object())
+            .expect("namespace map");
         assert_eq!(values.len(), count, "{namespace}");
         assert!(values
-            .iter()
-            .all(|doc| doc["value"]["mounted_subject_id"] == SUBJECT_A));
+            .values()
+            .all(|val| val["mounted_subject_id"] == SUBJECT_A));
     }
 
     let previous = STORE_SCHEMA_VERSION - 1;
     let mut previous_wire = wire;
     previous_wire["root"]["store_schema_version"] = previous.into();
-    previous_wire["snapshot"]["schema_manifest"]["schema_version"] = previous.into();
+    previous_wire["snapshot"]["schema_version"] = previous.into();
     let archive_file = dir.join("previous.archive");
     let original = serde_json::to_vec(&previous_wire).unwrap();
     std::fs::write(&archive_file, &original).unwrap();

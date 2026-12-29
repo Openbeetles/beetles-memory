@@ -4,6 +4,10 @@
 //! repair_sqlite, compact_sqlite}`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::Instant;
 
 use bm_core::budget::{GovernedStateRuntimeBudget, RuntimeBudgetReport};
 use bm_core::memory::{
@@ -19,20 +23,20 @@ use crate::runtime::procedural_store::verify::ProceduralDomainVerifier;
 use crate::runtime::recall_store::verify::RecallDomainVerifier;
 use crate::runtime::soul_store::keys::{
     relationship_source_revision_key, relationship_source_scope_key,
-    subject_soul_generation_tombstone_key, subject_soul_relationship_projection_key,
-    subject_soul_revision_material_key, subject_soul_scope_key,
-    RelationshipSourceDurableOperationResultV1, SubjectSoulDurableOperationResultV1,
-    RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE, RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE,
-    RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE, SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
-    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
-    SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE, SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
-    SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+    subject_global_soul_namespaces, subject_soul_generation_tombstone_key,
+    subject_soul_relationship_projection_key, subject_soul_revision_material_key,
+    subject_soul_scope_key, RelationshipSourceDurableOperationResultV1,
+    SubjectSoulDurableOperationResultV1, RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE,
+    RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE, RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
+    SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+    SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
+    SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE, SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
 };
 use crate::runtime::soul_store::read_snapshot::hydrate_existing_soul;
 use crate::runtime::subject_authority_store::verify_subject_authority_in_snapshot;
 use crate::runtime::transcript_store::maintenance::TranscriptDomainMaintenanceHook;
 use crate::storage::backend::{DomainMaintenanceHook, StorageSnapshot};
-use crate::storage::config::{open_runtime_budget_authority, StoreBackendConfig};
+use crate::storage::config::{open_runtime_budget_authority, StoreBackendConfig, StoreBackendKind};
 use crate::storage::error::{
     SqliteCompactionReport, SqliteRepairOutcome, SqliteVerificationFinding,
     SqliteVerificationReport,
@@ -95,6 +99,7 @@ fn verify_subject_soul_domain_in_snapshot(
     let mut referenced_materials = BTreeSet::new();
     let mut referenced_tombstones = BTreeSet::new();
     let mut referenced_projections = BTreeSet::new();
+    let mut referenced_layer_docs = BTreeSet::new();
 
     let all_keys: BTreeSet<&String> = heads.keys().chain(manifests.keys()).collect();
     for scope_key in all_keys {
@@ -163,6 +168,10 @@ fn verify_subject_soul_domain_in_snapshot(
                             SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE => {
                                 referenced_projections.insert(entry.physical_key.clone());
                             }
+                            ns if crate::storage::schema::is_subject_global_soul_namespace(ns) => {
+                                referenced_layer_docs
+                                    .insert((ns.to_string(), entry.physical_key.clone()));
+                            }
                             _ => {}
                         }
                     }
@@ -178,6 +187,15 @@ fn verify_subject_soul_domain_in_snapshot(
                     "subject_soul_closure_invalid",
                     SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
                 );
+            }
+        }
+    }
+
+    // Verify no orphan Subject Soul layer documents exist outside verified manifests.
+    for ns in subject_global_soul_namespaces() {
+        for (layer_key, _) in snap.list_json_prefix(ns, "")? {
+            if !referenced_layer_docs.contains(&(ns.to_string(), layer_key)) {
+                push_soul_finding(&mut findings, "orphan_subject_soul_layer_document", ns);
             }
         }
     }
@@ -477,6 +495,7 @@ impl ScopedStoragePlatform {
     pub(crate) fn verify_sqlite_offline(
         config: &StoreBackendConfig,
     ) -> Result<SqliteVerificationReport> {
+        let _mount_guard = acquire_sqlite_mount_guard(config)?;
         let hook = SdkDomainMaintenanceHook::for_config(config)?;
         MemoryStorage::verify_sqlite_offline(config, Some(&hook))
     }
@@ -488,5 +507,203 @@ impl ScopedStoragePlatform {
 
     pub(crate) fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
         self.storage.compact_sqlite()
+    }
+}
+
+#[derive(Default)]
+struct SqlitePathLeaseState {
+    active_mounts: usize,
+    maintenance_active: bool,
+}
+
+fn sqlite_lease_registry() -> &'static (Mutex<BTreeMap<PathBuf, SqlitePathLeaseState>>, Condvar) {
+    static REGISTRY: OnceLock<(Mutex<BTreeMap<PathBuf, SqlitePathLeaseState>>, Condvar)> =
+        OnceLock::new();
+    REGISTRY.get_or_init(|| (Mutex::new(BTreeMap::new()), Condvar::new()))
+}
+
+pub(crate) fn canonical_sqlite_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut normalized = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let mut cur = normalized.as_path();
+    let mut tail: Vec<OsString> = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        } else {
+            break;
+        }
+        cur = parent;
+    }
+    if let Ok(canon) = std::fs::canonicalize(cur) {
+        let mut out = canon;
+        for seg in tail.into_iter().rev() {
+            out.push(seg);
+        }
+        return out;
+    }
+    normalized
+}
+
+pub(crate) struct SqliteMountGuard {
+    key: PathBuf,
+}
+
+impl Drop for SqliteMountGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = sqlite_lease_registry();
+        if let Ok(mut map) = lock.lock() {
+            if let Some(state) = map.get_mut(&self.key) {
+                state.active_mounts = state.active_mounts.saturating_sub(1);
+                if state.active_mounts == 0 && !state.maintenance_active {
+                    map.remove(&self.key);
+                }
+            }
+            cv.notify_all();
+        }
+    }
+}
+
+pub(crate) struct SqliteMaintenanceGuard {
+    key: PathBuf,
+}
+
+impl Drop for SqliteMaintenanceGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = sqlite_lease_registry();
+        if let Ok(mut map) = lock.lock() {
+            if let Some(state) = map.get_mut(&self.key) {
+                state.maintenance_active = false;
+                if state.active_mounts == 0 {
+                    map.remove(&self.key);
+                }
+            }
+            cv.notify_all();
+        }
+    }
+}
+
+pub(crate) fn acquire_sqlite_mount_guard(
+    config: &StoreBackendConfig,
+) -> Result<Option<SqliteMountGuard>> {
+    if config.backend() != StoreBackendKind::Sqlite {
+        return Ok(None);
+    }
+    let Some(path) = config.data_path() else {
+        return Ok(None);
+    };
+    let key = canonical_sqlite_key(path);
+    let deadline = Instant::now().checked_add(config.lock_timeout());
+    let (lock, cv) = sqlite_lease_registry();
+    let mut map = lock
+        .lock()
+        .map_err(|_| Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned"))?;
+    loop {
+        if !map.get(&key).is_some_and(|s| s.maintenance_active) {
+            map.entry(key.clone()).or_default().active_mounts += 1;
+            return Ok(Some(SqliteMountGuard { key }));
+        }
+        match deadline {
+            None => {
+                map = cv.wait(map).map_err(|_| {
+                    Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                })?;
+            }
+            Some(dl) => {
+                let Some(rem) = dl.checked_duration_since(Instant::now()) else {
+                    return Err(Error::config_code(
+                        "storage_sqlite_maintenance",
+                        "sqlite_maintenance_busy",
+                    ));
+                };
+                let (guard, wait_res) = cv.wait_timeout(map, rem).map_err(|_| {
+                    Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                })?;
+                map = guard;
+                if wait_res.timed_out() && map.get(&key).is_some_and(|s| s.maintenance_active) {
+                    return Err(Error::config_code(
+                        "storage_sqlite_maintenance",
+                        "sqlite_maintenance_busy",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn acquire_sqlite_maintenance_guard(
+    config: &StoreBackendConfig,
+) -> Result<SqliteMaintenanceGuard> {
+    let path = config
+        .data_path()
+        .ok_or_else(|| Error::config_code("storage_maintenance", "sqlite_path_missing"))?;
+    let key = canonical_sqlite_key(path);
+    let deadline = Instant::now().checked_add(config.lock_timeout());
+    let (lock, cv) = sqlite_lease_registry();
+    let mut map = lock
+        .lock()
+        .map_err(|_| Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned"))?;
+    loop {
+        let busy = map
+            .get(&key)
+            .is_some_and(|s| s.active_mounts > 0 || s.maintenance_active);
+        if !busy {
+            map.entry(key.clone()).or_default().maintenance_active = true;
+            return Ok(SqliteMaintenanceGuard { key });
+        }
+        match deadline {
+            None => {
+                map = cv.wait(map).map_err(|_| {
+                    Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                })?;
+            }
+            Some(dl) => {
+                let Some(rem) = dl.checked_duration_since(Instant::now()) else {
+                    return Err(Error::config_code(
+                        "storage_sqlite_maintenance",
+                        "sqlite_maintenance_busy",
+                    ));
+                };
+                let (guard, wait_res) = cv.wait_timeout(map, rem).map_err(|_| {
+                    Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                })?;
+                map = guard;
+                if wait_res.timed_out()
+                    && map
+                        .get(&key)
+                        .is_some_and(|s| s.active_mounts > 0 || s.maintenance_active)
+                {
+                    return Err(Error::config_code(
+                        "storage_sqlite_maintenance",
+                        "sqlite_maintenance_busy",
+                    ));
+                }
+            }
+        }
     }
 }

@@ -3665,3 +3665,213 @@ fn snapshot_closure_rejects_cross_space_mismatched_and_stripped_long_term_transi
         "{err}"
     );
 }
+
+#[test]
+fn s4c2a_red_team_regressions_blob_keys_soul_orphans_and_sqlite_lease() {
+    use crate::runtime::scoped_adapters::maintenance_hook::canonical_sqlite_key;
+    use crate::runtime::transcript_store::maintenance::TranscriptDomainMaintenanceHook;
+    use crate::storage::backend::DomainMaintenanceHook;
+    use bm_core::memory::{
+        SubjectSoulLifecycleErrorKey, SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1,
+        SubjectSoulReadViewV1, TranscriptLifecycleRequest, TranscriptLifecycleTransition,
+    };
+
+    // 1. Forbidden legacy unscoped `skills` blob key blocked on BOTH `SkillStorage::write` & `import_store_snapshot`.
+    let p = open_in_memory_platform();
+    let write_err = p
+        .skill_storage()
+        .write("agent_tool_experience__legacy", b"{}")
+        .expect_err("SkillStorage::write must reject legacy agent_tool_experience blob key");
+    assert!(write_err.to_string().contains("forbidden"), "{write_err}");
+
+    let mut bad_blob_snap = p.export_store_snapshot().unwrap();
+    bad_blob_snap
+        .blobs
+        .entry("skills".to_string())
+        .or_default()
+        .insert("agent_tool_experience__legacy".to_string(), b"{}".to_vec());
+    let snap_err = p
+        .import_store_snapshot(&bad_blob_snap)
+        .expect_err("import_store_snapshot must reject legacy agent_tool_experience blob key");
+    assert!(snap_err.to_string().contains("forbidden"), "{snap_err}");
+
+    // 2. Orphan doc in one of the 6 newly covered SubjectGlobalSoul namespaces (`private_garden`)
+    //    must fail closed on BOTH read_verified_subject_soul AND SdkDomainMaintenanceHook::verify_domain.
+    p.tamper_json_document_for_nonproduction_harness(
+        "private_garden",
+        "space:pg/subject:u1/soul:soul:u1/orphan",
+        json!({
+            "memory_space_id": "space:pg",
+            "subject_id": "u1",
+            "soul_id": "soul:u1",
+            "body": "orphan private garden doc"
+        }),
+    )
+    .unwrap();
+    let budget = p.current_runtime_budget(current_unix_secs().max(1));
+    let soul_err = p
+        .soul_store()
+        .read_verified_subject_soul(
+            "space:pg",
+            "soul:u1",
+            &SubjectSoulReadRequestV1 {
+                target_subject_id: "u1".into(),
+                selector: SubjectSoulReadSelectorV1::Current,
+                view: SubjectSoulReadViewV1::OperatorSafe,
+            },
+            &budget,
+        )
+        .expect_err("orphan private_garden doc must fail closed");
+    assert_eq!(
+        soul_err.lifecycle_error_key(),
+        SubjectSoulLifecycleErrorKey::RepairRequired
+    );
+    let findings = p
+        .storage()
+        .with_snapshot(|snap| p.domain_maintenance_hook().verify_domain(snap))
+        .unwrap();
+    assert!(
+        findings.iter().any(|f| {
+            f.stage == "orphan_subject_soul_layer_document"
+                && f.namespace.as_deref() == Some("private_garden")
+        }),
+        "{findings:?}"
+    );
+
+    // 3. `canonical_sqlite_key` matches before vs after creating nested directories,
+    //    and `verify_sqlite_offline` serializes against `acquire_sqlite_maintenance_guard`.
+    let base = std::env::temp_dir().join(format!(
+        "bm-s4c2a-lease-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let nested_db = base.join("a").join("b").join("memory.sqlite3");
+    let before_create = canonical_sqlite_key(&nested_db);
+    std::fs::create_dir_all(nested_db.parent().unwrap()).unwrap();
+    std::fs::write(&nested_db, b"").unwrap();
+    let after_create = canonical_sqlite_key(&nested_db);
+    assert_eq!(before_create, after_create);
+    #[cfg(feature = "sqlite-store")]
+    {
+        use crate::runtime::scoped_adapters::maintenance_hook::acquire_sqlite_maintenance_guard;
+
+        let cfg = StoreBackendConfig::sqlite(
+            &nested_db,
+            bm_core::feature_gate::ProfileId::ServerLinuxDevFull,
+        )
+        .unwrap()
+        .with_lock_timeout(std::time::Duration::ZERO);
+        let _maint = acquire_sqlite_maintenance_guard(&cfg).unwrap();
+        let verify_err = ScopedStoragePlatform::verify_sqlite_offline(&cfg)
+            .expect_err("verify_sqlite_offline must yield sqlite_maintenance_busy under maint");
+        assert!(
+            verify_err.to_string().contains("sqlite_maintenance_busy"),
+            "{verify_err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+
+    // 4. TranscriptDomainMaintenanceHook flags BOTH non-array corrupted `session` under RawDeleted
+    //    AND dangling `ConversationTranscriptAuxManifest` entries whose target attr was deleted.
+    let tp = open_in_memory_platform();
+    let now = current_unix_secs().max(1_700_000_000);
+    let key = ConversationKey::new("space-tx", "cli", "conv-rt").unwrap();
+    let intent = sample_turn_intent(
+        "space-tx",
+        "subject:a",
+        "cli",
+        "conv-rt",
+        "t1",
+        1,
+        "hi",
+        now,
+    );
+    ConversationTranscriptStore::append_turn_intent(&tp, &intent).unwrap();
+    let attr = TranscriptAttrEnvelope {
+        attr_id: "attr-rt".into(),
+        target: TranscriptAttrTarget {
+            key: key.clone(),
+            scope: TranscriptAttrScope::Turn,
+            turn_id: "t1".into(),
+            message_id: None,
+        },
+        key: "host.ui.pin".into(),
+        value_kind: TranscriptAttrValueKind::JsonObject,
+        schema_ref: None,
+        value: json!({"pinned": true}),
+        visibility: HostRefVisibility::HostUi,
+        source: TranscriptAttrSource {
+            writer: "subject:a".into(),
+            source_kind: TranscriptAttrSourceKind::HostReported,
+            written_at: now + 1,
+            audit_reason: "pin".into(),
+        },
+        governance: TranscriptAttrGovernance {
+            max_value_bytes: 1024,
+            redaction_policy: TranscriptAttrRedactionPolicy::FollowTranscript,
+            export_allowed: false,
+        },
+        links: Vec::new(),
+        created_at: now + 1,
+        updated_at: now + 1,
+    };
+    ConversationTranscriptStore::upsert_transcript_attrs(&tp, &key, "subject:a", &[attr]).unwrap();
+    let attr_keys = tp
+        .read_json_namespace_unchecked_for_nonproduction_harness("conversation_transcript_attr")
+        .unwrap();
+    assert_eq!(attr_keys.len(), 1);
+    tp.delete_json_document_for_nonproduction_harness(
+        "conversation_transcript_attr",
+        &attr_keys[0].0,
+    )
+    .unwrap();
+    let aux_findings = tp
+        .storage()
+        .with_snapshot(|snap| TranscriptDomainMaintenanceHook.verify_domain(snap))
+        .unwrap();
+    assert!(
+        aux_findings.iter().any(|f| {
+            f.stage == "conversation_transcript_query_closure"
+                && f.namespace.as_deref() == Some("conversation_transcript_aux_manifests")
+        }),
+        "{aux_findings:?}"
+    );
+    ConversationTranscriptStore::apply_lifecycle_request(
+        &tp,
+        "subject:a",
+        &TranscriptLifecycleRequest {
+            key,
+            turn_id: Some("t1".into()),
+            transition: TranscriptLifecycleTransition::DeleteRaw,
+            reason: "erase".into(),
+            requested_by: "subject:a".into(),
+            requested_at: now + 2,
+        },
+    )
+    .unwrap();
+    let mut overlay = super::overlay_snapshot::OverlayState::default();
+    overlay.json.insert(
+        ("session".to_string(), intent.record.session_chat_id.clone()),
+        Some(json!({"corrupt": 1})),
+    );
+    let sess_findings = tp
+        .storage()
+        .with_snapshot(|snap| {
+            let view = super::overlay_snapshot::OverlaySnapshot {
+                base: snap,
+                base_generation: snap.generation()?,
+                overlay: overlay.clone(),
+            };
+            TranscriptDomainMaintenanceHook.verify_domain(&view)
+        })
+        .unwrap();
+    assert!(
+        sess_findings.iter().any(|f| {
+            f.stage == "erased_transcript_session_retained"
+                && f.namespace.as_deref() == Some("session")
+        }),
+        "{sess_findings:?}"
+    );
+}

@@ -5,19 +5,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use bm_core::budget::TranscriptGovernanceBudget;
 use bm_core::feature_gate::ProfileId;
 use bm_core::memory::{
-    ConversationCatalogHead, ConversationKey, TranscriptReplayView, TranscriptTurnHeader,
+    ConversationCatalogHead, ConversationKey, TranscriptLifecycleState, TranscriptReplayView,
+    TranscriptTurnHeader,
 };
 use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::runtime::recall_store::index::{
-    decode_typed_recall_index, ConversationRecallManifest, ConversationTranscriptPageIndex,
-    TypedRecallIndex,
+    decode_typed_recall_index, ConversationRecallManifest, ConversationTranscriptAuxManifest,
+    ConversationTranscriptPageIndex, RecallIndexAddress, RecallIndexAddressKind, TypedRecallIndex,
 };
 use crate::storage::backend::{DomainMaintenanceHook, StorageSnapshot};
 use crate::storage::error::SqliteVerificationFinding;
 use crate::storage::schema::{
-    CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
     CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, MESSAGE_INDEX_NAMESPACE,
     TRANSCRIPT_CATALOG_HEAD_NAMESPACE, TRANSCRIPT_CATALOG_STATE_NAMESPACE,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
@@ -429,6 +431,92 @@ impl TranscriptDomainMaintenanceHook {
                 MESSAGE_INDEX_NAMESPACE,
                 true,
             ));
+        }
+
+        // Verify bidirectional per-turn aux manifest membership for attrs and derived memory refs.
+        let mut aux_targets: BTreeSet<(String, String)> = BTreeSet::new();
+        for (aux_key, raw) in
+            snap.list_json_prefix(ConversationTranscriptAuxManifest::NAMESPACE, "")?
+        {
+            match decode_typed_recall_index::<ConversationTranscriptAuxManifest>(&aux_key, raw) {
+                Ok(aux) => {
+                    for entry in aux.entries() {
+                        aux_targets.insert((entry.namespace.clone(), entry.key.clone()));
+                        let valid_target = entry.kind == RecallIndexAddressKind::Json
+                            && snap
+                                .get_json(&entry.namespace, &entry.key)?
+                                .and_then(|doc| {
+                                    RecallIndexAddress::json(
+                                        &entry.namespace,
+                                        &entry.key,
+                                        entry.revision,
+                                        entry.updated_at,
+                                        &doc,
+                                    )
+                                    .ok()
+                                })
+                                .is_some_and(|expected| {
+                                    expected.content_sha256 == entry.content_sha256
+                                });
+                        if !valid_target {
+                            findings.push(finding(
+                                "conversation_transcript_query_closure",
+                                ConversationTranscriptAuxManifest::NAMESPACE,
+                                false,
+                            ));
+                        }
+                    }
+                }
+                Err(_) => findings.push(finding(
+                    "conversation_transcript_query_closure",
+                    ConversationTranscriptAuxManifest::NAMESPACE,
+                    false,
+                )),
+            }
+        }
+        for aux_ns in [
+            CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE,
+            CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE,
+        ] {
+            for key in list_all_keys(snap, aux_ns)? {
+                if !aux_targets.contains(&(aux_ns.to_string(), key)) {
+                    findings.push(finding(
+                        "conversation_transcript_query_closure",
+                        aux_ns,
+                        false,
+                    ));
+                }
+            }
+        }
+
+        // Verify raw-deleted conversations do not retain stale legacy `session` projections.
+        let mut erased_session_chats: BTreeSet<&str> = BTreeSet::new();
+        let mut active_session_chats: BTreeSet<&str> = BTreeSet::new();
+        for hdr in &settled_headers {
+            let chat_id = hdr.session_chat_id();
+            if chat_id.is_empty() {
+                continue;
+            }
+            if hdr.lifecycle_state == TranscriptLifecycleState::RawDeleted {
+                erased_session_chats.insert(chat_id);
+            } else {
+                active_session_chats.insert(chat_id);
+            }
+        }
+        for chat_id in erased_session_chats {
+            if active_session_chats.contains(chat_id) {
+                continue;
+            }
+            if snap
+                .get_json("session", chat_id)?
+                .is_some_and(|v| !matches!(v, Value::Array(arr) if arr.is_empty()))
+            {
+                findings.push(finding(
+                    "erased_transcript_session_retained",
+                    "session",
+                    false,
+                ));
+            }
         }
 
         Ok(findings)

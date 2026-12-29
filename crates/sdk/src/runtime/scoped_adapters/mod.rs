@@ -231,6 +231,7 @@ pub struct ScopedStoragePlatform {
     pub(crate) learning_wake_registry: Arc<LearningWakeRegistry>,
     pub(crate) governance_current_binding: Arc<Mutex<Option<PostTurnGovernanceExecutionBindingV1>>>,
     pub(crate) mount_cursor_seed: Arc<MountCursorSeed>,
+    _sqlite_mount_guard: Option<Arc<maintenance_hook::SqliteMountGuard>>,
 }
 
 impl ScopedStoragePlatform {
@@ -242,6 +243,8 @@ impl ScopedStoragePlatform {
         config: StoreBackendConfig,
         firmware_probe: Option<Arc<dyn RuntimeResourceProbe>>,
     ) -> Result<Self> {
+        let sqlite_mount_guard =
+            maintenance_hook::acquire_sqlite_mount_guard(&config)?.map(Arc::new);
         let storage = MemoryStorage::open_with_firmware_resource_probe(config, firmware_probe)?;
         if storage.config().backend() == StoreBackendKind::InMemory
             && storage
@@ -254,10 +257,18 @@ impl ScopedStoragePlatform {
                 "in-memory store requires measured volatile memory headroom",
             ));
         }
-        Self::from_storage(storage)
+        Self::from_storage_with_guard(storage, sqlite_mount_guard)
     }
 
     pub(crate) fn from_storage(storage: MemoryStorage) -> Result<Self> {
+        let guard = maintenance_hook::acquire_sqlite_mount_guard(storage.config())?.map(Arc::new);
+        Self::from_storage_with_guard(storage, guard)
+    }
+
+    fn from_storage_with_guard(
+        storage: MemoryStorage,
+        sqlite_mount_guard: Option<Arc<maintenance_hook::SqliteMountGuard>>,
+    ) -> Result<Self> {
         let event_scope = storage.config().event_scope().clone();
         Ok(Self {
             storage,
@@ -267,6 +278,7 @@ impl ScopedStoragePlatform {
             learning_wake_registry: Arc::new(LearningWakeRegistry::default()),
             governance_current_binding: Arc::new(Mutex::new(None)),
             mount_cursor_seed: Arc::new(MountCursorSeed::new()?),
+            _sqlite_mount_guard: sqlite_mount_guard,
         })
     }
 
@@ -515,6 +527,7 @@ impl ScopedStoragePlatform {
     }
 
     pub(crate) fn blob_put(&self, namespace: &str, key: &str, bytes: &[u8]) -> Result<()> {
+        json_admission::validate_blob_admission_key(namespace, key, "scoped_adapter_blob_put")?;
         let content_hash = stable_hash_bytes_hex(bytes);
         let event = MemoryStoreEvent::new(
             next_event_id("put-blob"),

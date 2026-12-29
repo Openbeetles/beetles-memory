@@ -164,6 +164,12 @@ impl ScopedStoragePlatform {
             &budget,
         ))
     }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub fn refresh_runtime_resource_snapshot_for_nonproduction_harness(&self) -> Result<()> {
+        self.refresh_runtime_resource_snapshot(current_unix_secs().max(1))
+            .map(|_| ())
+    }
     /// Overwrites a raw JSON document for fault-injection and corruption-detection tests.
     pub fn tamper_json_document_for_nonproduction_harness(
         &self,

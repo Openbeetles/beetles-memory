@@ -521,6 +521,7 @@ impl ScopedStoragePlatform {
             learning_wake_registry: Arc::default(),
             governance_current_binding: Arc::clone(&self.governance_current_binding),
             mount_cursor_seed: Arc::clone(&self.mount_cursor_seed),
+            _sqlite_mount_guard: self._sqlite_mount_guard.clone(),
         };
 
         let output = plan(child)?;

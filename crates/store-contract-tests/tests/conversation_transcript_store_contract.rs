@@ -393,15 +393,12 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .as_secs();
     let mut snapshot = platform.export_store_snapshot().unwrap();
     let keyring = snapshot
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == "conversation_transcript_query_keyring_private")
+        .json
+        .get_mut("conversation_transcript_query_keyring_private")
+        .and_then(|docs| docs.values_mut().next())
         .expect("private keyring owner");
-    let old_key_id = keyring.value["current"]["key_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    keyring.value["current"]["expires_at"] = json!(now + 604_800);
+    let old_key_id = keyring["current"]["key_id"].as_str().unwrap().to_string();
+    keyring["current"]["expires_at"] = json!(now + 604_800);
     platform.import_store_snapshot(&snapshot).unwrap();
 
     let historical = store
@@ -420,15 +417,15 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
     assert_eq!(historical.turns[0].sequence, 1);
     let mut rotated = platform.export_store_snapshot().unwrap();
     let keyring = rotated
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == "conversation_transcript_query_keyring_private")
+        .json
+        .get_mut("conversation_transcript_query_keyring_private")
+        .and_then(|docs| docs.values_mut().next())
         .expect("rotated keyring owner");
-    assert_ne!(keyring.value["current"]["key_id"], json!(old_key_id));
-    assert_eq!(keyring.value["previous"]["key_id"], json!(old_key_id));
+    assert_ne!(keyring["current"]["key_id"], json!(old_key_id));
+    assert_eq!(keyring["previous"]["key_id"], json!(old_key_id));
 
-    keyring.value["previous"]["created_at"] = json!(1);
-    keyring.value["previous"]["expires_at"] = json!(2);
+    keyring["previous"]["created_at"] = json!(1);
+    keyring["previous"]["expires_at"] = json!(2);
     platform.import_store_snapshot(&rotated).unwrap();
     store
         .query_transcript_timeline(
@@ -445,11 +442,11 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .unwrap();
     let pruned = platform.export_store_snapshot().unwrap();
     let keyring = pruned
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_transcript_query_keyring_private")
+        .json
+        .get("conversation_transcript_query_keyring_private")
+        .and_then(|docs| docs.values().next())
         .expect("pruned keyring owner");
-    assert!(keyring.value["previous"].is_null());
+    assert!(keyring["previous"].is_null());
     assert!(store
         .query_transcript_timeline(
             "subject-store",
@@ -1245,18 +1242,18 @@ fn conversation_manifest_isolates_identical_conversation_and_turn_ids_by_subject
 
     let snapshot = platform.export_store_snapshot().unwrap();
     let manifests = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "conversation_recall_manifests")
-        .collect::<Vec<_>>();
+        .json
+        .get("conversation_recall_manifests")
+        .map(|docs| docs.iter().collect::<Vec<_>>())
+        .unwrap_or_default();
     assert_eq!(manifests.len(), 2);
     assert!(manifests
         .iter()
-        .any(|doc| doc.value["mounted_subject_id"] == json!("subject-a")));
+        .any(|(_, value)| value["mounted_subject_id"] == json!("subject-a")));
     assert!(manifests
         .iter()
-        .any(|doc| doc.value["mounted_subject_id"] == json!("subject-b")));
-    assert_ne!(manifests[0].key, manifests[1].key);
+        .any(|(_, value)| value["mounted_subject_id"] == json!("subject-b")));
+    assert_ne!(manifests[0].0, manifests[1].0);
 }
 
 #[test]
@@ -1283,19 +1280,18 @@ fn transcript_append_materializes_bounded_head_and_pages() {
 
     let snapshot = platform.export_store_snapshot().unwrap();
     let head = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_recall_manifests")
+        .json
+        .get("conversation_recall_manifests")
+        .and_then(|docs| docs.values().next())
         .expect("typed conversation transcript head");
-    assert_eq!(head.value["turn_count"], json!(65));
-    assert_eq!(head.value["last_sequence"], json!(65));
-    assert_eq!(head.value["page_count"], json!(2));
+    assert_eq!(head["turn_count"], json!(65));
+    assert_eq!(head["last_sequence"], json!(65));
+    assert_eq!(head["page_count"], json!(2));
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "conversation_transcript_pages")
-            .count(),
+            .json
+            .get("conversation_transcript_pages")
+            .map_or(0, |docs| docs.len()),
         2
     );
 }
@@ -1355,18 +1351,15 @@ fn transcript_tail_and_forward_page_do_not_read_unrelated_history_pages() {
         record.sequence = sequence;
         store.append_turn(&record).unwrap();
     }
-    let first_doc = platform
+    let (first_key, mut corrupt) = platform
         .export_store_snapshot()
         .unwrap()
-        .json_docs
+        .json
+        .remove("conversation_transcript_turn")
         .into_iter()
-        .find(|doc| {
-            doc.namespace == "conversation_transcript_turn"
-                && doc.value["turn_id"] == json!("turn-0001")
-        })
+        .flatten()
+        .find(|(_, value)| value["turn_id"] == json!("turn-0001"))
         .expect("first transcript owner");
-    let first_key = first_doc.key;
-    let mut corrupt = first_doc.value;
     corrupt["mounted_subject_id"] = json!("wrong-subject");
     platform
         .tamper_json_document_for_nonproduction_harness(
@@ -1461,36 +1454,36 @@ fn transcript_per_turn_aux_scales_with_one_thousand_turns() {
         .unwrap();
     let snapshot = platform.export_store_snapshot().unwrap();
     let head = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_recall_manifests")
+        .json
+        .get("conversation_recall_manifests")
+        .and_then(|docs| docs.values().next())
         .expect("bounded conversation head");
-    assert_eq!(head.value["turn_count"], json!(1_000));
-    assert_eq!(head.value["page_count"], json!(16));
-    assert!(head.value.get("entries").is_none());
+    assert_eq!(head["turn_count"], json!(1_000));
+    assert_eq!(head["page_count"], json!(16));
+    assert!(head.get("entries").is_none());
     assert!(
-        serde_json::to_vec(&head.value).unwrap().len() < 1_024,
+        serde_json::to_vec(head).unwrap().len() < 1_024,
         "conversation head must stay constant-size"
     );
     let pages = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "conversation_transcript_pages")
-        .collect::<Vec<_>>();
+        .json
+        .get("conversation_transcript_pages")
+        .map(|docs| docs.values().collect::<Vec<_>>())
+        .unwrap_or_default();
     assert_eq!(pages.len(), 16);
     assert!(pages.iter().all(|page| {
-        page.value["entries"]
+        page["entries"]
             .as_array()
             .is_some_and(|entries| !entries.is_empty() && entries.len() <= 64)
     }));
     let aux = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "conversation_transcript_aux_manifests")
-        .collect::<Vec<_>>();
+        .json
+        .get("conversation_transcript_aux_manifests")
+        .map(|docs| docs.values().collect::<Vec<_>>())
+        .unwrap_or_default();
     assert_eq!(aux.len(), 1_000);
     assert!(aux.iter().all(|manifest| {
-        manifest.value["entries"]
+        manifest["entries"]
             .as_array()
             .is_some_and(|entries| entries.len() == 2)
     }));
@@ -1545,11 +1538,11 @@ fn conversation_manifest_identity_tampering_fails_closed() {
 
     let mut snapshot = platform.export_store_snapshot().unwrap();
     let manifest = snapshot
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == "conversation_recall_manifests")
+        .json
+        .get_mut("conversation_recall_manifests")
+        .and_then(|docs| docs.values_mut().next())
         .expect("conversation manifest");
-    manifest.value["mounted_subject_id"] = json!("subject-b");
+    manifest["mounted_subject_id"] = json!("subject-b");
 
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -1649,13 +1642,13 @@ fn store_replay_fails_closed_while_repair_reports_corrupt_transcript_attr_record
         .unwrap();
 
     let snapshot = platform.export_store_snapshot().unwrap();
-    let attr_doc = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_transcript_attr")
+    let (attr_key, attr_val) = snapshot
+        .json
+        .get("conversation_transcript_attr")
+        .and_then(|docs| docs.iter().next())
         .expect("indexed transcript attr owner");
-    let attr_key = attr_doc.key.clone();
-    let mut corrupt_attr = attr_doc.value.clone();
+    let attr_key = attr_key.clone();
+    let mut corrupt_attr = attr_val.clone();
     corrupt_attr["visibility"] = json!("not_a_visibility");
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -2022,14 +2015,14 @@ fn transcript_write_events_preserve_memory_space_scope_and_record_key() {
     assert!(event.record_key.contains("space-store"));
     assert!(event.record_key.contains("conversation-store"));
     let snapshot = platform.export_store_snapshot().unwrap();
-    let transcript_doc = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_transcript_turn")
+    let (transcript_key, transcript_val) = snapshot
+        .json
+        .get("conversation_transcript_turn")
+        .and_then(|docs| docs.iter().next())
         .expect("transcript owner in snapshot");
-    assert_eq!(event.record_key, transcript_doc.key);
+    assert_eq!(event.record_key, *transcript_key);
     let persisted: bm_core::memory::TranscriptTurnHeader =
-        serde_json::from_value(transcript_doc.value.clone()).expect("typed transcript owner");
+        serde_json::from_value(transcript_val.clone()).expect("typed transcript owner");
     assert_eq!(persisted.turn_id, "turn-1");
 }
 
@@ -2154,17 +2147,17 @@ fn snapshot_export_import_carries_conversation_transcript_namespace() {
 
     let snapshot = source.export_store_snapshot().unwrap();
     assert!(snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "conversation_transcript_turn"));
+        .json
+        .get("conversation_transcript_turn")
+        .is_some_and(|docs| !docs.is_empty()));
     assert!(snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "conversation_transcript_attr"));
+        .json
+        .get("conversation_transcript_attr")
+        .is_some_and(|docs| !docs.is_empty()));
     assert!(snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "conversation_transcript_derived_ref"));
+        .json
+        .get("conversation_transcript_derived_ref")
+        .is_some_and(|docs| !docs.is_empty()));
 
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -2223,16 +2216,24 @@ fn sqlite_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
         .unwrap();
 
     let snapshot = source.export_store_snapshot().unwrap();
-    assert!(snapshot.json_docs.iter().any(|doc| {
-        doc.namespace == "conversation_transcript_turn"
-            && serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(doc.value.clone())
+    assert!(snapshot
+        .json
+        .get("conversation_transcript_turn")
+        .into_iter()
+        .flatten()
+        .any(|(_, value)| {
+            serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(value.clone())
                 .is_ok_and(|turn| turn.key == key && turn.turn_id == "turn-long-sqlite-snapshot")
-    }));
-    assert!(snapshot.json_docs.iter().any(|doc| {
-        doc.namespace == "conversation_transcript_attr"
-            && serde_json::from_value::<TranscriptAttrEnvelope>(doc.value.clone())
+        }));
+    assert!(snapshot
+        .json
+        .get("conversation_transcript_attr")
+        .into_iter()
+        .flatten()
+        .any(|(_, value)| {
+            serde_json::from_value::<TranscriptAttrEnvelope>(value.clone())
                 .is_ok_and(|attr| attr.target.key == key)
-    }));
+        }));
 
     let target = support::open_store(
         StoreBackendConfig::sqlite(
@@ -2322,7 +2323,12 @@ fn independent_persistent_platforms_conflict_then_explicitly_replan_transcript_a
         assert_eq!(conflicted.len(), 1, "backend={backend}");
         assert_eq!(
             conflicted[0].1.stage(),
-            "memory_write_transaction_precondition_failed",
+            "storage_transaction",
+            "backend={backend}: {}",
+            conflicted[0].1
+        );
+        assert!(
+            conflicted[0].1.to_string().contains("precondition"),
             "backend={backend}: {}",
             conflicted[0].1
         );
@@ -2493,31 +2499,28 @@ fn sqlite_store_rejects_unsupported_schemas_without_mutation() {
         }
         {
             let connection = rusqlite::Connection::open(&path).unwrap();
-            let raw: String = connection
-                .query_row("SELECT manifest_json FROM bm_schema", [], |row| row.get(0))
-                .unwrap();
-            let mut manifest: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            manifest["schema_id"] = json!(schema_id);
-            manifest["schema_version"] = json!(version);
-            connection.execute("DELETE FROM bm_schema", []).unwrap();
             connection
-            .execute(
-                "INSERT INTO bm_schema(schema_id, schema_version, physical_store_id, manifest_json)
-                 SELECT ?1, ?2, store_id, ?3 FROM bm_store_root WHERE singleton=1",
-                rusqlite::params![
-                    schema_id,
-                    version,
-                    serde_json::to_string(&manifest).unwrap()
-                ],
-            )
-            .unwrap();
+                .execute(
+                    "UPDATE bm_meta SET schema_id = ?1, schema_version = ?2 WHERE id = 1",
+                    rusqlite::params![schema_id, version],
+                )
+                .unwrap();
+            connection
+                .pragma_update(None, "user_version", version)
+                .unwrap();
         }
         let before = sqlite_tree_bytes(&root);
         let error = match support::open_store(config) {
-            Ok(_) => panic!("v17 clean break must reject SQLite schema {schema_id}"),
+            Ok(_) => panic!("v37 clean break must reject SQLite schema {schema_id}"),
             Err(error) => error,
         };
-        assert_eq!(error.stage(), "store_rebuild_required", "{schema_id}");
+        assert_eq!(error.stage(), "storage_sqlite_open", "{schema_id}: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported_store_schema_version"),
+            "{schema_id}: {error}"
+        );
         assert_eq!(sqlite_tree_bytes(&root), before, "{schema_id}");
     }
 }
@@ -2540,7 +2543,7 @@ fn sqlite_clean_reopen_defers_missing_catalog_row_to_query_and_offline_verify() 
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
             .execute(
-                "DELETE FROM bm_kv_rows WHERE namespace = 'conversation_catalog_heads'",
+                "DELETE FROM bm_kv WHERE namespace = 'conversation_catalog_heads'",
                 [],
             )
             .unwrap();
@@ -2569,8 +2572,8 @@ fn sqlite_clean_reopen_defers_missing_catalog_row_to_query_and_offline_verify() 
         ),
         "{verify:?}"
     );
-    assert_eq!(sqlite_tree_bytes(&root), before);
     drop(store);
+    assert_eq!(sqlite_tree_bytes(&root), before);
     let repaired = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
     assert!(
         repaired.repaired && repaired.verification.is_valid(),
@@ -2611,7 +2614,7 @@ fn sqlite_repair_preserves_the_original_when_a_transcript_authority_page_is_miss
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.execute(
-                "DELETE FROM bm_kv_rows WHERE namespace='conversation_transcript_pages'",
+                "DELETE FROM bm_kv WHERE namespace='conversation_transcript_pages'",
                 []
             )
             .unwrap(),
@@ -2619,15 +2622,22 @@ fn sqlite_repair_preserves_the_original_when_a_transcript_authority_page_is_miss
         );
         assert_eq!(
             db.execute(
-                "DELETE FROM bm_kv_rows WHERE namespace='conversation_catalog_heads'",
+                "DELETE FROM bm_kv WHERE namespace='conversation_catalog_heads'",
                 []
             )
             .unwrap(),
             1
         );
         if over_budget {
-            db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12)
-                INSERT INTO bm_blob(namespace,key,value_blob) SELECT 'state_fs', printf('slice-%d',i), zeroblob(262144) FROM n", []).unwrap();
+            use sha2::Digest;
+            let zero_digest = sha2::Sha256::digest(vec![0u8; 262_144]).to_vec();
+            db.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12)
+                 INSERT INTO bm_blobs(namespace,key,value_blob,sha256,byte_len)
+                 SELECT 'state_fs', printf('slice-%d',i), zeroblob(262144), ?1, 262144 FROM n",
+                rusqlite::params![zero_digest],
+            )
+            .unwrap();
         }
         drop(db);
         let before = sqlite_tree_bytes(&root);
@@ -2638,11 +2648,11 @@ fn sqlite_repair_preserves_the_original_when_a_transcript_authority_page_is_miss
         );
         assert!(result.verification.logical_complete, "{result:?}");
         assert!(
-            result
-                .verification
-                .findings
-                .iter()
-                .any(|f| f.stage == "conversation_transcript_page" && !f.derived_index),
+            result.verification.findings.iter().any(|f| {
+                (f.stage == "invalid_transcript_page_closure"
+                    || f.stage == "orphan_or_missing_transcript_page")
+                    && !f.derived_index
+            }),
             "{result:?}"
         );
         assert!(

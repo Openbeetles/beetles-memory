@@ -219,12 +219,7 @@ fn namespace_docs(
     snapshot: &StoreSnapshot,
     namespace: &str,
 ) -> BTreeMap<String, serde_json::Value> {
-    snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == namespace)
-        .map(|doc| (doc.key.clone(), doc.value.clone()))
-        .collect()
+    snapshot.json.get(namespace).cloned().unwrap_or_default()
 }
 
 fn assert_runtime_owner_preserved(before: &StoreSnapshot, after: &StoreSnapshot) {
@@ -276,14 +271,14 @@ fn runtime_skill_docs(
     owning_scope: &RuntimeSkillOwningScope,
 ) -> BTreeMap<String, serde_json::Value> {
     snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "runtime_skill_records")
-        .filter_map(|doc| {
-            let record =
-                serde_json::from_value::<RuntimeSkillOwnerRecord>(doc.value.clone()).ok()?;
+        .json
+        .get("runtime_skill_records")
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let record = serde_json::from_value::<RuntimeSkillOwnerRecord>(value.clone()).ok()?;
             (record.memory_space_id == MEMORY_SPACE_ID && &record.owning_scope == owning_scope)
-                .then(|| (doc.key.clone(), doc.value.clone()))
+                .then(|| (key.clone(), value.clone()))
         })
         .collect()
 }
@@ -363,10 +358,13 @@ fn subject_global_soul_docs(
     snapshot: &StoreSnapshot,
 ) -> BTreeMap<(String, String), serde_json::Value> {
     snapshot
-        .json_docs
+        .json
         .iter()
-        .filter(|doc| SUBJECT_GLOBAL_SOUL_NAMESPACES.contains(&doc.namespace.as_str()))
-        .map(|doc| ((doc.namespace.clone(), doc.key.clone()), doc.value.clone()))
+        .filter(|(ns, _)| SUBJECT_GLOBAL_SOUL_NAMESPACES.contains(&ns.as_str()))
+        .flat_map(|(ns, docs)| {
+            docs.iter()
+                .map(move |(key, value)| ((ns.clone(), key.clone()), value.clone()))
+        })
         .collect()
 }
 
@@ -374,32 +372,34 @@ fn subject_soul_mor_docs(
     snapshot: &StoreSnapshot,
 ) -> BTreeMap<(String, String), serde_json::Value> {
     snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| {
-            let operation_kind = match doc.namespace.as_str() {
-                "memory_mutation_receipts" => {
-                    serde_json::from_value::<MemoryMutationReceipt>(doc.value.clone())
-                        .ok()
-                        .map(|receipt| receipt.identity.operation_kind())
-                }
-                _ => None,
-            };
-            operation_kind.is_some_and(|kind| {
-                matches!(
-                    kind,
-                    MemoryMutationOperationKind::SoulEvidence
-                        | MemoryMutationOperationKind::SoulProvision
-                        | MemoryMutationOperationKind::SoulRevision
-                        | MemoryMutationOperationKind::SoulArchive
-                        | MemoryMutationOperationKind::SoulRestore
-                        | MemoryMutationOperationKind::SoulReset
-                        | MemoryMutationOperationKind::SoulReseed
-                        | MemoryMutationOperationKind::SoulDelete
-                )
-            })
+        .json
+        .get("memory_mutation_receipts")
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| {
+            serde_json::from_value::<MemoryMutationReceipt>((*value).clone())
+                .ok()
+                .map(|receipt| receipt.identity.operation_kind())
+                .is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        MemoryMutationOperationKind::SoulEvidence
+                            | MemoryMutationOperationKind::SoulProvision
+                            | MemoryMutationOperationKind::SoulRevision
+                            | MemoryMutationOperationKind::SoulArchive
+                            | MemoryMutationOperationKind::SoulRestore
+                            | MemoryMutationOperationKind::SoulReset
+                            | MemoryMutationOperationKind::SoulReseed
+                            | MemoryMutationOperationKind::SoulDelete
+                    )
+                })
         })
-        .map(|doc| ((doc.namespace.clone(), doc.key.clone()), doc.value.clone()))
+        .map(|(key, value)| {
+            (
+                ("memory_mutation_receipts".to_string(), key.clone()),
+                value.clone(),
+            )
+        })
         .collect()
 }
 

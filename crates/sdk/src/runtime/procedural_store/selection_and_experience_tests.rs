@@ -1169,7 +1169,7 @@ fn terminal_commitment_cannot_be_resurrected_or_rewritten_and_rejects_residual_m
     assert!(store
         .storage()
         .with_snapshot(|snap| {
-            validate_experience_graph_with_overlay(snap, &overlay, budget, "experience_test")
+            validate_experience_graph_with_overlay(snap, &overlay, None, budget, "experience_test")
         })
         .unwrap_err()
         .to_string()
@@ -1272,7 +1272,9 @@ fn commit_experience_single_receipt_replay_conflict_combine_and_recall_verifier_
         .unwrap()
     {
         AgentToolExperienceStoreMutationOutcomeV1::Committed { receipt, report } => {
-            assert_eq!(report.mutations, 4); // material + head + manifest + receipt
+            assert_eq!(report.changed_json, 4); // material + head + manifest + receipt
+            assert_eq!(report.events, 4);
+            assert_eq!(report.mutations, 8);
             receipt
         }
         other => panic!("expected Committed, got {other:?}"),
@@ -1739,5 +1741,99 @@ fn stale_cas_experience_race_returns_conflict_not_config_error() {
             assert_eq!(message, "precondition_json_not_absent");
         }
         other => panic!("expected retryable Conflict, got {other:?}"),
+    }
+}
+
+#[test]
+fn validate_experience_post_image_rejects_cross_subject_material_deletion() {
+    use bm_core::memory::{MemoryMutationEffect, MemoryMutationReceipt};
+
+    let store = open_in_memory();
+    let budget = test_budget(&store);
+    let scope_b = subject_scope("space:xdel", "agent-b");
+    let mat_b = sample_material("space:xdel", "agent-b", "read", 1, None);
+    let head_b = AgentToolExperienceOwnerHeadV3::build(
+        "space:xdel",
+        mat_b.owning_scope.clone(),
+        mat_b.owner_ref.clone(),
+        1,
+        vec![AgentToolExperienceRetainedRevisionDigestV3::from_material(&mat_b).unwrap()],
+    )
+    .unwrap();
+    let manifest_b = AgentToolExperienceScopeManifestV1::build(
+        1,
+        "space:xdel",
+        mat_b.owning_scope.clone(),
+        vec![AgentToolExperienceHeadBindingV1::from_head_and_material(&head_b, &mat_b).unwrap()],
+        16,
+    )
+    .unwrap();
+    let plan_b = AgentToolExperienceStoreMutationPlanV1::try_new(
+        "op-xdel-seed",
+        "agent-b",
+        scope_b,
+        None,
+        None,
+        mat_b.clone(),
+        head_b,
+        manifest_b,
+        101,
+    )
+    .unwrap();
+    store
+        .commit_agent_tool_experience_mutation_with_runtime_budget(plan_b, &budget)
+        .unwrap();
+
+    let scope_a = subject_scope("space:xdel", "agent-a");
+    let receipt = MemoryMutationReceipt::new(
+        MemoryMutationOperationIdentity::new(
+            "op-xdel-attack",
+            "space:xdel",
+            "agent-a",
+            "agent-a",
+            MemoryMutationOperationKind::ProceduralLifecycle,
+        )
+        .unwrap(),
+        format!("sha256:{}", "a".repeat(64)),
+        format!("sha256:{}", "b".repeat(64)),
+        format!("sha256:{}", "c".repeat(64)),
+        MemoryMutationEffect::Changed,
+        1,
+        102,
+    )
+    .unwrap();
+    let receipt_val = encode(&receipt, "xdel_test").unwrap();
+    let exp_budget = AgentToolExperienceStoreBudget::from_runtime_budget(&budget);
+
+    for del_mutation in [
+        Mutation::DeleteJson {
+            namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
+            key: mat_b.physical_key.clone(),
+        },
+        Mutation::DeleteJsonIfPresent {
+            namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
+            key: mat_b.physical_key.clone(),
+        },
+    ] {
+        let batch = WriteBatch::new("tx-xdel-attack")
+            .with_mutation(put_json(
+                MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                &receipt.identity.storage_key(),
+                receipt_val.clone(),
+            ))
+            .with_mutation(del_mutation);
+        let err = store
+            .storage()
+            .with_snapshot(|snap| {
+                super::experience_graph::validate_agent_tool_experience_post_image_in_snapshot(
+                    snap, &scope_a, &batch, exp_budget,
+                )
+            })
+            .expect_err("cross-subject ATE material deletion must fail closed");
+        assert!(
+            err.to_string()
+                .contains("crosses the operation subject scope"),
+            "{err}"
+        );
     }
 }

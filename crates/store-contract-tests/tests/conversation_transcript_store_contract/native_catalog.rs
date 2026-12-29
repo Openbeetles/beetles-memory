@@ -24,7 +24,7 @@ fn sqlite_catalog_changes_only_the_addressed_head_and_pages_ties_across_channels
     let db = rusqlite::Connection::open(&file).unwrap();
     for (sql, expected_index) in [
         ("SELECT document_key FROM bm_transcript_messages WHERE space='space-store' AND subject='subject-store' AND channel='alpha' AND conversation='same' AND observed>='00000000000000000010' AND observed<'00000000000000000011' AND (observed,document_key)>('00000000000000000009','') ORDER BY observed,document_key LIMIT 8", "bm_messages_time"),
-        ("SELECT sequence FROM bm_scoped_events WHERE space='space-store' AND owner_kind='subject' AND owner='subject-store' AND subject='subject-store' AND sequence>2 ORDER BY sequence LIMIT 8", "bm_event_scope_sequence"),
+        ("SELECT seq FROM bm_events WHERE memory_space_id='space-store' AND subject_id='subject-store' AND seq>2 ORDER BY seq LIMIT 8", "bm_events_scope_seq"),
     ] {
         let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let plan = statement.query_map([],|row|row.get::<_,String>(3)).unwrap()
@@ -75,7 +75,7 @@ fn sqlite_catalog_changes_only_the_addressed_head_and_pages_ties_across_channels
     ];
     for (action, row) in observed_operations {
         db.execute_batch(&format!(
-            "CREATE TRIGGER observe_catalog_{action}_{row} AFTER {action} ON bm_kv_rows
+            "CREATE TRIGGER observe_catalog_{action}_{row} AFTER {action} ON bm_kv
              WHEN {row}.namespace = 'conversation_catalog_heads'
              BEGIN INSERT INTO observed_catalog_write VALUES ({row}.key); END;"
         ))

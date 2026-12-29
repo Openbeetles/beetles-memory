@@ -26,6 +26,13 @@ pub(crate) const SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE: &str =
     "subject_soul_relationship_projections";
 pub(crate) const SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE: &str = "subject_soul_operation_results";
 
+pub(crate) fn subject_global_soul_namespaces() -> impl Iterator<Item = &'static str> {
+    crate::storage::schema::JSON_NAMESPACES
+        .iter()
+        .map(|spec| spec.namespace)
+        .filter(|ns| crate::storage::schema::is_subject_global_soul_namespace(ns))
+}
+
 pub(crate) const RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE: &str =
     "relationship_source_constitutions";
 pub(crate) const RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE: &str =

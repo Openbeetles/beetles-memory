@@ -36,6 +36,7 @@ pub(super) fn verify_procedural_closures(
     snap: &dyn StorageSnapshot,
     findings: &mut Vec<SqliteVerificationFinding>,
 ) -> Result<()> {
+    let mut seen_skill_keys = std::collections::BTreeSet::new();
     for (key, val) in snap.list_json_prefix(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE, "")? {
         let Ok(manifest) =
             bm_core::compact_runtime::json::from_value::<RuntimeSkillScopeManifest>(val)
@@ -83,6 +84,7 @@ pub(super) fn verify_procedural_closures(
                 continue;
             };
             if let Ok(binding) = RuntimeSkillOwnerBinding::from_record(&rec) {
+                seen_skill_keys.insert(b.owner_physical_key.clone());
                 bindings.push(binding);
             } else {
                 push(
@@ -110,7 +112,18 @@ pub(super) fn verify_procedural_closures(
             );
         }
     }
+    for (rec_key, _) in snap.list_json_prefix(RUNTIME_SKILL_RECORD_NAMESPACE, "")? {
+        if !seen_skill_keys.contains(&rec_key) {
+            push(
+                findings,
+                "runtime_skill_orphan_record",
+                RUNTIME_SKILL_RECORD_NAMESPACE,
+            );
+        }
+    }
 
+    let mut seen_ate_head_keys = std::collections::BTreeSet::new();
+    let mut seen_ate_mat_keys = std::collections::BTreeSet::new();
     for (key, val) in snap.list_json_prefix(AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE, "")? {
         let Ok(manifest) =
             bm_core::compact_runtime::json::from_value::<AgentToolExperienceScopeManifestV1>(val)
@@ -212,9 +225,11 @@ pub(super) fn verify_procedural_closures(
                         ok = false;
                         continue;
                     };
+                    seen_ate_mat_keys.insert(r.material_key.clone());
                     materials.push(mat);
                 }
             }
+            seen_ate_head_keys.insert(b.head_key.clone());
             heads.push(head);
         }
         if ok
@@ -230,6 +245,24 @@ pub(super) fn verify_procedural_closures(
                 findings,
                 "agent_tool_experience_scope_closure_drift",
                 AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+            );
+        }
+    }
+    for (head_key, _) in snap.list_json_prefix(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, "")? {
+        if !seen_ate_head_keys.contains(&head_key) {
+            push(
+                findings,
+                "agent_tool_experience_orphan_head",
+                AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+            );
+        }
+    }
+    for (mat_key, _) in snap.list_json_prefix(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, "")? {
+        if !seen_ate_mat_keys.contains(&mat_key) {
+            push(
+                findings,
+                "agent_tool_experience_orphan_material",
+                AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
             );
         }
     }

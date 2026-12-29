@@ -677,6 +677,9 @@ pub(crate) fn import_memory_space_stream_with_guard(
                     {
                         extra_derived_json.push((namespace, key, value));
                     }
+                    Mutation::AppendEvent(ev) => {
+                        staged_rewrite.mutations.push(Mutation::AppendEvent(ev));
+                    }
                     _ => {
                         return Err(Error::config_code(
                             ARCHIVE_STREAM_STAGE,
@@ -685,8 +688,6 @@ pub(crate) fn import_memory_space_stream_with_guard(
                     }
                 }
             }
-
-            // Preserve changed or added live target owners in non-derived namespaces.
             if scope.mounted_subject_id().is_some() {
                 for ((ns, k), live_val) in &live_docs {
                     if plan.preserve_live_keys.contains(&(ns.clone(), k.clone()))
@@ -698,15 +699,11 @@ pub(crate) fn import_memory_space_stream_with_guard(
                     if staged_snap.get_json(ns, k)?.as_ref() != Some(live_val) {
                         return Err(Error::conflict(
                             ARCHIVE_STREAM_STAGE,
-                            format!(
-                                "mounted streaming import conflicts with changed target owner {ns}/{k}"
-                            ),
+                            format!("mounted streaming import conflicts with changed target owner {ns}/{k}"),
                         ));
                     }
                 }
             }
-
-            // Delete only blobs owned by live_docs so sibling subjects' blobs stay intact.
             if scope.mounted_subject_id().is_some() {
                 let owned_blobs = collect_owned_blob_keys(&live_docs, &scope, include_private)?;
                 for ns in archive_blob_namespaces() {

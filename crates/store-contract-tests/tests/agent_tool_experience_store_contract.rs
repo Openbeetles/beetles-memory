@@ -15,7 +15,7 @@ use bm_core::skills::{
 };
 use bm_sdk::nonproduction_replay_harness::{
     AgentToolExperienceStoreMutationOutcomeV1, AgentToolExperienceStoreMutationPlanV1,
-    MemoryStoreEventKind, StoreBackendConfig, StoreEventScope, StoreMutation, StoreMutationBatch,
+    ReplayGovernedBatch, ReplayGovernedMutation, StoreBackendConfig, StoreEventScope,
     StorePlatform, AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
     AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
 };
@@ -199,9 +199,12 @@ fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json:
     platform
         .export_store_snapshot()
         .expect("snapshot")
-        .json_docs
+        .json
         .into_iter()
-        .map(|doc| (doc.namespace, doc.key, doc.value))
+        .flat_map(|(namespace, docs)| {
+            docs.into_iter()
+                .map(move |(key, value)| (namespace.clone(), key, value))
+        })
         .collect()
 }
 
@@ -209,22 +212,19 @@ fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json:
 fn legacy_unscoped_agent_tool_experience_blob_is_forbidden() {
     let platform = in_memory_store();
     let key = "agent_tool_experience__legacy";
-    let batch = StoreMutationBatch {
+    let batch = ReplayGovernedBatch {
         transaction_id: "txn-forbidden-legacy-agent-tool-experience".to_string(),
         operation: "test.forbidden_legacy_agent_tool_experience".to_string(),
         scope: event_scope("subject:agent-a"),
-        mutations: vec![StoreMutation::PutBlob {
+        mutations: vec![ReplayGovernedMutation::PutBlob {
             namespace: "skills".to_string(),
             key: key.to_string(),
             value: br#"{"experience_id":"legacy"}"#.to_vec(),
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "skills".to_string(),
-            record_key: key.to_string(),
         }],
     };
     let before = platform.export_store_snapshot().expect("snapshot before");
     let error = platform
-        .commit_governed_memory_transaction(batch)
+        .commit_governed_batch_for_nonproduction_harness(batch, &[])
         .expect_err("legacy unscoped Agent Tool experience must fail closed");
     assert!(!error.to_string().is_empty());
     assert_eq!(
@@ -246,24 +246,21 @@ fn dedicated_owner_documents_reject_primitive_store_writes_without_operation_aut
         None,
         vec!["evidence-1".to_string()],
     );
-    let batch = StoreMutationBatch {
+    let batch = ReplayGovernedBatch {
         transaction_id: "primitive-agent-tool-experience-write".to_string(),
         operation: "test.primitive_agent_tool_experience_write".to_string(),
         scope: event_scope("subject:agent-a"),
-        mutations: vec![StoreMutation::PutJson {
+        mutations: vec![ReplayGovernedMutation::PutJson {
             namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
             key: fixture.material.physical_key.clone(),
             value: serde_json::to_value(&fixture.material).expect("material JSON"),
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
-            record_key: fixture.material.physical_key,
         }],
     };
     let before = platform
         .export_store_snapshot()
         .expect("before primitive write");
     let error = platform
-        .commit_governed_memory_transaction(batch)
+        .commit_governed_batch_for_nonproduction_harness(batch, &[])
         .expect_err("primitive Store write must not bypass the typed operation owner");
     assert!(!error.to_string().is_empty());
     assert_eq!(
@@ -320,12 +317,9 @@ fn operation_commit_is_atomic_durable_and_idempotent_with_stale_cas_zero_change(
     let AgentToolExperienceStoreMutationOutcomeV1::Committed { report, .. } = &outcome else {
         panic!("first operation must commit")
     };
+    assert_eq!(report.changed_json, 4, "three owner docs plus receipt");
     assert_eq!(
-        report.changed_json, 5,
-        "three owner docs plus audit and receipt"
-    );
-    assert_eq!(
-        report.events, 5,
+        report.events, 4,
         "every atomic JSON write must emit one event"
     );
     assert_authoritative_operation_closure(&platform, &outcome);
@@ -405,10 +399,10 @@ fn subject_scopes_persist_as_distinct_physical_owner_closures() {
         AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
     ] {
         let docs = snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == namespace)
-            .collect::<Vec<_>>();
+            .json
+            .get(namespace)
+            .map(|map| map.values().collect::<Vec<_>>())
+            .unwrap_or_default();
         assert_eq!(
             docs.len(),
             2,
@@ -416,8 +410,8 @@ fn subject_scopes_persist_as_distinct_physical_owner_closures() {
         );
         let subjects = docs
             .iter()
-            .map(|doc| {
-                doc.value["owning_scope"]["mounted_subject_id"]
+            .map(|value| {
+                value["owning_scope"]["mounted_subject_id"]
                     .as_str()
                     .unwrap()
             })
@@ -450,11 +444,8 @@ fn evidence_capacity_rejection_is_exact_zero_change() {
     let error = platform
         .commit_agent_tool_experience_for_nonproduction_harness(oversized.plan)
         .expect_err("evidence footprint must exceed the governed profile");
-    let cause = std::error::Error::source(&error)
-        .and_then(|source| source.downcast_ref::<bm_core::Error>())
-        .expect("transaction retains the typed material admission cause");
-    assert_eq!(cause.stage(), "agent_tool_experience_store_post_image");
-    assert!(cause.to_string().contains("material"));
+    assert_eq!(error.stage(), "agent_tool_experience_store_post_image");
+    assert!(error.to_string().contains("material"), "{error}");
     assert_eq!(
         platform.export_store_snapshot().expect("after overflow"),
         before
@@ -479,8 +470,8 @@ fn snapshot_import_rejects_orphaned_owner_closure() {
         .expect("seed valid closure");
     let mut corrupted = source.export_store_snapshot().expect("valid snapshot");
     corrupted
-        .json_docs
-        .retain(|doc| doc.namespace != AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE);
+        .json
+        .remove(AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE);
     let target = in_memory_store();
     let before = target.export_store_snapshot().expect("target before");
     let error = target
@@ -511,13 +502,13 @@ fn snapshot_import_rejects_tampered_material_digest() {
         .expect("seed valid closure");
     let mut corrupted = source.export_store_snapshot().expect("valid snapshot");
     let material = corrupted
-        .json_docs
-        .iter_mut()
-        .find(|doc| doc.namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+        .json
+        .get_mut(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+        .and_then(|docs| docs.values_mut().next())
         .expect("persisted material");
-    material.value["status"] = serde_json::json!("active");
+    material["status"] = serde_json::json!("active");
     let forged: AgentToolExperienceRevisionMaterialV4 =
-        serde_json::from_value(material.value.clone()).expect("attack is a typed material");
+        serde_json::from_value(material.clone()).expect("attack is a typed material");
     assert_ne!(
         forged.content_digest,
         forged.canonical_content_digest().unwrap()
@@ -565,30 +556,37 @@ fn sqlite_maintenance_verifies_large_store_and_detects_missing_experience_manife
         assert_eq!(json_projection(&reopened), expected);
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)
-            INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))) FROM n",[]).unwrap();
+            INSERT INTO bm_kv(namespace,key,value_json,updated_seq) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))),0 FROM n",[]).unwrap();
         let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
         assert!(
             verified.is_valid() && verified.checked_json > 4100,
             "{verified:?}"
         );
-        reopened
-            .delete_json_document_for_nonproduction_harness(
-                AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-                &manifest_key,
+        assert_eq!(
+            db.execute(
+                "DELETE FROM bm_kv WHERE namespace=?1 AND key=?2",
+                rusqlite::params![
+                    AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+                    &manifest_key
+                ],
             )
-            .expect("inject missing manifest corruption");
+            .unwrap(),
+            1,
+            "inject missing manifest corruption"
+        );
     }
     drop(support::open_store(config.clone()).expect("normal open checks fixed roots"));
     let bytes = std::fs::read(&path).unwrap();
     let repair = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
     assert!(
         !repair.repaired
+            && !repair.verification.is_valid()
             && repair.verification.logical_complete
             && repair
                 .verification
                 .findings
                 .iter()
-                .any(|f| !f.derived_index && f.row_id.is_some()),
+                .any(|f| !f.derived_index),
         "{repair:?}"
     );
     assert!(std::fs::read(&path).unwrap() == bytes);
@@ -742,18 +740,16 @@ fn sqlite_concurrent_revision_cas_has_one_winner_and_no_partial_loser() {
         .expect("concurrent snapshot");
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
-            .count(),
+            .json
+            .get(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
+            .map_or(0, |docs| docs.len()),
         2
     );
     assert_eq!(
         snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE)
-            .count(),
+            .json
+            .get(MEMORY_MUTATION_RECEIPT_NAMESPACE)
+            .map_or(0, |docs| docs.len()),
         2,
         "losing revision must not leave a receipt"
     );

@@ -60,12 +60,13 @@ pub(crate) fn validate_experience_graph_in_snapshot(
     stage: &'static str,
 ) -> Result<()> {
     let empty = BTreeMap::new();
-    validate_experience_graph_with_overlay(snap, &empty, budget, stage)
+    validate_experience_graph_with_overlay(snap, &empty, None, budget, stage)
 }
 
 pub(crate) fn validate_experience_graph_with_overlay(
     snap: &dyn StorageSnapshot,
     overlay: &BTreeMap<(String, String), Option<Value>>,
+    target_scope: Option<(&str, &str)>,
     budget: AgentToolExperienceStoreBudget,
     stage: &'static str,
 ) -> Result<()> {
@@ -79,6 +80,9 @@ pub(crate) fn validate_experience_graph_with_overlay(
         ));
     }
 
+    let in_scope = |space: &str, subject: &str| {
+        target_scope.is_none_or(|(ts, tu)| space == ts && subject == tu)
+    };
     let raw_materials =
         overlay_list_namespace(snap, overlay, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)?;
     let raw_heads = overlay_list_namespace(snap, overlay, AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE)?;
@@ -93,6 +97,12 @@ pub(crate) fn validate_experience_graph_with_overlay(
     let mut materials = Vec::with_capacity(raw_materials.len());
     for (key, value) in &raw_materials {
         let material: AgentToolExperienceRevisionMaterialV4 = decode(value, stage)?;
+        if !in_scope(
+            &material.memory_space_id,
+            material.owning_scope.mounted_subject_id(),
+        ) {
+            continue;
+        }
         if material.physical_key != *key
             || !material.validate_contract().accepted
             || material.body.contribution_count() > budget.max_evidence_refs_per_owner
@@ -112,6 +122,12 @@ pub(crate) fn validate_experience_graph_with_overlay(
     let mut heads = Vec::with_capacity(raw_heads.len());
     for (key, value) in &raw_heads {
         let head: AgentToolExperienceOwnerHeadV3 = decode(value, stage)?;
+        if !in_scope(
+            &head.memory_space_id,
+            head.owning_scope.mounted_subject_id(),
+        ) {
+            continue;
+        }
         if head.physical_key != *key
             || !head.validate_contract().accepted
             || head.retained_revisions.len() > budget.max_revisions_per_owner
@@ -128,6 +144,12 @@ pub(crate) fn validate_experience_graph_with_overlay(
     let mut manifests = Vec::with_capacity(raw_manifests.len());
     for (key, value) in &raw_manifests {
         let manifest: AgentToolExperienceScopeManifestV1 = decode(value, stage)?;
+        if !in_scope(
+            &manifest.memory_space_id,
+            manifest.owning_scope.mounted_subject_id(),
+        ) {
+            continue;
+        }
         if manifest.physical_key != *key || manifest.bindings.is_empty() {
             return Err(Error::config(
                 stage,
@@ -144,6 +166,12 @@ pub(crate) fn validate_experience_graph_with_overlay(
     // Validate retained Applied semantic governance jobs directly, including tombstoned methods.
     for value in raw_gov_jobs.values() {
         let job: PostTurnGovernanceJob = decode(value, stage)?;
+        if !in_scope(
+            &job.identity.memory_space_id,
+            &job.identity.mounted_subject_id,
+        ) {
+            continue;
+        }
         verify_stored_governance_method_in_snapshot(&job, |ns, key| {
             overlay_get(snap, overlay, ns, key)
         })?;
@@ -233,6 +261,13 @@ pub(crate) fn validate_agent_tool_experience_post_image_in_snapshot(
     budget: AgentToolExperienceStoreBudget,
 ) -> Result<()> {
     let stage = "agent_tool_experience_store_post_image";
+    for mutation in &batch.mutations {
+        if let Mutation::PutBlob { namespace, key, .. } = mutation {
+            crate::runtime::scoped_adapters::json_admission::validate_blob_admission_key(
+                namespace, key, stage,
+            )?;
+        }
+    }
     let dedicated = [
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
         AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
@@ -304,14 +339,33 @@ pub(crate) fn validate_agent_tool_experience_post_image_in_snapshot(
                     ));
                 }
             }
-            Mutation::DeleteJson { namespace, .. }
-            | Mutation::DeleteJsonIfPresent { namespace, .. }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
                 if dedicated.contains(&namespace.as_str()) =>
             {
                 if !lifecycle || namespace != AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE {
                     return Err(Error::config(
                         stage,
                         "only typed lifecycle may delete revision materials; owner commitments must remain",
+                    ));
+                }
+                let Some(existing) = snap.get_json(namespace, key)? else {
+                    if matches!(mutation, Mutation::DeleteJson { .. }) {
+                        return Err(Error::config(
+                            stage,
+                            "deleted Agent Tool experience material is missing",
+                        ));
+                    }
+                    continue;
+                };
+                let material: AgentToolExperienceRevisionMaterialV4 = decode(&existing, stage)?;
+                if material.physical_key != *key
+                    || material.memory_space_id != scope.memory_space_id
+                    || material.owning_scope.mounted_subject_id() != scope.subject_id
+                {
+                    return Err(Error::config(
+                        stage,
+                        "Agent Tool experience deletion crosses the operation subject scope",
                     ));
                 }
             }
@@ -367,7 +421,13 @@ pub(crate) fn validate_agent_tool_experience_post_image_in_snapshot(
         ));
     }
     let overlay = build_json_overlay(&batch.mutations);
-    validate_experience_graph_with_overlay(snap, &overlay, budget, stage)
+    validate_experience_graph_with_overlay(
+        snap,
+        &overlay,
+        Some((scope.memory_space_id.as_str(), scope.subject_id.as_str())),
+        budget,
+        stage,
+    )
 }
 
 pub(crate) fn validate_runtime_skill_owner_transitions_in_snapshot(

@@ -22,7 +22,9 @@ use crate::storage::schema::{
     lookup_json_namespace, ArchiveDocumentPolicy, ScopedReplacePreservePolicy,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
-use crate::storage::types::{Mutation, Precondition, StoreEventScope, WriteBatch};
+use crate::storage::types::{
+    MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
+};
 
 use super::disclosure::{
     json_document_is_protected_owner, snapshot_doc_requires_private_export, ArchiveEventDisclosure,
@@ -223,10 +225,12 @@ pub(crate) fn plan_archive_source_dependents_in_snapshot(
     now_secs: u64,
     capacity: StoreCapacityBudget,
 ) -> Result<(Vec<Precondition>, Vec<Mutation>)> {
-    let mut dep_scope =
-        StoreEventScope::system("archive_import").with_memory_space(scope.memory_space_id());
+    let mut dep_scope = StoreEventScope::system("post_turn.procedural.source_archive_replace")
+        .with_memory_space(scope.memory_space_id());
     if let Some(subject) = scope.mounted_subject_id() {
         dep_scope = dep_scope.with_subject(subject);
+    } else {
+        dep_scope = dep_scope.with_shared_program();
     }
 
     let mut existing_batch = WriteBatch::new("archive_source_deps_existing");
@@ -292,6 +296,48 @@ pub(crate) fn plan_archive_source_dependents_in_snapshot(
             value: encoded,
         });
     }
+
+    let mut dep_events = Vec::new();
+    for m in &mutations {
+        let Mutation::PutJson {
+            namespace,
+            key,
+            value,
+        } = m
+        else {
+            continue;
+        };
+        if namespace != PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE {
+            continue;
+        }
+        if live_snap.get_json(namespace, key)?.as_ref() == Some(value) {
+            continue;
+        }
+        let bytes = bm_core::compact_runtime::json::to_vec(value)
+            .map_err(|e| Error::config("memory_space_import", e.to_string()))?;
+        let content_hash = format!(
+            "sha256:{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+        );
+        let tx_id = value
+            .get("last_change")
+            .and_then(|c| c.get("transaction_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("archive_import_source_deps");
+        let ev = MemoryStoreEvent::new(
+            crate::runtime::scoped_adapters::next_event_id("archive-src-dep"),
+            MemoryStoreEventKind::MemoryWrite,
+            dep_scope.clone(),
+            now_secs,
+        )
+        .with_plane(PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE)
+        .with_record_key(key.clone())
+        .with_content_hash(content_hash)
+        .with_payload("operation", "post_turn.procedural.source_archive_replace")
+        .with_payload("transaction_id", tx_id);
+        dep_events.push(Mutation::AppendEvent(ev));
+    }
+    mutations.extend(dep_events);
 
     Ok((preconditions, mutations))
 }

@@ -459,9 +459,50 @@ impl ProceduralStore {
             quota: Some(quota),
             max_receipts: None,
         };
-        let mut batch = WriteBatch::new(tx_id).with_idempotency(idem);
+        let mut batch = WriteBatch::new(tx_id.clone()).with_idempotency(idem);
         batch.mutations = mutations;
         batch.preconditions = preconditions;
+
+        let mut event_ids = Vec::with_capacity(4);
+        let mut append_ev = |ns: &str, key: &str, value: &Value| -> Result<Mutation> {
+            let bytes = bm_core::compact_runtime::json::to_vec(value)
+                .map_err(|e| Error::config("agent_tool_experience_commit", e.to_string()))?;
+            let hash = format!("sha256:{:x}", Sha256::digest(&bytes));
+            let ev_id = crate::runtime::scoped_adapters::next_event_id("ate-write");
+            event_ids.push(ev_id.clone());
+            Ok(Mutation::AppendEvent(
+                crate::storage::types::MemoryStoreEvent::new(
+                    ev_id,
+                    crate::storage::types::MemoryStoreEventKind::MemoryWrite,
+                    plan.scope.clone(),
+                    plan.committed_at_unix_secs,
+                )
+                .with_plane(ns)
+                .with_record_key(key)
+                .with_content_hash(hash)
+                .with_payload("operation", "agent_tool_experience.commit")
+                .with_payload("transaction_id", &tx_id),
+            ))
+        };
+        let mut write_events = Vec::with_capacity(4);
+        for m in &batch.mutations {
+            if let Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } = m
+            {
+                write_events.push(append_ev(namespace, key, value)?);
+            }
+        }
+        let receipt_value = encode(&receipt, "agent_tool_experience_receipt")?;
+        write_events.push(append_ev(
+            MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            &receipt_storage_key,
+            &receipt_value,
+        )?);
+        let changed_json = write_events.len();
+        batch.mutations.extend(write_events);
 
         let replayed = self.storage().with_snapshot(|snap| {
             let existing =
@@ -502,10 +543,10 @@ impl ProceduralStore {
         let report = crate::storage::error::StoreMutationBatchReport::from_commit(
             commit_report,
             applied,
+            event_ids.len(),
+            changed_json,
             0,
-            applied,
-            0,
-            Vec::new(),
+            event_ids,
         );
         Ok(AgentToolExperienceStoreMutationOutcomeV1::Committed { receipt, report })
     }
