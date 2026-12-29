@@ -50,13 +50,13 @@ use bm_core::memory::authorization::SubjectAuthorityRoot;
 #[cfg(feature = "nonproduction-replay-harness")]
 use bm_core::memory::SessionStore;
 use bm_core::memory::{
-    AutonomyStrategyStore, ContinuityCapsuleStore, ConversationKey, ConversationTranscriptStore,
-    CoreRevisionLedgerStore, ExecutionStateStore, FeltSignificanceStore, InnerConflictStore,
-    InnerLifeStore, LongTermMemoryExtractionStateStore, MemoryStore, MentalPrivacyStore,
-    OuterVoiceStore, PostTurnGovernanceExecutionBindingV1, PrivateDocStore, PrivateGardenStore,
-    RelationshipConstitutionStore, RelationshipPortfolioStore, RelationshipTopologyStore,
-    RemindAtStore, SelfAuthoredCoreStore, SelfContinuityStore, SelfModelStore, SessionSummaryStore,
-    TemperamentContinuityStore, TurnContinuityEvidenceStore, TurnLedgerStore, WorldSenseStore,
+    AutonomyStrategy, ContinuityCapsuleStore, ConversationKey, ConversationTranscriptStore,
+    CoreRevisionLedger, ExecutionState, FeltSignificance, InnerConflict, InnerLife,
+    LongTermMemoryExtractionState, MemoryStore, MentalPrivacyState, OuterVoice,
+    PostTurnGovernanceExecutionBindingV1, PrivateDocWorkspace, PrivateGardenStore,
+    RelationshipConstitution, RelationshipPortfolio, RelationshipTopology, RemindAtStore,
+    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionSummaryStore,
+    TemperamentContinuity, TurnContinuityEvidenceStore, TurnLedgerStore, WorldSense,
 };
 use bm_core::platform::{MemorySystemKind, Platform, SkillMetaStore, SkillStorage, StateFs};
 use bm_core::resource::RuntimeResourceProbe;
@@ -621,7 +621,7 @@ impl Platform for ScopedStoragePlatform {
 
     fn long_term_memory_extraction_state_store(
         &self,
-    ) -> Arc<dyn LongTermMemoryExtractionStateStore> {
+    ) -> Arc<dyn ScopedRecordStore<LongTermMemoryExtractionState>> {
         Arc::new(self.clone())
     }
 
@@ -633,71 +633,73 @@ impl Platform for ScopedStoragePlatform {
         Arc::new(self.clone())
     }
 
-    fn self_model_store(&self) -> Arc<dyn SelfModelStore> {
+    fn self_model_store(&self) -> Arc<dyn ScopedRecordStore<SelfModel>> {
         Arc::new(self.clone())
     }
 
-    fn self_authored_core_store(&self) -> Arc<dyn SelfAuthoredCoreStore> {
+    fn self_authored_core_store(&self) -> Arc<dyn ScopedRecordStore<SelfAuthoredCore>> {
         Arc::new(self.clone())
     }
 
-    fn core_revision_ledger_store(&self) -> Arc<dyn CoreRevisionLedgerStore> {
+    fn core_revision_ledger_store(&self) -> Arc<dyn ScopedRecordStore<CoreRevisionLedger>> {
         Arc::new(self.clone())
     }
 
-    fn self_continuity_store(&self) -> Arc<dyn SelfContinuityStore> {
+    fn self_continuity_store(&self) -> Arc<dyn ScopedRecordStore<SelfContinuity>> {
         Arc::new(self.clone())
     }
 
-    fn relationship_constitution_store(&self) -> Arc<dyn RelationshipConstitutionStore> {
+    fn relationship_constitution_store(
+        &self,
+    ) -> Arc<dyn ScopedRecordStore<RelationshipConstitution>> {
         Arc::new(self.clone())
     }
 
-    fn relationship_portfolio_store(&self) -> Arc<dyn RelationshipPortfolioStore> {
+    fn relationship_portfolio_store(&self) -> Arc<dyn ScopedRecordStore<RelationshipPortfolio>> {
         Arc::new(self.clone())
     }
 
-    fn relationship_topology_store(&self) -> Arc<dyn RelationshipTopologyStore> {
+    fn relationship_topology_store(&self) -> Arc<dyn ScopedRecordStore<RelationshipTopology>> {
         Arc::new(self.clone())
     }
 
-    fn execution_state_store(&self) -> Arc<dyn ExecutionStateStore> {
+    fn execution_state_store(&self) -> Arc<dyn ScopedRecordStore<ExecutionState>> {
         Arc::new(self.clone())
     }
 
-    fn world_sense_store(&self) -> Arc<dyn WorldSenseStore> {
+    fn world_sense_store(&self) -> Arc<dyn ScopedRecordStore<WorldSense>> {
         Arc::new(self.clone())
     }
 
-    fn outer_voice_store(&self) -> Arc<dyn OuterVoiceStore> {
+    fn outer_voice_store(&self) -> Arc<dyn ScopedRecordStore<OuterVoice>> {
         Arc::new(self.clone())
     }
 
-    fn autonomy_strategy_store(&self) -> Arc<dyn AutonomyStrategyStore> {
+    fn autonomy_strategy_store(&self) -> Arc<dyn ScopedRecordStore<AutonomyStrategy>> {
         Arc::new(self.clone())
     }
 
-    fn inner_life_store(&self) -> Arc<dyn InnerLifeStore> {
+    fn inner_life_store(&self) -> Arc<dyn ScopedRecordStore<InnerLife>> {
         Arc::new(self.clone())
     }
 
-    fn felt_significance_store(&self) -> Arc<dyn FeltSignificanceStore> {
+    fn felt_significance_store(&self) -> Arc<dyn ScopedRecordStore<FeltSignificance>> {
         Arc::new(self.clone())
     }
 
-    fn temperament_continuity_store(&self) -> Arc<dyn TemperamentContinuityStore> {
+    fn temperament_continuity_store(&self) -> Arc<dyn ScopedRecordStore<TemperamentContinuity>> {
         Arc::new(self.clone())
     }
 
-    fn inner_conflict_store(&self) -> Arc<dyn InnerConflictStore> {
+    fn inner_conflict_store(&self) -> Arc<dyn ScopedRecordStore<InnerConflict>> {
         Arc::new(self.clone())
     }
 
-    fn mental_privacy_store(&self) -> Arc<dyn MentalPrivacyStore> {
+    fn mental_privacy_store(&self) -> Arc<dyn ScopedRecordStore<MentalPrivacyState>> {
         Arc::new(self.clone())
     }
 
-    fn private_doc_store(&self) -> Arc<dyn PrivateDocStore> {
+    fn private_doc_store(&self) -> Arc<dyn ScopedRecordStore<PrivateDocWorkspace>> {
         Arc::new(self.clone())
     }
 

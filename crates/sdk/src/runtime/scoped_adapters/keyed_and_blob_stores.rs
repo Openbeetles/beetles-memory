@@ -3,17 +3,12 @@
 
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
-    AutonomyStrategy, AutonomyStrategyStore, CoreRevisionLedger, CoreRevisionLedgerStore,
-    ExecutionState, ExecutionStateStore, FeltSignificance, FeltSignificanceStore, InnerConflict,
-    InnerConflictStore, InnerLife, InnerLifeStore, LongTermMemoryExtractionState,
-    LongTermMemoryExtractionStateStore, MemoryStore, MentalPrivacyState, MentalPrivacyStore,
-    OuterVoice, OuterVoiceStore, PrivateDocStore, PrivateDocWorkspace, PrivateGardenDoc,
-    PrivateGardenDocRecord, PrivateGardenStore, RelationshipConstitution,
-    RelationshipConstitutionStore, RelationshipPortfolio, RelationshipPortfolioStore,
-    RelationshipTopology, RelationshipTopologyStore, RemindAtStore, SelfAuthoredCore,
-    SelfAuthoredCoreStore, SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore,
-    TemperamentContinuity, TemperamentContinuityStore, TurnContinuityEvidence,
-    TurnContinuityEvidenceStore, WorldSense, WorldSenseStore,
+    AutonomyStrategy, CoreRevisionLedger, ExecutionState, FeltSignificance, InnerConflict,
+    InnerLife, LongTermMemoryExtractionState, MemoryStore, MentalPrivacyState, OuterVoice,
+    PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord, PrivateGardenStore,
+    RelationshipConstitution, RelationshipPortfolio, RelationshipTopology, RemindAtStore,
+    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, TemperamentContinuity,
+    TurnContinuityEvidence, TurnContinuityEvidenceStore, WorldSense,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 use bm_core::memory::{SessionMessage, SessionStore};
@@ -21,6 +16,8 @@ use bm_core::platform::{SkillMetaStore, SkillStorage, StateFs};
 use bm_core::reminder::ReminderItem;
 use bm_core::task::{TaskItem, TaskQuery, TaskStore};
 use bm_core::{Error, Result};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::runtime::recall_store::evidence_and_bindings::plan_archive_blob_put;
 use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind, Mutation, WriteBatch};
@@ -216,108 +213,129 @@ impl MemoryStore for ScopedStoragePlatform {
     }
 }
 
-macro_rules! impl_keyed_json_store {
-    ($trait_name:path, $value_ty:path, $namespace:literal) => {
-        impl $trait_name for ScopedStoragePlatform {
-            fn get(&self, key: &str) -> Result<Option<$value_ty>> {
-                self.json_get($namespace, key)
-            }
+enum PlatformScopedRecordPolicy {
+    DirectJson(&'static str),
+    SealedSoulView(&'static str),
+    RetiredNamespace {
+        stage: &'static str,
+        message: &'static str,
+    },
+}
 
-            fn set(&self, key: &str, value: &$value_ty) -> Result<()> {
-                self.json_put($namespace, key, value)
-            }
+trait PlatformScopedRecord: Serialize + DeserializeOwned {
+    const POLICY: PlatformScopedRecordPolicy;
+}
 
-            fn clear(&self, key: &str) -> Result<()> {
-                self.json_delete($namespace, key).map(|_| ())
-            }
-        }
+impl PlatformScopedRecord for ExecutionState {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::DirectJson("execution_state");
+}
+impl PlatformScopedRecord for LongTermMemoryExtractionState {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::DirectJson("long_term_extraction_state");
+}
+impl PlatformScopedRecord for WorldSense {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::DirectJson("world_sense");
+}
+impl PlatformScopedRecord for SelfModel {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("self_model");
+}
+impl PlatformScopedRecord for SelfAuthoredCore {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("self_authored_core");
+}
+impl PlatformScopedRecord for CoreRevisionLedger {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("core_revision_ledger");
+}
+impl PlatformScopedRecord for SelfContinuity {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("self_continuity");
+}
+impl PlatformScopedRecord for RelationshipPortfolio {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("relationship_portfolio");
+}
+impl PlatformScopedRecord for RelationshipTopology {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("relationship_topology");
+}
+impl PlatformScopedRecord for OuterVoice {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("outer_voice");
+}
+impl PlatformScopedRecord for AutonomyStrategy {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("autonomy_strategy");
+}
+impl PlatformScopedRecord for InnerLife {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("inner_life");
+}
+impl PlatformScopedRecord for FeltSignificance {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("felt_significance");
+}
+impl PlatformScopedRecord for TemperamentContinuity {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("temperament_continuity");
+}
+impl PlatformScopedRecord for InnerConflict {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("inner_conflict");
+}
+impl PlatformScopedRecord for MentalPrivacyState {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("mental_privacy");
+}
+impl PlatformScopedRecord for PrivateDocWorkspace {
+    const POLICY: PlatformScopedRecordPolicy =
+        PlatformScopedRecordPolicy::SealedSoulView("private_doc");
+}
+impl PlatformScopedRecord for RelationshipConstitution {
+    const POLICY: PlatformScopedRecordPolicy = PlatformScopedRecordPolicy::RetiredNamespace {
+        stage: "relationship_constitution",
+        message: "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
     };
 }
 
-macro_rules! impl_sealed_soul_json_store {
-    ($trait_name:path, $value_ty:path, $namespace:literal) => {
-        impl $trait_name for ScopedStoragePlatform {
-            fn get(&self, _key: &str) -> Result<Option<$value_ty>> {
-                Ok(None)
-            }
+impl<T: PlatformScopedRecord> ScopedRecordStore<T> for ScopedStoragePlatform {
+    fn get(&self, key: &str) -> Result<Option<T>> {
+        match T::POLICY {
+            PlatformScopedRecordPolicy::DirectJson(namespace) => self.json_get(namespace, key),
+            PlatformScopedRecordPolicy::SealedSoulView(_)
+            | PlatformScopedRecordPolicy::RetiredNamespace { .. } => Ok(None),
+        }
+    }
 
-            fn set(&self, _key: &str, _value: &$value_ty) -> Result<()> {
-                Err(Error::config_code(
-                    $namespace,
-                    "verified_soul_view_required",
-                ))
+    fn set(&self, key: &str, value: &T) -> Result<()> {
+        match T::POLICY {
+            PlatformScopedRecordPolicy::DirectJson(namespace) => {
+                self.json_put(namespace, key, value)
             }
-
-            fn clear(&self, _key: &str) -> Result<()> {
-                Err(Error::config_code(
-                    $namespace,
-                    "verified_soul_view_required",
-                ))
+            PlatformScopedRecordPolicy::SealedSoulView(namespace) => {
+                Err(Error::config_code(namespace, "verified_soul_view_required"))
+            }
+            PlatformScopedRecordPolicy::RetiredNamespace { stage, message } => {
+                Err(Error::config(stage, message))
             }
         }
-    };
-}
-
-impl_keyed_json_store!(ExecutionStateStore, ExecutionState, "execution_state");
-impl_keyed_json_store!(
-    LongTermMemoryExtractionStateStore,
-    LongTermMemoryExtractionState,
-    "long_term_extraction_state"
-);
-impl_keyed_json_store!(WorldSenseStore, WorldSense, "world_sense");
-
-impl_sealed_soul_json_store!(SelfModelStore, SelfModel, "self_model");
-impl_sealed_soul_json_store!(
-    SelfAuthoredCoreStore,
-    SelfAuthoredCore,
-    "self_authored_core"
-);
-impl_sealed_soul_json_store!(
-    CoreRevisionLedgerStore,
-    CoreRevisionLedger,
-    "core_revision_ledger"
-);
-impl_sealed_soul_json_store!(SelfContinuityStore, SelfContinuity, "self_continuity");
-impl_sealed_soul_json_store!(
-    RelationshipPortfolioStore,
-    RelationshipPortfolio,
-    "relationship_portfolio"
-);
-impl_sealed_soul_json_store!(
-    RelationshipTopologyStore,
-    RelationshipTopology,
-    "relationship_topology"
-);
-impl_sealed_soul_json_store!(OuterVoiceStore, OuterVoice, "outer_voice");
-impl_sealed_soul_json_store!(AutonomyStrategyStore, AutonomyStrategy, "autonomy_strategy");
-impl_sealed_soul_json_store!(InnerLifeStore, InnerLife, "inner_life");
-impl_sealed_soul_json_store!(FeltSignificanceStore, FeltSignificance, "felt_significance");
-impl_sealed_soul_json_store!(
-    TemperamentContinuityStore,
-    TemperamentContinuity,
-    "temperament_continuity"
-);
-impl_sealed_soul_json_store!(InnerConflictStore, InnerConflict, "inner_conflict");
-impl_sealed_soul_json_store!(MentalPrivacyStore, MentalPrivacyState, "mental_privacy");
-impl_sealed_soul_json_store!(PrivateDocStore, PrivateDocWorkspace, "private_doc");
-
-impl RelationshipConstitutionStore for ScopedStoragePlatform {
-    fn get(&self, _key: &str) -> Result<Option<RelationshipConstitution>> {
-        Ok(None)
     }
 
-    fn set(&self, _key: &str, _value: &RelationshipConstitution) -> Result<()> {
-        Err(Error::config(
-            "relationship_constitution",
-            "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
-        ))
-    }
-
-    fn clear(&self, _key: &str) -> Result<()> {
-        Err(Error::config(
-            "relationship_constitution",
-            "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
-        ))
+    fn clear(&self, key: &str) -> Result<()> {
+        match T::POLICY {
+            PlatformScopedRecordPolicy::DirectJson(namespace) => {
+                self.json_delete(namespace, key).map(|_| ())
+            }
+            PlatformScopedRecordPolicy::SealedSoulView(namespace) => {
+                Err(Error::config_code(namespace, "verified_soul_view_required"))
+            }
+            PlatformScopedRecordPolicy::RetiredNamespace { stage, message } => {
+                Err(Error::config(stage, message))
+            }
+        }
     }
 }
 

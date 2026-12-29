@@ -140,7 +140,7 @@ pub struct OuterVoiceRefreshInput<'a> {
 }
 
 pub struct OuterVoiceRefreshContext<'a> {
-    pub outer_voice_store: &'a dyn super::OuterVoiceStore,
+    pub outer_voice_store: &'a dyn super::ScopedRecordStore<OuterVoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

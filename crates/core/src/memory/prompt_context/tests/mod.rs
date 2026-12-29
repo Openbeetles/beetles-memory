@@ -4,20 +4,18 @@ use crate::agent::{ActiveWorkRecord, ActiveWorkStore};
 
 use crate::error::{Error, Result};
 
+use crate::memory::scoped_record_test_stubs::{CountingScopedRecordStore, StubScopedRecordStore};
 use crate::memory::{
-    AutonomyStrategy, AutonomyStrategyStore, ExecutionState, ExecutionStateStore, ExecutionStatus,
-    FeltSignificance, FeltSignificanceStore, InnerConflict, InnerConflictStore, InnerLife,
-    InnerLifeStore, LongTermMemoryEntry, LongTermMemoryKind, LongTermMemorySlot,
-    LongTermMemoryStore, MemoryPrivacyClass, MemoryStore, MentalPrivacyState, MentalPrivacyStore,
-    OuterVoice, OuterVoiceStore, PrivateDocEntry, PrivateDocStore, PrivateDocWorkspace,
-    PrivateGardenDoc, PrivateGardenDocRecord, PrivateGardenStore, PromptParticipationPlan,
-    PromptRecallIntent, RelationshipConstitution, RelationshipConstitutionStore,
-    RelationshipTopology, RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore,
-    SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore, SessionMessage, SessionStore,
-    SessionSummaryStore, TemperamentContinuity, TemperamentContinuityStore, TurnBlockerLedger,
-    TurnContinuityEvidence, TurnContinuityEvidenceStore, TurnDeliberationClass, TurnExecutionClass,
-    TurnLedger, TurnLedgerStatus, TurnLedgerStore, TurnModeSnapshotLedger, TurnObservationLedger,
-    TurnPersonaPressureLevel, TurnToolPathLedger, WorldSense, WorldSenseStore,
+    AutonomyStrategy, ExecutionState, ExecutionStatus, FeltSignificance, InnerConflict, InnerLife,
+    LongTermMemoryEntry, LongTermMemoryKind, LongTermMemorySlot, LongTermMemoryStore,
+    MemoryPrivacyClass, MemoryStore, MentalPrivacyState, OuterVoice, PrivateDocEntry,
+    PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord, PrivateGardenStore,
+    PromptParticipationPlan, PromptRecallIntent, RelationshipConstitution, RelationshipTopology,
+    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionMessage, SessionStore,
+    SessionSummaryStore, TemperamentContinuity, TurnBlockerLedger, TurnContinuityEvidence,
+    TurnContinuityEvidenceStore, TurnDeliberationClass, TurnExecutionClass, TurnLedger,
+    TurnLedgerStatus, TurnLedgerStore, TurnModeSnapshotLedger, TurnObservationLedger,
+    TurnPersonaPressureLevel, TurnToolPathLedger, WorldSense,
 };
 
 use crate::platform::SkillStorage;
@@ -433,360 +431,20 @@ impl TurnLedgerStore for ErrorTurnLedgerStore {
     }
 }
 
-#[derive(Default)]
-struct StubWorldSenseStore {
-    value: Mutex<Option<WorldSense>>,
-}
-
-#[derive(Default)]
-struct StubMentalPrivacyStore {
-    value: Mutex<Option<MentalPrivacyState>>,
-}
-
-impl MentalPrivacyStore for StubMentalPrivacyStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<MentalPrivacyState>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, state: &MentalPrivacyState) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingMentalPrivacyStore {
-    value: Mutex<Option<MentalPrivacyState>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingMentalPrivacyStore {
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl MentalPrivacyStore for CountingMentalPrivacyStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<MentalPrivacyState>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, state: &MentalPrivacyState) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-impl WorldSenseStore for StubWorldSenseStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<WorldSense>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, world_sense: &WorldSense) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(world_sense.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubAutonomyStrategyStore {
-    value: Mutex<Option<AutonomyStrategy>>,
-}
-
-impl AutonomyStrategyStore for StubAutonomyStrategyStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<AutonomyStrategy>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, strategy: &AutonomyStrategy) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(strategy.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubOuterVoiceStore {
-    value: Mutex<Option<OuterVoice>>,
-}
-
-impl OuterVoiceStore for StubOuterVoiceStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<OuterVoice>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, outer_voice: &OuterVoice) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(outer_voice.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingOuterVoiceStore {
-    value: Mutex<Option<OuterVoice>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingOuterVoiceStore {
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl OuterVoiceStore for CountingOuterVoiceStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<OuterVoice>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, outer_voice: &OuterVoice) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(outer_voice.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubInnerLifeStore {
-    value: Mutex<Option<InnerLife>>,
-}
-
-impl InnerLifeStore for StubInnerLifeStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<InnerLife>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, inner_life: &InnerLife) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(inner_life.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubSelfContinuityStore {
-    value: Mutex<Option<SelfContinuity>>,
-}
-
-impl SelfContinuityStore for StubSelfContinuityStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<SelfContinuity>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _chat_id: &str, continuity: &SelfContinuity) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(continuity.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubFeltSignificanceStore {
-    value: Mutex<Option<FeltSignificance>>,
-}
-
-impl FeltSignificanceStore for StubFeltSignificanceStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<FeltSignificance>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, significance: &FeltSignificance) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(significance.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubTemperamentContinuityStore {
-    value: Mutex<Option<TemperamentContinuity>>,
-}
-
-impl TemperamentContinuityStore for StubTemperamentContinuityStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<TemperamentContinuity>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, continuity: &TemperamentContinuity) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(continuity.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubInnerConflictStore {
-    value: Mutex<Option<InnerConflict>>,
-}
-
-impl InnerConflictStore for StubInnerConflictStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<InnerConflict>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, conflict: &InnerConflict) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(conflict.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingFeltSignificanceStore {
-    value: Mutex<Option<FeltSignificance>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingFeltSignificanceStore {
-    fn with_value(value: FeltSignificance) -> Self {
-        Self {
-            value: Mutex::new(Some(value)),
-            get_calls: AtomicU32::new(0),
-        }
-    }
-
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl FeltSignificanceStore for CountingFeltSignificanceStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<FeltSignificance>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, significance: &FeltSignificance) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(significance.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingTemperamentContinuityStore {
-    value: Mutex<Option<TemperamentContinuity>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingTemperamentContinuityStore {
-    fn with_value(value: TemperamentContinuity) -> Self {
-        Self {
-            value: Mutex::new(Some(value)),
-            get_calls: AtomicU32::new(0),
-        }
-    }
-
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl TemperamentContinuityStore for CountingTemperamentContinuityStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<TemperamentContinuity>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, continuity: &TemperamentContinuity) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(continuity.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingInnerConflictStore {
-    value: Mutex<Option<InnerConflict>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingInnerConflictStore {
-    fn with_value(value: InnerConflict) -> Self {
-        Self {
-            value: Mutex::new(Some(value)),
-            get_calls: AtomicU32::new(0),
-        }
-    }
-
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl InnerConflictStore for CountingInnerConflictStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<InnerConflict>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, conflict: &InnerConflict) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(conflict.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
+type StubWorldSenseStore = StubScopedRecordStore<WorldSense>;
+type StubMentalPrivacyStore = StubScopedRecordStore<MentalPrivacyState>;
+type CountingMentalPrivacyStore = CountingScopedRecordStore<MentalPrivacyState>;
+type StubAutonomyStrategyStore = StubScopedRecordStore<AutonomyStrategy>;
+type StubOuterVoiceStore = StubScopedRecordStore<OuterVoice>;
+type CountingOuterVoiceStore = CountingScopedRecordStore<OuterVoice>;
+type StubInnerLifeStore = StubScopedRecordStore<InnerLife>;
+type StubSelfContinuityStore = StubScopedRecordStore<SelfContinuity>;
+type StubFeltSignificanceStore = StubScopedRecordStore<FeltSignificance>;
+type StubTemperamentContinuityStore = StubScopedRecordStore<TemperamentContinuity>;
+type StubInnerConflictStore = StubScopedRecordStore<InnerConflict>;
+type CountingFeltSignificanceStore = CountingScopedRecordStore<FeltSignificance>;
+type CountingTemperamentContinuityStore = CountingScopedRecordStore<TemperamentContinuity>;
+type CountingInnerConflictStore = CountingScopedRecordStore<InnerConflict>;
 
 impl LongTermMemoryStore for StubLongTermMemoryStore {
     fn upsert_many(
@@ -846,7 +504,7 @@ struct StubExecutionStateStore {
     state: Mutex<Option<ExecutionState>>,
 }
 
-impl ExecutionStateStore for StubExecutionStateStore {
+impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
     fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -1077,7 +735,7 @@ struct StubSelfModelStore {
     model: Mutex<Option<SelfModel>>,
 }
 
-impl SelfModelStore for StubSelfModelStore {
+impl ScopedRecordStore<SelfModel> for StubSelfModelStore {
     fn get(&self, _chat_id: &str) -> Result<Option<SelfModel>> {
         Ok(self.model.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -1098,7 +756,7 @@ struct StubSelfAuthoredCoreStore {
     core: Mutex<Option<SelfAuthoredCore>>,
 }
 
-impl SelfAuthoredCoreStore for StubSelfAuthoredCoreStore {
+impl ScopedRecordStore<SelfAuthoredCore> for StubSelfAuthoredCoreStore {
     fn get(&self, _scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
         Ok(self.core.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -1117,7 +775,7 @@ impl SelfAuthoredCoreStore for StubSelfAuthoredCoreStore {
 #[derive(Default)]
 struct ErrorSelfAuthoredCoreStore;
 
-impl SelfAuthoredCoreStore for ErrorSelfAuthoredCoreStore {
+impl ScopedRecordStore<SelfAuthoredCore> for ErrorSelfAuthoredCoreStore {
     fn get(&self, _scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
         Err(Error::config(
             "prompt_self_authored_core",
@@ -1139,7 +797,7 @@ struct StubRelationshipConstitutionStore {
     value: Mutex<Option<RelationshipConstitution>>,
 }
 
-impl RelationshipConstitutionStore for StubRelationshipConstitutionStore {
+impl ScopedRecordStore<RelationshipConstitution> for StubRelationshipConstitutionStore {
     fn get(&self, _scope_id: &str) -> Result<Option<RelationshipConstitution>> {
         Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -1247,83 +905,16 @@ impl SubjectSoulRelationshipRuntimeReadStore for FixedRelationshipRuntimeReadSto
     }
 }
 
-#[derive(Default)]
-struct StubRelationshipPortfolioStore {
-    value: Mutex<Option<crate::memory::RelationshipPortfolio>>,
-}
-
-impl RelationshipPortfolioStore for StubRelationshipPortfolioStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<crate::memory::RelationshipPortfolio>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, portfolio: &crate::memory::RelationshipPortfolio) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(portfolio.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubRelationshipTopologyStore {
-    value: Mutex<Option<RelationshipTopology>>,
-}
-
-impl RelationshipTopologyStore for StubRelationshipTopologyStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<RelationshipTopology>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, topology: &RelationshipTopology) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(topology.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct CountingRelationshipTopologyStore {
-    value: Mutex<Option<RelationshipTopology>>,
-    get_calls: AtomicU32,
-}
-
-impl CountingRelationshipTopologyStore {
-    fn get_calls(&self) -> u32 {
-        self.get_calls.load(Ordering::Relaxed)
-    }
-}
-
-impl RelationshipTopologyStore for CountingRelationshipTopologyStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<RelationshipTopology>> {
-        self.get_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, topology: &RelationshipTopology) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(topology.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
+type StubRelationshipPortfolioStore = StubScopedRecordStore<crate::memory::RelationshipPortfolio>;
+type StubRelationshipTopologyStore = StubScopedRecordStore<RelationshipTopology>;
+type CountingRelationshipTopologyStore = CountingScopedRecordStore<RelationshipTopology>;
 
 #[derive(Default)]
 struct StubPrivateDocStore {
     workspace: Mutex<Option<PrivateDocWorkspace>>,
 }
 
-impl PrivateDocStore for StubPrivateDocStore {
+impl ScopedRecordStore<PrivateDocWorkspace> for StubPrivateDocStore {
     fn get(&self, _chat_id: &str) -> Result<Option<PrivateDocWorkspace>> {
         Ok(self
             .workspace

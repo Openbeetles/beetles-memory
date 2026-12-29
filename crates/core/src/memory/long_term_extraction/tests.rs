@@ -23,7 +23,7 @@ struct StubLongTermMemoryExtractionStateStore {
     clears: Mutex<u32>,
 }
 
-impl LongTermMemoryExtractionStateStore for StubLongTermMemoryExtractionStateStore {
+impl ScopedRecordStore<LongTermMemoryExtractionState> for StubLongTermMemoryExtractionStateStore {
     fn get(&self, _chat_id: &str) -> Result<Option<LongTermMemoryExtractionState>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }

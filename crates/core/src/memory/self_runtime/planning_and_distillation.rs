@@ -312,7 +312,7 @@ pub(super) fn apply_self_runtime_post_finalize_gates(
 }
 
 pub(super) fn persist_felt_significance_refresh_outcome(
-    store: &dyn FeltSignificanceStore,
+    store: &dyn ScopedRecordStore<FeltSignificance>,
     scope_id: &str,
     existing: Option<FeltSignificance>,
     refresh_result: Result<FeltSignificanceRefreshCandidate>,
@@ -355,7 +355,7 @@ pub(super) fn persist_felt_significance_refresh_outcome(
 }
 
 pub(super) fn persist_temperament_continuity_refresh_outcome(
-    store: &dyn TemperamentContinuityStore,
+    store: &dyn ScopedRecordStore<TemperamentContinuity>,
     scope_id: &str,
     existing: Option<TemperamentContinuity>,
     refresh_result: Result<TemperamentContinuityRefreshCandidate>,
@@ -400,7 +400,7 @@ pub(super) fn persist_temperament_continuity_refresh_outcome(
 }
 
 pub(super) fn persist_inner_conflict_refresh_outcome(
-    store: &dyn InnerConflictStore,
+    store: &dyn ScopedRecordStore<InnerConflict>,
     scope_id: &str,
     existing: Option<InnerConflict>,
     refresh_result: Result<InnerConflictRefreshCandidate>,
@@ -575,8 +575,8 @@ pub(super) struct PlanningSoulJournalWorkspace<'a> {
 }
 
 macro_rules! impl_planning_soul_journal_store {
-    ($trait_name:ident, $field:ident, $value:ty, $set_variant:ident, $clear_variant:ident) => {
-        impl $trait_name for PlanningSoulJournalWorkspace<'_> {
+    ($field:ident, $value:ty, $set_variant:ident, $clear_variant:ident) => {
+        impl ScopedRecordStore<$value> for PlanningSoulJournalWorkspace<'_> {
             fn get(&self, scope_id: &str) -> Result<Option<$value>> {
                 for effect in self.journal.effects().iter().rev() {
                     match effect {
@@ -614,103 +614,78 @@ macro_rules! impl_planning_soul_journal_store {
 }
 
 impl_planning_soul_journal_store!(
-    WorldSenseStore,
     world_sense_store,
     crate::memory::WorldSense,
     SetWorldSense,
     ClearWorldSense
 );
-
 impl_planning_soul_journal_store!(
-    AutonomyStrategyStore,
     autonomy_strategy_store,
     crate::memory::AutonomyStrategy,
     SetAutonomyStrategy,
     ClearAutonomyStrategy
 );
-
 impl_planning_soul_journal_store!(
-    InnerLifeStore,
     inner_life_store,
     crate::memory::InnerLife,
     SetInnerLife,
     ClearInnerLife
 );
-
 impl_planning_soul_journal_store!(
-    SelfModelStore,
     self_model_store,
     crate::memory::SelfModel,
     SetSelfModel,
     ClearSelfModel
 );
-
 impl_planning_soul_journal_store!(
-    SelfContinuityStore,
     self_continuity_store,
     crate::memory::SelfContinuity,
     SetSelfContinuity,
     ClearSelfContinuity
 );
-
 impl_planning_soul_journal_store!(
-    FeltSignificanceStore,
     felt_significance_store,
     crate::memory::FeltSignificance,
     SetFeltSignificance,
     ClearFeltSignificance
 );
-
 impl_planning_soul_journal_store!(
-    TemperamentContinuityStore,
     temperament_continuity_store,
     crate::memory::TemperamentContinuity,
     SetTemperamentContinuity,
     ClearTemperamentContinuity
 );
-
 impl_planning_soul_journal_store!(
-    InnerConflictStore,
     inner_conflict_store,
     crate::memory::InnerConflict,
     SetInnerConflict,
     ClearInnerConflict
 );
-
 impl_planning_soul_journal_store!(
-    PrivateDocStore,
     private_doc_store,
     crate::memory::PrivateDocWorkspace,
     SetPrivateDoc,
     ClearPrivateDoc
 );
-
 impl_planning_soul_journal_store!(
-    MentalPrivacyStore,
     mental_privacy_store,
     crate::memory::MentalPrivacyState,
     SetMentalPrivacy,
     ClearMentalPrivacy
 );
-
 impl_planning_soul_journal_store!(
-    OuterVoiceStore,
     outer_voice_store,
     crate::memory::OuterVoice,
     SetOuterVoice,
     ClearOuterVoice
 );
-
 impl_planning_soul_journal_store!(
-    RelationshipTopologyStore,
     relationship_topology_store,
     crate::memory::RelationshipTopology,
     SetRelationshipTopology,
     ClearRelationshipTopology
 );
-
 impl_planning_soul_journal_store!(
-    RelationshipPortfolioStore,
     relationship_portfolio_store,
     crate::memory::RelationshipPortfolio,
     SetRelationshipPortfolio,

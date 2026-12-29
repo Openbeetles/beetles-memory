@@ -15,8 +15,8 @@ use std::fmt::Write as _;
 use super::{
     llm_json::{coerce_json_text, parse_llm_json_payload, LlmJsonPayload},
     memory_policy, relationship_scope_id, render_turn_observation_ledger_block,
-    ExecutionStatePolicy, MemoryProfile, SessionMessage, SessionStore, SessionSummaryStore,
-    TurnLedgerStore, TurnObservationLedger,
+    ExecutionStatePolicy, MemoryProfile, ScopedRecordStore, SessionMessage, SessionStore,
+    SessionSummaryStore, TurnLedgerStore, TurnObservationLedger,
 };
 
 pub const EXECUTION_STATE_SYSTEM_PROMPT: &str = "You maintain a compact live execution state for a personal AI assistant. Return JSON only: either null or one object with fields status, goal, progress, blocker, next_action, last_output, active_constraints, open_questions, latest_observations, next_best_actions. status must be active, blocked, or done. Capture only the current task/project execution context that should guide the next turn: the current goal, latest concrete progress, blocker, next action, latest meaningful output, and the compact working set that will improve the next decision. Replace old state when the focus changes instead of keeping parallel tasks. Prefer concrete task names, changed progress, real constraints, unanswered questions, grounded observations, and actionable next steps. Use short arrays for working-set fields when useful; omit noise instead of filling placeholders. Do not return vague placeholders such as continue, keep going, processing, current task, or done unless paired with concrete task detail. Do not store greetings, chit-chat, durable user profile facts, stable preferences, or general long-term memory. Return null when there is no active execution context worth carrying to the next turn. Keep fields short and concrete.";
@@ -97,12 +97,6 @@ impl ExecutionState {
     }
 }
 
-pub trait ExecutionStateStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<ExecutionState>>;
-    fn set(&self, chat_id: &str, state: &ExecutionState) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecutionStateRefreshInput<'a> {
     pub mounted_subject_id: &'a str,
@@ -119,7 +113,7 @@ pub struct ExecutionStateRefreshInput<'a> {
 pub struct ExecutionStateRefreshContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
     pub turn_ledger_store: &'a dyn TurnLedgerStore,
 }
 
@@ -250,7 +244,7 @@ pub fn render_execution_state_block(state: &ExecutionState, max_len: usize) -> O
 
 #[cfg(test)]
 pub(crate) fn seed_execution_state_from_turn(
-    store: &dyn ExecutionStateStore,
+    store: &dyn ScopedRecordStore<ExecutionState>,
     input: ProvisionalExecutionStateInput<'_>,
 ) -> Result<bool> {
     if input.ingress != IngressKind::User || input.channel == "cron" {
@@ -1293,7 +1287,7 @@ mod tests {
         entries: Mutex<HashMap<String, TurnLedger>>,
     }
 
-    impl ExecutionStateStore for StubExecutionStateStore {
+    impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
         fn get(&self, chat_id: &str) -> Result<Option<ExecutionState>> {
             Ok(self
                 .entries

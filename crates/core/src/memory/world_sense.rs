@@ -16,9 +16,9 @@ use super::{
     llm_json::{get_object_text, parse_llm_json_payload, LlmJsonPayload},
     memory_policy, relationship_scope_id, render_autonomy_strategy_block,
     render_execution_state_block, render_self_continuity_block, whole_record_lease_advanced,
-    AutonomyStrategy, AutonomyStrategyStore, ExecutionState, ExecutionStateStore, MemoryProfile,
-    PerceptionView, RemindAtStore, SelfContinuity, SelfContinuityStore, SessionMessage,
-    SessionStore, SessionSummaryStore, UserLocalTimeContext, WorldSensePolicy, WorldSenseStore,
+    AutonomyStrategy, ExecutionState, MemoryProfile, PerceptionView, RemindAtStore,
+    ScopedRecordStore, SelfContinuity, SessionMessage, SessionStore, SessionSummaryStore,
+    UserLocalTimeContext, WorldSensePolicy,
 };
 
 pub const WORLD_SENSE_SYSTEM_PROMPT: &str = "You maintain the subject's private world-sense layer. Return JSON only: either null or one object with fields current_scene, body_state, social_field, world_changes, external_focus. Describe the current outer situation and what deserves attention. Device telemetry is operating context, not a physical body or identity; summarize any actionable limitation without counters, implementation terms, or invented sensations. Do not write self-model, inner-life drift, or transcript summary. Keep it compact and situational.";
@@ -135,10 +135,10 @@ pub struct WorldSenseRefreshInput<'a> {
 pub struct WorldSenseRefreshContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub autonomy_strategy_store: &'a dyn AutonomyStrategyStore,
-    pub world_sense_store: &'a dyn WorldSenseStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub autonomy_strategy_store: &'a dyn ScopedRecordStore<AutonomyStrategy>,
+    pub world_sense_store: &'a dyn ScopedRecordStore<WorldSense>,
     pub remind_store: &'a dyn RemindAtStore,
     pub task_store: &'a dyn TaskStore,
 }

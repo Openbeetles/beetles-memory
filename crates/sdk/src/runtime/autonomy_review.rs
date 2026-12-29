@@ -10,8 +10,8 @@ use crate::PressureLevel;
 use bm_core::llm::{LlmClient, LlmHttpClient, ToolChoicePolicy};
 use bm_core::memory::{
     compile_autonomy_cadence_readout, idle_resource_pressure_blocks_run,
-    render_persistent_self_authored_core_block, AutonomyStrategyStore,
-    SelfAuthoredCoreRefreshPlanV1, SelfContinuityStore,
+    render_persistent_self_authored_core_block, AutonomyStrategy, ScopedRecordStore,
+    SelfAuthoredCoreRefreshPlanV1, SelfContinuity,
 };
 
 use super::MemoryRuntime;
@@ -301,8 +301,8 @@ impl MemoryRuntime {
             return Ok(None);
         };
         let subject = &base.owner.subject_id;
-        let strategy = AutonomyStrategyStore::get(&stores, subject)?;
-        let continuity = SelfContinuityStore::get(&stores, subject)?;
+        let strategy = ScopedRecordStore::<AutonomyStrategy>::get(&stores, subject)?;
+        let continuity = ScopedRecordStore::<SelfContinuity>::get(&stores, subject)?;
         let cadence =
             compile_autonomy_cadence_readout(strategy.as_ref(), continuity.as_ref(), None);
         let Some(interval) = cadence.idle_interval_secs else {

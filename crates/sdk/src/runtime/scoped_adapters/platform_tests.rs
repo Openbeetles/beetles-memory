@@ -9,32 +9,28 @@ use bm_core::memory::authorization::SubjectAuthorityRoot;
 use bm_core::memory::{
     long_term_version_head_key, long_term_version_material_key,
     long_term_version_scope_manifest_key, plan_long_term_memory_upsert,
-    scoped_long_term_control_storage_key, AutonomyStrategy, AutonomyStrategyStore,
-    CanonicalTurnDelta, ContinuityCapsuleDraft, ContinuityCapsuleKind, ContinuityCapsuleScopeKind,
+    scoped_long_term_control_storage_key, AutonomyStrategy, CanonicalTurnDelta,
+    ContinuityCapsuleDraft, ContinuityCapsuleKind, ContinuityCapsuleScopeKind,
     ContinuityCapsuleStore, ConversationKey, ConversationScope, ConversationTranscriptStore,
-    CoreRevisionLedger, CoreRevisionLedgerStore, DerivedMemoryPlane, DerivedMemoryRef,
-    ExecutionState, FeltSignificance, FeltSignificanceStore, HostRefVisibility, IngressKind,
-    InnerConflict, InnerConflictStore, InnerLife, InnerLifeStore, LongTermControlOperation,
+    CoreRevisionLedger, DerivedMemoryPlane, DerivedMemoryRef, ExecutionState, FeltSignificance,
+    HostRefVisibility, IngressKind, InnerConflict, InnerLife, LongTermControlOperation,
     LongTermMemoryControlReadStore, LongTermMemoryDraft, LongTermMemoryEntryPlan,
     LongTermMemoryExtractionState, LongTermMemoryHeadManifest, LongTermMemoryKind,
     LongTermMemoryProvenance, LongTermMemoryReadStore, LongTermMemoryRetainedRevisionDigest,
     LongTermMemoryTombstone, LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
     LongTermMemoryVersionScopeManifest, LongTermTombstoneScope, MemoryEvidenceAuthority,
     MemoryPrivacyClass, MemorySubjectVisibilityPolicy, MemoryTurnDeliveryStatus,
-    MemoryTurnProtocol, MemoryTurnSource, MentalPrivacyState, MentalPrivacyStore, OuterVoice,
-    OuterVoiceStore, PrivateDocStore, PrivateDocWorkspace, PrivateGardenStore,
-    RelationshipConstitution, RelationshipConstitutionStore, RelationshipPortfolio,
-    RelationshipPortfolioStore, RelationshipTopology, RelationshipTopologyStore, SelfAuthoredCore,
-    SelfAuthoredCoreStore, SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore,
-    SessionSummaryStore, SubjectDescriptor, SubjectRegistry, TemperamentContinuity,
-    TemperamentContinuityStore, TranscriptAppendIntent, TranscriptAssistantMessage,
-    TranscriptAttrEnvelope, TranscriptAttrGovernance, TranscriptAttrRedactionPolicy,
-    TranscriptAttrScope, TranscriptAttrSource, TranscriptAttrSourceKind, TranscriptAttrTarget,
-    TranscriptAttrValueKind, TranscriptConversationAlias, TranscriptEvidenceRef,
-    TranscriptInputMessage, TranscriptTurnRecord, TurnContinuityEvidence,
-    TurnContinuityEvidenceStore, TurnLedger, TurnLedgerStore, WorldSense,
-    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
-    LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    MemoryTurnProtocol, MemoryTurnSource, MentalPrivacyState, OuterVoice, PrivateDocWorkspace,
+    PrivateGardenStore, RelationshipConstitution, RelationshipPortfolio, RelationshipTopology,
+    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionSummaryStore,
+    SubjectDescriptor, SubjectRegistry, TemperamentContinuity, TranscriptAppendIntent,
+    TranscriptAssistantMessage, TranscriptAttrEnvelope, TranscriptAttrGovernance,
+    TranscriptAttrRedactionPolicy, TranscriptAttrScope, TranscriptAttrSource,
+    TranscriptAttrSourceKind, TranscriptAttrTarget, TranscriptAttrValueKind,
+    TranscriptConversationAlias, TranscriptEvidenceRef, TranscriptInputMessage,
+    TranscriptTurnRecord, TurnContinuityEvidence, TurnContinuityEvidenceStore, TurnLedger,
+    TurnLedgerStore, WorldSense, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
 };
 use bm_core::platform::Platform;
 use bm_core::reminder::ReminderItem;
@@ -574,57 +570,54 @@ fn continuity_capsules_and_task_stores_maintain_recall_indexes_and_bridges() {
 fn all_19_sealed_and_retired_traits_fail_closed() {
     let p = open_in_memory_platform();
 
-    // 14 sealed Soul KeyedJsonStores
-    assert_eq!(SelfModelStore::get(&p, "k").unwrap(), None);
-    assert!(SelfModelStore::set(&p, "k", &SelfModel::default()).is_err());
-    assert!(SelfModelStore::clear(&p, "k").is_err());
+    fn assert_sealed_soul_store<T>(p: &ScopedStoragePlatform)
+    where
+        T: Default + PartialEq + std::fmt::Debug,
+        ScopedStoragePlatform: ScopedRecordStore<T>,
+    {
+        assert_eq!(ScopedRecordStore::<T>::get(p, "k").unwrap(), None);
+        let set_err = ScopedRecordStore::<T>::set(p, "k", &T::default()).unwrap_err();
+        assert!(set_err.to_string().contains("verified_soul_view_required"));
+        let clear_err = ScopedRecordStore::<T>::clear(p, "k").unwrap_err();
+        assert!(clear_err
+            .to_string()
+            .contains("verified_soul_view_required"));
+    }
 
-    assert_eq!(SelfAuthoredCoreStore::get(&p, "k").unwrap(), None);
-    assert!(SelfAuthoredCoreStore::set(&p, "k", &SelfAuthoredCore::default()).is_err());
-    assert!(SelfAuthoredCoreStore::clear(&p, "k").is_err());
+    // 14 sealed Soul ScopedRecordStore<T> layers
+    assert_sealed_soul_store::<SelfModel>(&p);
+    assert_sealed_soul_store::<SelfAuthoredCore>(&p);
+    assert_sealed_soul_store::<CoreRevisionLedger>(&p);
+    assert_sealed_soul_store::<SelfContinuity>(&p);
+    assert_sealed_soul_store::<RelationshipPortfolio>(&p);
+    assert_sealed_soul_store::<RelationshipTopology>(&p);
+    assert_sealed_soul_store::<OuterVoice>(&p);
+    assert_sealed_soul_store::<AutonomyStrategy>(&p);
+    assert_sealed_soul_store::<InnerLife>(&p);
+    assert_sealed_soul_store::<FeltSignificance>(&p);
+    assert_sealed_soul_store::<TemperamentContinuity>(&p);
+    assert_sealed_soul_store::<InnerConflict>(&p);
+    assert_sealed_soul_store::<MentalPrivacyState>(&p);
+    assert_sealed_soul_store::<PrivateDocWorkspace>(&p);
 
-    assert_eq!(CoreRevisionLedgerStore::get(&p, "k").unwrap(), None);
-    assert!(CoreRevisionLedgerStore::set(&p, "k", &CoreRevisionLedger::default()).is_err());
-
-    assert_eq!(SelfContinuityStore::get(&p, "k").unwrap(), None);
-    assert!(SelfContinuityStore::set(&p, "k", &SelfContinuity::default()).is_err());
-
-    assert_eq!(RelationshipPortfolioStore::get(&p, "k").unwrap(), None);
-    assert!(RelationshipPortfolioStore::set(&p, "k", &RelationshipPortfolio::default()).is_err());
-
-    assert_eq!(RelationshipTopologyStore::get(&p, "k").unwrap(), None);
-    assert!(RelationshipTopologyStore::set(&p, "k", &RelationshipTopology::default()).is_err());
-
-    assert_eq!(OuterVoiceStore::get(&p, "k").unwrap(), None);
-    assert!(OuterVoiceStore::set(&p, "k", &OuterVoice::default()).is_err());
-
-    assert_eq!(AutonomyStrategyStore::get(&p, "k").unwrap(), None);
-    assert!(AutonomyStrategyStore::set(&p, "k", &AutonomyStrategy::default()).is_err());
-
-    assert_eq!(InnerLifeStore::get(&p, "k").unwrap(), None);
-    assert!(InnerLifeStore::set(&p, "k", &InnerLife::default()).is_err());
-
-    assert_eq!(FeltSignificanceStore::get(&p, "k").unwrap(), None);
-    assert!(FeltSignificanceStore::set(&p, "k", &FeltSignificance::default()).is_err());
-
-    assert_eq!(TemperamentContinuityStore::get(&p, "k").unwrap(), None);
-    assert!(TemperamentContinuityStore::set(&p, "k", &TemperamentContinuity::default()).is_err());
-
-    assert_eq!(InnerConflictStore::get(&p, "k").unwrap(), None);
-    assert!(InnerConflictStore::set(&p, "k", &InnerConflict::default()).is_err());
-
-    assert_eq!(MentalPrivacyStore::get(&p, "k").unwrap(), None);
-    assert!(MentalPrivacyStore::set(&p, "k", &MentalPrivacyState::default()).is_err());
-
-    assert_eq!(PrivateDocStore::get(&p, "k").unwrap(), None);
-    assert!(PrivateDocStore::set(&p, "k", &PrivateDocWorkspace::default()).is_err());
-
-    // RelationshipConstitutionStore
-    assert_eq!(RelationshipConstitutionStore::get(&p, "k").unwrap(), None);
-    assert!(
-        RelationshipConstitutionStore::set(&p, "k", &RelationshipConstitution::default()).is_err()
+    // Retired RelationshipConstitution layer
+    assert_eq!(
+        ScopedRecordStore::<RelationshipConstitution>::get(&p, "k").unwrap(),
+        None
     );
-    assert!(RelationshipConstitutionStore::clear(&p, "k").is_err());
+    let rc_set_err = ScopedRecordStore::<RelationshipConstitution>::set(
+        &p,
+        "k",
+        &RelationshipConstitution::default(),
+    )
+    .unwrap_err();
+    assert!(rc_set_err
+        .to_string()
+        .contains("relationship_source_constitutions"));
+    let rc_clear_err = ScopedRecordStore::<RelationshipConstitution>::clear(&p, "k").unwrap_err();
+    assert!(rc_clear_err
+        .to_string()
+        .contains("relationship_source_constitutions"));
 
     // PrivateGardenStore: all 5 methods fail closed
     assert!(PrivateGardenStore::list(&p, "subject:a", 10).is_err());

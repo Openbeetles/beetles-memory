@@ -23,11 +23,9 @@ use super::{
     normalize_private_garden_doc_path, render_outer_voice_block,
     render_recent_persona_evidence_block, render_relationship_constitution_block,
     render_self_continuity_block, render_self_model_block, resolve_relationship_id,
-    scrub_private_source_echoes, InnerLife, InnerLifeStore, OuterVoice, OuterVoiceStore,
-    PrivateDocStore, PrivateDocWorkspace, PrivateGardenDocRecord, PrivateGardenDocRole,
-    PrivateGardenStore, RecentPersonaEvidence, RelationshipConstitution,
-    RelationshipConstitutionStore, SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore,
-    SessionMessage,
+    scrub_private_source_echoes, InnerLife, OuterVoice, PrivateDocWorkspace,
+    PrivateGardenDocRecord, PrivateGardenDocRole, PrivateGardenStore, RecentPersonaEvidence,
+    RelationshipConstitution, ScopedRecordStore, SelfContinuity, SelfModel, SessionMessage,
 };
 
 const MENTAL_PRIVACY_MAX_LOG_ENTRIES: usize = 32;
@@ -368,36 +366,30 @@ pub struct MentalPrivacyState {
     pub updated_at: u64,
 }
 
-pub trait MentalPrivacyStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<MentalPrivacyState>>;
-    fn set(&self, chat_id: &str, state: &MentalPrivacyState) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
 pub struct MentalPrivacyReviewContext<'a> {
-    pub mental_privacy_store: &'a dyn MentalPrivacyStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub inner_life_store: &'a dyn InnerLifeStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
+    pub mental_privacy_store: &'a dyn ScopedRecordStore<MentalPrivacyState>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub inner_life_store: &'a dyn ScopedRecordStore<InnerLife>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
     pub private_garden_store: &'a dyn PrivateGardenStore,
 }
 
 pub struct MentalPrivacyDisclosureAdjudicationContext<'a> {
-    pub mental_privacy_store: &'a dyn MentalPrivacyStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub inner_life_store: &'a dyn InnerLifeStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
+    pub mental_privacy_store: &'a dyn ScopedRecordStore<MentalPrivacyState>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub inner_life_store: &'a dyn ScopedRecordStore<InnerLife>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
     pub private_garden_store: &'a dyn PrivateGardenStore,
 }
 
 pub struct BoundaryPersonaRefreshContext<'a> {
-    pub mental_privacy_store: &'a dyn MentalPrivacyStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
-    pub outer_voice_store: &'a dyn OuterVoiceStore,
+    pub mental_privacy_store: &'a dyn ScopedRecordStore<MentalPrivacyState>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
+    pub outer_voice_store: &'a dyn ScopedRecordStore<OuterVoice>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

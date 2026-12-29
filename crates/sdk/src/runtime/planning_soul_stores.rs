@@ -1405,76 +1405,76 @@ impl PlanningSubjectSoulGenerationStores {
             }
             match effect {
                 SelfRuntimePlannedEffectV1::SetAutonomyStrategy { scope_id, value } => {
-                    AutonomyStrategyStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearAutonomyStrategy { scope_id } => {
-                    AutonomyStrategyStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<AutonomyStrategy>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetInnerLife { scope_id, value } => {
-                    InnerLifeStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearInnerLife { scope_id } => {
-                    InnerLifeStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<InnerLife>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetSelfModel { scope_id, value } => {
-                    SelfModelStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearSelfModel { scope_id } => {
-                    SelfModelStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<SelfModel>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetSelfContinuity { scope_id, value } => {
-                    SelfContinuityStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearSelfContinuity { scope_id } => {
-                    SelfContinuityStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<SelfContinuity>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetFeltSignificance { scope_id, value } => {
-                    FeltSignificanceStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearFeltSignificance { scope_id } => {
-                    FeltSignificanceStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<FeltSignificance>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetTemperamentContinuity { scope_id, value } => {
-                    TemperamentContinuityStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearTemperamentContinuity { scope_id } => {
-                    TemperamentContinuityStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<TemperamentContinuity>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetInnerConflict { scope_id, value } => {
-                    InnerConflictStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearInnerConflict { scope_id } => {
-                    InnerConflictStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<InnerConflict>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetPrivateDoc { scope_id, value } => {
-                    PrivateDocStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearPrivateDoc { scope_id } => {
-                    PrivateDocStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<PrivateDocWorkspace>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetMentalPrivacy { scope_id, value } => {
-                    MentalPrivacyStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearMentalPrivacy { scope_id } => {
-                    MentalPrivacyStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<MentalPrivacyState>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetOuterVoice { scope_id, value } => {
-                    OuterVoiceStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearOuterVoice { scope_id } => {
-                    OuterVoiceStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<OuterVoice>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetRelationshipTopology { scope_id, value } => {
-                    RelationshipTopologyStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearRelationshipTopology { scope_id } => {
-                    RelationshipTopologyStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<RelationshipTopology>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::SetRelationshipPortfolio { scope_id, value } => {
-                    RelationshipPortfolioStore::set(self, scope_id, value)?;
+                    ScopedRecordStore::set(self, scope_id, value)?;
                 }
                 SelfRuntimePlannedEffectV1::ClearRelationshipPortfolio { scope_id } => {
-                    RelationshipPortfolioStore::clear(self, scope_id)?;
+                    <Self as ScopedRecordStore<RelationshipPortfolio>>::clear(self, scope_id)?;
                 }
                 SelfRuntimePlannedEffectV1::UpsertPrivateGardenDoc {
                     subject_id,
@@ -1633,63 +1633,83 @@ pub(super) fn self_runtime_initial_effects_from_private_garden_mutations(
         .collect()
 }
 
-macro_rules! impl_planning_subject_soul_keyed_store {
-    ($trait_name:ident, $value_ty:ty, $layer:ident) => {
-        impl $trait_name for PlanningSubjectSoulGenerationStores {
-            fn get(&self, key: &str) -> Result<Option<$value_ty>> {
-                self.get_typed(SubjectSoulGenerationLayerKindV1::$layer, key)
-            }
-
-            fn set(&self, key: &str, value: &$value_ty) -> Result<()> {
-                self.set_typed(SubjectSoulGenerationLayerKindV1::$layer, key, value)
-            }
-
-            fn clear(&self, key: &str) -> Result<()> {
-                self.clear_typed(SubjectSoulGenerationLayerKindV1::$layer, key)
-            }
-        }
-    };
+/// Marker restricted strictly to the 12 isomorphic Subject Soul generation layers.
+/// `SelfAuthoredCore` and `CoreRevisionLedger` deliberately do NOT implement this trait
+/// so their explicit `ScopedRecordStore` impls remain coherence-disjoint (zero E0119).
+pub(crate) trait KeyedGenerationLayerRecord:
+    serde::Serialize + serde::de::DeserializeOwned
+{
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1;
 }
 
-impl_planning_subject_soul_keyed_store!(SelfModelStore, SelfModel, SelfModel);
+impl KeyedGenerationLayerRecord for SelfModel {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::SelfModel;
+}
+impl KeyedGenerationLayerRecord for SelfContinuity {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::SelfContinuity;
+}
+impl KeyedGenerationLayerRecord for RelationshipPortfolio {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::RelationshipPortfolio;
+}
+impl KeyedGenerationLayerRecord for RelationshipTopology {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::RelationshipTopology;
+}
+impl KeyedGenerationLayerRecord for AutonomyStrategy {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::AutonomyStrategy;
+}
+impl KeyedGenerationLayerRecord for OuterVoice {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::OuterVoice;
+}
+impl KeyedGenerationLayerRecord for InnerLife {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::InnerLife;
+}
+impl KeyedGenerationLayerRecord for FeltSignificance {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::FeltSignificance;
+}
+impl KeyedGenerationLayerRecord for TemperamentContinuity {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::TemperamentContinuity;
+}
+impl KeyedGenerationLayerRecord for InnerConflict {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::InnerConflict;
+}
+impl KeyedGenerationLayerRecord for MentalPrivacyState {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::MentalPrivacy;
+}
+impl KeyedGenerationLayerRecord for PrivateDocWorkspace {
+    const LAYER_KIND: SubjectSoulGenerationLayerKindV1 =
+        SubjectSoulGenerationLayerKindV1::PrivateDocument;
+}
 
-impl_planning_subject_soul_keyed_store!(SelfContinuityStore, SelfContinuity, SelfContinuity);
+impl<T: KeyedGenerationLayerRecord> ScopedRecordStore<T> for PlanningSubjectSoulGenerationStores {
+    fn get(&self, key: &str) -> Result<Option<T>> {
+        self.get_typed(T::LAYER_KIND, key)
+    }
 
-impl_planning_subject_soul_keyed_store!(
-    RelationshipPortfolioStore,
-    RelationshipPortfolio,
-    RelationshipPortfolio
-);
+    fn set(&self, key: &str, value: &T) -> Result<()> {
+        self.set_typed(T::LAYER_KIND, key, value)
+    }
 
-impl_planning_subject_soul_keyed_store!(
-    RelationshipTopologyStore,
-    RelationshipTopology,
-    RelationshipTopology
-);
+    fn clear(&self, key: &str) -> Result<()> {
+        self.clear_typed(T::LAYER_KIND, key)
+    }
+}
 
-impl_planning_subject_soul_keyed_store!(AutonomyStrategyStore, AutonomyStrategy, AutonomyStrategy);
-
-impl_planning_subject_soul_keyed_store!(OuterVoiceStore, OuterVoice, OuterVoice);
-
-impl_planning_subject_soul_keyed_store!(InnerLifeStore, InnerLife, InnerLife);
-
-impl_planning_subject_soul_keyed_store!(FeltSignificanceStore, FeltSignificance, FeltSignificance);
-
-impl_planning_subject_soul_keyed_store!(
-    TemperamentContinuityStore,
-    TemperamentContinuity,
-    TemperamentContinuity
-);
-
-impl_planning_subject_soul_keyed_store!(InnerConflictStore, InnerConflict, InnerConflict);
-
-impl_planning_subject_soul_keyed_store!(MentalPrivacyStore, MentalPrivacyState, MentalPrivacy);
-
-impl_planning_subject_soul_keyed_store!(PrivateDocStore, PrivateDocWorkspace, PrivateDocument);
-
-impl SelfAuthoredCoreStore for PlanningSubjectSoulGenerationStores {
+impl ScopedRecordStore<SelfAuthoredCore> for PlanningSubjectSoulGenerationStores {
     fn get(&self, scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
-        SelfAuthoredCoreStore::get(&self.base, scope_id)
+        <VerifiedSubjectSoulProjectionStores as ScopedRecordStore<SelfAuthoredCore>>::get(
+            &self.base, scope_id,
+        )
     }
 
     fn set(&self, _scope_id: &str, _core: &SelfAuthoredCore) -> Result<()> {
@@ -1707,9 +1727,11 @@ impl SelfAuthoredCoreStore for PlanningSubjectSoulGenerationStores {
     }
 }
 
-impl CoreRevisionLedgerStore for PlanningSubjectSoulGenerationStores {
+impl ScopedRecordStore<CoreRevisionLedger> for PlanningSubjectSoulGenerationStores {
     fn get(&self, scope_id: &str) -> Result<Option<CoreRevisionLedger>> {
-        CoreRevisionLedgerStore::get(&self.base, scope_id)
+        <VerifiedSubjectSoulProjectionStores as ScopedRecordStore<CoreRevisionLedger>>::get(
+            &self.base, scope_id,
+        )
     }
 
     fn set(&self, _scope_id: &str, _ledger: &CoreRevisionLedger) -> Result<()> {

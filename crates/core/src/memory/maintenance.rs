@@ -22,11 +22,12 @@ use super::{
     memory_capability_profile, memory_policy, persist_long_term_memory_extraction_state,
     run_execution_state_refresh_with_state, run_memory_governance_kernel, run_memory_hygiene_jobs,
     run_session_summary_refresh_with_snapshot, should_refresh_execution_state,
-    ContinuityCapsuleStore, ExecutionStateRefreshContext, ExecutionStateRefreshInput,
-    ExecutionStateRefreshOutcome, ExecutionStateStore, LongTermMemoryExtractionStateStore,
+    ContinuityCapsuleStore, ExecutionState, ExecutionStateRefreshContext,
+    ExecutionStateRefreshInput, ExecutionStateRefreshOutcome, LongTermMemoryExtractionState,
     LongTermMemoryExtractionTurnInput, LongTermMemoryReadStore, MemoryGovernanceContext,
     MemoryGovernanceInput, MemoryHygieneContext, MemoryProfile, MemoryStore, PromptRecallIntent,
-    SessionStore, SessionSummaryRefreshOutcome, SessionSummaryStore, TurnLedgerStore,
+    ScopedRecordStore, SessionStore, SessionSummaryRefreshOutcome, SessionSummaryStore,
+    TurnLedgerStore,
 };
 
 const CONTINUITY_CAPSULE_RECENT_RUN_WINDOW_SECS: u64 = 6 * 60 * 60;
@@ -35,11 +36,11 @@ pub struct PostReplyMemoryMaintenanceContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub memory_store: &'a dyn MemoryStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
     pub active_work_store: &'a dyn ActiveWorkStore,
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
     pub continuity_capsule_store: &'a dyn ContinuityCapsuleStore,
-    pub extraction_state_store: &'a dyn LongTermMemoryExtractionStateStore,
+    pub extraction_state_store: &'a dyn ScopedRecordStore<LongTermMemoryExtractionState>,
     pub turn_ledger_store: &'a dyn TurnLedgerStore,
     pub skill_storage: &'a dyn SkillStorage,
     pub task_run_store: &'a dyn TaskRunStore,
@@ -503,9 +504,9 @@ mod tests {
     use crate::llm::{LlmModelCompat, LlmResponse, Message, StopReason, ToolChoicePolicy};
     use crate::memory::LongTermMemoryStore;
     use crate::memory::{
-        ExecutionState, ExecutionStateStore, LongTermMemoryExtractionState,
-        LongTermMemoryExtractionStateStore, MemoryStore, PrivateGardenDoc, PrivateGardenDocRecord,
-        PrivateGardenStore, SessionMessage, SessionSummaryStore, TurnLedger, TurnLedgerStore,
+        ExecutionState, LongTermMemoryExtractionState, MemoryStore, PrivateGardenDoc,
+        PrivateGardenDocRecord, PrivateGardenStore, ScopedRecordStore, SessionMessage,
+        SessionSummaryStore, TurnLedger, TurnLedgerStore,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -634,7 +635,7 @@ mod tests {
         clears: Mutex<u32>,
     }
 
-    impl LongTermMemoryExtractionStateStore for StubExtractionStateStore {
+    impl ScopedRecordStore<LongTermMemoryExtractionState> for StubExtractionStateStore {
         fn get(&self, _chat_id: &str) -> Result<Option<LongTermMemoryExtractionState>> {
             Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
         }
@@ -657,7 +658,7 @@ mod tests {
         clears: Mutex<u32>,
     }
 
-    impl ExecutionStateStore for StubExecutionStateStore {
+    impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
         fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
             Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
         }

@@ -97,111 +97,89 @@ impl PlanningWriteSpy {
     }
 }
 
-macro_rules! impl_planning_spy_simple_store {
-    ($trait_name:ident, $value:ty, $owner:literal) => {
-        impl $trait_name for PlanningWriteSpy {
-            fn get(&self, scope_id: &str) -> BeetleResult<Option<$value>> {
-                self.get_typed($owner, scope_id)
-            }
-
-            fn set(&self, scope_id: &str, value: &$value) -> BeetleResult<()> {
-                self.set_typed($owner, scope_id, value)
-            }
-
-            fn clear(&self, scope_id: &str) -> BeetleResult<()> {
-                self.clear_typed($owner, scope_id)
-            }
-        }
-    };
+trait SpyRecord: Serialize + serde::de::DeserializeOwned {
+    const OWNER: &'static str;
 }
 
-impl_planning_spy_simple_store!(SelfModelStore, crate::memory::SelfModel, "self_model");
+impl SpyRecord for crate::memory::SelfModel {
+    const OWNER: &'static str = "self_model";
+}
+impl SpyRecord for crate::memory::SelfAuthoredCore {
+    const OWNER: &'static str = "self_authored_core";
+}
+impl SpyRecord for crate::memory::CoreRevisionLedger {
+    const OWNER: &'static str = "core_revision_ledger";
+}
+impl SpyRecord for crate::memory::WorldSense {
+    const OWNER: &'static str = "world_sense";
+}
+impl SpyRecord for crate::memory::OuterVoice {
+    const OWNER: &'static str = "outer_voice";
+}
+impl SpyRecord for crate::memory::AutonomyStrategy {
+    const OWNER: &'static str = "autonomy_strategy";
+}
+impl SpyRecord for crate::memory::InnerLife {
+    const OWNER: &'static str = "inner_life";
+}
+impl SpyRecord for crate::memory::SelfContinuity {
+    const OWNER: &'static str = "self_continuity";
+}
+impl SpyRecord for crate::memory::FeltSignificance {
+    const OWNER: &'static str = "felt_significance";
+}
+impl SpyRecord for crate::memory::TemperamentContinuity {
+    const OWNER: &'static str = "temperament_continuity";
+}
+impl SpyRecord for crate::memory::InnerConflict {
+    const OWNER: &'static str = "inner_conflict";
+}
+impl SpyRecord for crate::memory::PrivateDocWorkspace {
+    const OWNER: &'static str = "private_doc";
+}
+impl SpyRecord for crate::memory::MentalPrivacyState {
+    const OWNER: &'static str = "mental_privacy";
+}
+impl SpyRecord for crate::memory::RelationshipConstitution {
+    const OWNER: &'static str = "relationship_constitution";
+}
+impl SpyRecord for crate::memory::RelationshipPortfolio {
+    const OWNER: &'static str = "relationship_portfolio";
+}
+impl SpyRecord for crate::memory::RelationshipTopology {
+    const OWNER: &'static str = "relationship_topology";
+}
+impl SpyRecord for crate::memory::ExecutionState {
+    const OWNER: &'static str = "execution_state";
+}
 
-impl_planning_spy_simple_store!(
-    SelfAuthoredCoreStore,
-    crate::memory::SelfAuthoredCore,
-    "self_authored_core"
-);
+impl<T: SpyRecord> ScopedRecordStore<T> for PlanningWriteSpy {
+    fn get(&self, scope_id: &str) -> BeetleResult<Option<T>> {
+        self.get_typed(T::OWNER, scope_id)
+    }
 
-impl_planning_spy_simple_store!(
-    CoreRevisionLedgerStore,
-    crate::memory::CoreRevisionLedger,
-    "core_revision_ledger"
-);
+    fn set(&self, scope_id: &str, value: &T) -> BeetleResult<()> {
+        self.set_typed(T::OWNER, scope_id, value)
+    }
 
-impl_planning_spy_simple_store!(WorldSenseStore, crate::memory::WorldSense, "world_sense");
+    fn clear(&self, scope_id: &str) -> BeetleResult<()> {
+        self.clear_typed(T::OWNER, scope_id)
+    }
+}
 
-impl_planning_spy_simple_store!(OuterVoiceStore, crate::memory::OuterVoice, "outer_voice");
+impl TurnLedgerStore for PlanningWriteSpy {
+    fn get(&self, scope_id: &str) -> BeetleResult<Option<crate::memory::TurnLedger>> {
+        self.get_typed("turn_ledger", scope_id)
+    }
 
-impl_planning_spy_simple_store!(
-    AutonomyStrategyStore,
-    crate::memory::AutonomyStrategy,
-    "autonomy_strategy"
-);
+    fn set(&self, scope_id: &str, value: &crate::memory::TurnLedger) -> BeetleResult<()> {
+        self.set_typed("turn_ledger", scope_id, value)
+    }
 
-impl_planning_spy_simple_store!(InnerLifeStore, crate::memory::InnerLife, "inner_life");
-
-impl_planning_spy_simple_store!(
-    SelfContinuityStore,
-    crate::memory::SelfContinuity,
-    "self_continuity"
-);
-
-impl_planning_spy_simple_store!(
-    FeltSignificanceStore,
-    crate::memory::FeltSignificance,
-    "felt_significance"
-);
-
-impl_planning_spy_simple_store!(
-    TemperamentContinuityStore,
-    crate::memory::TemperamentContinuity,
-    "temperament_continuity"
-);
-
-impl_planning_spy_simple_store!(
-    InnerConflictStore,
-    crate::memory::InnerConflict,
-    "inner_conflict"
-);
-
-impl_planning_spy_simple_store!(
-    PrivateDocStore,
-    crate::memory::PrivateDocWorkspace,
-    "private_doc"
-);
-
-impl_planning_spy_simple_store!(
-    MentalPrivacyStore,
-    crate::memory::MentalPrivacyState,
-    "mental_privacy"
-);
-
-impl_planning_spy_simple_store!(
-    RelationshipConstitutionStore,
-    crate::memory::RelationshipConstitution,
-    "relationship_constitution"
-);
-
-impl_planning_spy_simple_store!(
-    RelationshipPortfolioStore,
-    crate::memory::RelationshipPortfolio,
-    "relationship_portfolio"
-);
-
-impl_planning_spy_simple_store!(
-    RelationshipTopologyStore,
-    crate::memory::RelationshipTopology,
-    "relationship_topology"
-);
-
-impl_planning_spy_simple_store!(
-    ExecutionStateStore,
-    crate::memory::ExecutionState,
-    "execution_state"
-);
-
-impl_planning_spy_simple_store!(TurnLedgerStore, crate::memory::TurnLedger, "turn_ledger");
+    fn clear(&self, scope_id: &str) -> BeetleResult<()> {
+        self.clear_typed("turn_ledger", scope_id)
+    }
+}
 
 impl SessionStore for PlanningWriteSpy {
     fn append(&self, _chat_id: &str, _role: &str, _content: &str) -> BeetleResult<()> {

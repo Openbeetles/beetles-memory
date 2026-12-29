@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use super::{
     resolve_relationship_id, turn_ledger_observed_at_ms, MentalPrivacyState, OuterVoice,
-    RecentPersonaEvidence, TurnLedger, WorldSense,
+    RecentPersonaEvidence, ScopedRecordStore, TurnLedger, WorldSense,
 };
 
 const RELATIONSHIP_TEXT_MAX_CHARS: usize = 120;
@@ -152,7 +152,7 @@ pub struct RelationshipSelectorInput<'a> {
 }
 
 pub fn upsert_relationship_topology_entry(
-    store: &dyn RelationshipTopologyStore,
+    store: &dyn ScopedRecordStore<RelationshipTopology>,
     input: RelationshipTopologyUpsertInput<'_>,
 ) -> Result<RelationshipTopologyRefreshOutcome> {
     let channel = normalize_scope_field(input.channel, RELATIONSHIP_TEXT_MAX_CHARS);
@@ -616,29 +616,21 @@ fn boundary_disclosure_style_label(style: crate::memory::BoundaryDisclosureStyle
     }
 }
 
-pub trait RelationshipTopologyStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<RelationshipTopology>>;
-    fn set(&self, scope_id: &str, topology: &RelationshipTopology) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         render_relationship_topology_block, select_relationship_topology_targets,
         upsert_relationship_topology_entry, RelationshipSelectorInput, RelationshipTopology,
-        RelationshipTopologyEntry, RelationshipTopologyRefreshOutcome, RelationshipTopologyStore,
+        RelationshipTopologyEntry, RelationshipTopologyRefreshOutcome,
         RelationshipTopologyUpsertInput,
     };
-    use crate::error::Result;
+    use crate::memory::scoped_record_test_stubs::MapScopedRecordStore;
     use crate::memory::{
         relationship_scope_id, BoundaryDisclosureStyle, BoundaryPersonaPosture,
         BoundaryPersonaState, MentalPrivacyState, OuterVoice, RecentPersonaEvidence,
-        RelationalBoundaryState, TurnLedger, TurnLedgerStatus, TurnPersonaDisclosureLedger,
-        TurnPersonaLedger, TurnPersonaPriorityLedger, WorldSense,
+        RelationalBoundaryState, ScopedRecordStore, TurnLedger, TurnLedgerStatus,
+        TurnPersonaDisclosureLedger, TurnPersonaLedger, TurnPersonaPriorityLedger, WorldSense,
     };
-    use std::collections::HashMap;
-    use std::sync::Mutex;
 
     const TEST_SUBJECT_ID: &str = "agent:test";
 
@@ -646,37 +638,7 @@ mod tests {
         relationship_scope_id(TEST_SUBJECT_ID, channel, chat_id)
     }
 
-    #[derive(Default)]
-    struct StubRelationshipTopologyStore {
-        values: Mutex<HashMap<String, RelationshipTopology>>,
-    }
-
-    impl RelationshipTopologyStore for StubRelationshipTopologyStore {
-        fn get(&self, scope_id: &str) -> Result<Option<RelationshipTopology>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, topology: &RelationshipTopology) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(scope_id.to_string(), topology.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
+    type StubRelationshipTopologyStore = MapScopedRecordStore<RelationshipTopology>;
 
     #[test]
     fn upsert_relationship_topology_collects_existing_relationship_signals() {

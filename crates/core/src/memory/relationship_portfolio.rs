@@ -8,7 +8,9 @@ use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
-use super::{RelationshipSelectionTarget, RelationshipTopology, SelfAuthoredCore};
+use super::{
+    RelationshipSelectionTarget, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
+};
 
 const RELATIONSHIP_PORTFOLIO_REASON_MAX_CHARS: usize = 120;
 const RELATIONSHIP_PORTFOLIO_RENDER_LIMIT: usize = 4;
@@ -157,7 +159,7 @@ pub enum RelationshipPortfolioSyncOutcome {
 }
 
 pub fn sync_relationship_portfolio(
-    store: &dyn RelationshipPortfolioStore,
+    store: &dyn ScopedRecordStore<RelationshipPortfolio>,
     mounted_subject_id: &str,
     topology: Option<&RelationshipTopology>,
     self_authored_core: Option<&SelfAuthoredCore>,
@@ -180,7 +182,7 @@ pub fn sync_relationship_portfolio(
 }
 
 pub fn touch_relationship_portfolio_selection(
-    store: &dyn RelationshipPortfolioStore,
+    store: &dyn ScopedRecordStore<RelationshipPortfolio>,
     mounted_subject_id: &str,
     scope_id: &str,
     now_secs: u64,
@@ -536,26 +538,19 @@ fn derive_relationship_portfolio_entry(
     }
 }
 
-pub trait RelationshipPortfolioStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<RelationshipPortfolio>>;
-    fn set(&self, scope_id: &str, portfolio: &RelationshipPortfolio) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         render_relationship_portfolio_block, select_relationship_portfolio_targets,
         sync_relationship_portfolio, touch_relationship_portfolio_selection,
         RelationshipGovernanceState, RelationshipInheritanceMode, RelationshipPortfolio,
-        RelationshipPortfolioSelectorInput, RelationshipPortfolioStore,
+        RelationshipPortfolioSelectorInput,
     };
-    use crate::error::Result;
+    use crate::memory::scoped_record_test_stubs::MapScopedRecordStore;
     use crate::memory::{
-        relationship_scope_id, RelationshipTopology, RelationshipTopologyEntry, SelfAuthoredCore,
+        relationship_scope_id, RelationshipTopology, RelationshipTopologyEntry, ScopedRecordStore,
+        SelfAuthoredCore,
     };
-    use std::collections::HashMap;
-    use std::sync::Mutex;
 
     const TEST_SUBJECT_ID: &str = "agent:test";
 
@@ -563,37 +558,7 @@ mod tests {
         relationship_scope_id(TEST_SUBJECT_ID, channel, chat_id)
     }
 
-    #[derive(Default)]
-    struct StubRelationshipPortfolioStore {
-        values: Mutex<HashMap<String, RelationshipPortfolio>>,
-    }
-
-    impl RelationshipPortfolioStore for StubRelationshipPortfolioStore {
-        fn get(&self, scope_id: &str) -> Result<Option<RelationshipPortfolio>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, portfolio: &RelationshipPortfolio) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(scope_id.to_string(), portfolio.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
+    type StubRelationshipPortfolioStore = MapScopedRecordStore<RelationshipPortfolio>;
 
     fn stable_topology() -> RelationshipTopology {
         RelationshipTopology {

@@ -2,13 +2,13 @@ use super::*;
 use crate::llm::{
     LlmClient, LlmHttpClient, LlmModelCompat, LlmResponse, Message, StopReason, ToolChoicePolicy,
 };
+use crate::memory::scoped_record_test_stubs::StubScopedRecordStore;
 use crate::memory::{
     BoundaryDisclosureStyle, BoundaryPersonaPosture, BoundaryPersonaState,
-    CoreRevisionConflictClass, CoreRevisionCorrectionKind, CoreRevisionLedger,
-    CoreRevisionLedgerStore, MentalPrivacyState, RelationalBoundaryState,
-    RelationshipGovernanceState, RelationshipInheritanceMode, RelationshipPortfolio,
-    RelationshipPortfolioEntry, RelationshipTopology, RelationshipTopologyEntry,
-    SelfAuthoredCoreStore,
+    CoreRevisionConflictClass, CoreRevisionCorrectionKind, CoreRevisionLedger, MentalPrivacyState,
+    RelationalBoundaryState, RelationshipGovernanceState, RelationshipInheritanceMode,
+    RelationshipPortfolio, RelationshipPortfolioEntry, RelationshipTopology,
+    RelationshipTopologyEntry, ScopedRecordStore,
 };
 use std::sync::Mutex;
 
@@ -52,47 +52,8 @@ impl LlmClient for SequenceStubLlm {
     }
 }
 
-#[derive(Default)]
-struct StubCoreRevisionLedgerStore {
-    value: Mutex<Option<CoreRevisionLedger>>,
-}
-
-impl CoreRevisionLedgerStore for StubCoreRevisionLedgerStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<CoreRevisionLedger>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, ledger: &CoreRevisionLedger) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(ledger.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StubSelfAuthoredCoreStore {
-    value: Mutex<Option<SelfAuthoredCore>>,
-}
-
-impl SelfAuthoredCoreStore for StubSelfAuthoredCoreStore {
-    fn get(&self, _scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
-        Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
-    }
-
-    fn set(&self, _scope_id: &str, core: &SelfAuthoredCore) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(core.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _scope_id: &str) -> Result<()> {
-        *self.value.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
-    }
-}
+type StubCoreRevisionLedgerStore = StubScopedRecordStore<CoreRevisionLedger>;
+type StubSelfAuthoredCoreStore = StubScopedRecordStore<SelfAuthoredCore>;
 
 #[test]
 fn renders_self_authored_core_from_distilled_layers() {

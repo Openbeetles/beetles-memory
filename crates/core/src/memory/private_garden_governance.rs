@@ -23,11 +23,10 @@ use super::{
     memory_policy, normalize_private_garden_doc_path, render_autonomy_strategy_block,
     render_execution_state_block, render_internal_memory_topology_block,
     render_private_doc_workspace_block, render_self_model_block, render_self_state_block,
-    summarize_private_garden_directories, AutonomyStrategy, ExecutionState, ExecutionStateStore,
-    InternalMemoryLayerFocus, MemoryProfile, PrivateDocStore, PrivateDocWorkspace,
-    PrivateGardenDoc, PrivateGardenDocRecord, PrivateGardenGovernancePolicy, PrivateGardenStore,
-    SelfModel, SelfModelStore, SessionMessage, SessionStore, SessionSummaryStore,
-    PRIVATE_GARDEN_MAX_DOC_BYTES,
+    summarize_private_garden_directories, AutonomyStrategy, ExecutionState,
+    InternalMemoryLayerFocus, MemoryProfile, PrivateDocWorkspace, PrivateGardenDoc,
+    PrivateGardenDocRecord, PrivateGardenGovernancePolicy, PrivateGardenStore, ScopedRecordStore,
+    SelfModel, SessionMessage, SessionStore, SessionSummaryStore, PRIVATE_GARDEN_MAX_DOC_BYTES,
 };
 
 pub const PRIVATE_GARDEN_GOVERNANCE_SYSTEM_PROMPT: &str = "You govern a persistent AI assistant's private garden: a free-form, self-owned internal workspace. Return JSON only: either null, or one object with optional writes, moves, and deletes fields. writes must be an array of objects {path, content}; each write replaces the full document body at that path. moves must be an array of objects {from_path, to_path} for reorganizing or renaming existing documents. deletes must be an array of document paths to remove. Use this workspace for private drafts, internal organization, and exploratory self-work, not shared factual memory. Keep documents current by rewriting, merging, or relocating in place instead of accumulating a history trail. Create new docs only when they materially improve continuity or organization. Delete stale, duplicated, or low-value scratch material when useful. Do not copy raw tool payloads, logs, large quotes, secrets, or transcript fragments. Do not duplicate stable kernel material that already belongs in the governed private self-model or typed private docs. Return null when no garden change is worth making.";
@@ -48,9 +47,9 @@ pub struct PrivateGardenGovernanceInput<'a> {
 pub struct PrivateGardenGovernanceContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
     pub private_garden_store: &'a dyn PrivateGardenStore,
 }
 
@@ -1041,7 +1040,7 @@ mod tests {
     #[derive(Default)]
     struct StubExecutionStateStore;
 
-    impl ExecutionStateStore for StubExecutionStateStore {
+    impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
         fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
             Ok(None)
         }
@@ -1058,7 +1057,7 @@ mod tests {
     #[derive(Default)]
     struct StubSelfModelStore;
 
-    impl SelfModelStore for StubSelfModelStore {
+    impl ScopedRecordStore<SelfModel> for StubSelfModelStore {
         fn get(&self, _chat_id: &str) -> Result<Option<SelfModel>> {
             Ok(None)
         }
@@ -1075,7 +1074,7 @@ mod tests {
     #[derive(Default)]
     struct StubPrivateDocStore;
 
-    impl PrivateDocStore for StubPrivateDocStore {
+    impl ScopedRecordStore<PrivateDocWorkspace> for StubPrivateDocStore {
         fn get(&self, _chat_id: &str) -> Result<Option<PrivateDocWorkspace>> {
             Ok(None)
         }

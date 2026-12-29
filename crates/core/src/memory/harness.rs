@@ -331,7 +331,9 @@ struct HarnessLongTermMemoryExtractionStateStore {
     state: Mutex<Option<LongTermMemoryExtractionState>>,
 }
 
-impl LongTermMemoryExtractionStateStore for HarnessLongTermMemoryExtractionStateStore {
+impl ScopedRecordStore<LongTermMemoryExtractionState>
+    for HarnessLongTermMemoryExtractionStateStore
+{
     fn get(&self, _chat_id: &str) -> Result<Option<LongTermMemoryExtractionState>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -407,27 +409,12 @@ struct HarnessStores {
     extraction_state: HarnessLongTermMemoryExtractionStateStore,
     skills: Arc<HarnessSkillStorage>,
     summary: EmptySessionSummaryStore,
-    execution_state: EmptyExecutionStateStore,
+    empty: EmptyScopedRecordStore,
     active_work: EmptyActiveWorkStore,
     task_runs: EmptyTaskRunStore,
     task_artifacts: EmptyTaskArtifactStore,
     task_learning: EmptyTaskLearningStore,
-    self_model: EmptySelfModelStore,
-    self_authored_core: EmptySelfAuthoredCoreStore,
-    relationship_constitution: EmptyRelationshipConstitutionStore,
-    relationship_portfolio: EmptyRelationshipPortfolioStore,
-    relationship_topology: EmptyRelationshipTopologyStore,
-    world_sense: EmptyWorldSenseStore,
-    autonomy_strategy: EmptyAutonomyStrategyStore,
-    outer_voice: EmptyOuterVoiceStore,
-    inner_life: EmptyInnerLifeStore,
-    self_continuity: EmptySelfContinuityStore,
-    felt_significance: EmptyFeltSignificanceStore,
-    temperament_continuity: EmptyTemperamentContinuityStore,
-    inner_conflict: EmptyInnerConflictStore,
-    private_docs: EmptyPrivateDocStore,
     private_garden: EmptyPrivateGardenStore,
-    mental_privacy: EmptyMentalPrivacyStore,
     reminders: EmptyRemindAtStore,
     tasks: EmptyTaskStore,
     continuity: EmptyContinuityCapsuleStore,
@@ -462,27 +449,27 @@ impl HarnessStores {
             memory_store: self.memory.as_ref(),
             session_summary_store: &self.summary,
             long_term_memory_store: self.long_term.as_ref(),
-            execution_state_store: &self.execution_state,
+            execution_state_store: &self.empty,
             active_work_store: &self.active_work,
             task_run_store: &self.task_runs,
             task_artifact_store: &self.task_artifacts,
             task_learning_store: &self.task_learning,
-            self_model_store: &self.self_model,
-            self_authored_core_store: &self.self_authored_core,
-            relationship_constitution_store: &self.relationship_constitution,
-            relationship_portfolio_store: &self.relationship_portfolio,
-            relationship_topology_store: &self.relationship_topology,
-            world_sense_store: &self.world_sense,
-            autonomy_strategy_store: &self.autonomy_strategy,
-            outer_voice_store: &self.outer_voice,
-            inner_life_store: &self.inner_life,
-            self_continuity_store: &self.self_continuity,
-            felt_significance_store: &self.felt_significance,
-            temperament_continuity_store: &self.temperament_continuity,
-            inner_conflict_store: &self.inner_conflict,
-            private_doc_store: &self.private_docs,
+            self_model_store: &self.empty,
+            self_authored_core_store: &self.empty,
+            relationship_constitution_store: &self.empty,
+            relationship_portfolio_store: &self.empty,
+            relationship_topology_store: &self.empty,
+            world_sense_store: &self.empty,
+            autonomy_strategy_store: &self.empty,
+            outer_voice_store: &self.empty,
+            inner_life_store: &self.empty,
+            self_continuity_store: &self.empty,
+            felt_significance_store: &self.empty,
+            temperament_continuity_store: &self.empty,
+            inner_conflict_store: &self.empty,
+            private_doc_store: &self.empty,
             private_garden_store: &self.private_garden,
-            mental_privacy_store: &self.mental_privacy,
+            mental_privacy_store: &self.empty,
             remind_store: &self.reminders,
             task_store: &self.tasks,
             turn_continuity_evidence_store: &self.turn_continuity_evidence,
@@ -508,16 +495,25 @@ impl SessionSummaryStore for EmptySessionSummaryStore {
 }
 
 #[derive(Default)]
-struct EmptyExecutionStateStore;
-impl ExecutionStateStore for EmptyExecutionStateStore {
-    fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
+struct EmptyScopedRecordStore;
+impl<T> ScopedRecordStore<T> for EmptyScopedRecordStore {
+    fn get(&self, _scope_id: &str) -> Result<Option<T>> {
         Ok(None)
     }
-    fn set(&self, _chat_id: &str, _state: &ExecutionState) -> Result<()> {
+    fn set(&self, _scope_id: &str, _value: &T) -> Result<()> {
         Ok(())
     }
-    fn clear(&self, _chat_id: &str) -> Result<()> {
+    fn clear(&self, _scope_id: &str) -> Result<()> {
         Ok(())
+    }
+}
+impl SubjectSoulRelationshipRuntimeReadStore for EmptyScopedRecordStore {
+    fn get(
+        &self,
+        _mounted_subject_id: &str,
+        _relationship_id: &str,
+    ) -> Result<Option<SubjectSoulRelationshipRuntimeInputV1>> {
+        Ok(None)
     }
 }
 
@@ -592,104 +588,6 @@ impl TaskLearningStore for EmptyTaskLearningStore {
         Ok(Vec::new())
     }
 }
-
-macro_rules! empty_chat_store {
-    ($name:ident, $trait_name:ident, $ty:ty) => {
-        #[derive(Default)]
-        struct $name;
-        impl $trait_name for $name {
-            fn get(&self, _chat_id: &str) -> Result<Option<$ty>> {
-                Ok(None)
-            }
-            fn set(&self, _chat_id: &str, _value: &$ty) -> Result<()> {
-                Ok(())
-            }
-            fn clear(&self, _chat_id: &str) -> Result<()> {
-                Ok(())
-            }
-        }
-    };
-}
-
-macro_rules! empty_scope_store {
-    ($name:ident, $trait_name:ident, $ty:ty) => {
-        #[derive(Default)]
-        struct $name;
-        impl $trait_name for $name {
-            fn get(&self, _scope_id: &str) -> Result<Option<$ty>> {
-                Ok(None)
-            }
-            fn set(&self, _scope_id: &str, _value: &$ty) -> Result<()> {
-                Ok(())
-            }
-            fn clear(&self, _scope_id: &str) -> Result<()> {
-                Ok(())
-            }
-        }
-    };
-}
-
-empty_chat_store!(EmptySelfModelStore, SelfModelStore, SelfModel);
-empty_scope_store!(
-    EmptySelfAuthoredCoreStore,
-    SelfAuthoredCoreStore,
-    SelfAuthoredCore
-);
-empty_scope_store!(
-    EmptyRelationshipConstitutionStore,
-    RelationshipConstitutionStore,
-    RelationshipConstitution
-);
-
-impl SubjectSoulRelationshipRuntimeReadStore for EmptyRelationshipConstitutionStore {
-    fn get(
-        &self,
-        _mounted_subject_id: &str,
-        _relationship_id: &str,
-    ) -> Result<Option<SubjectSoulRelationshipRuntimeInputV1>> {
-        Ok(None)
-    }
-}
-empty_scope_store!(
-    EmptyRelationshipPortfolioStore,
-    RelationshipPortfolioStore,
-    RelationshipPortfolio
-);
-empty_scope_store!(
-    EmptyRelationshipTopologyStore,
-    RelationshipTopologyStore,
-    RelationshipTopology
-);
-empty_chat_store!(EmptyWorldSenseStore, WorldSenseStore, WorldSense);
-empty_chat_store!(
-    EmptyAutonomyStrategyStore,
-    AutonomyStrategyStore,
-    AutonomyStrategy
-);
-empty_chat_store!(EmptyOuterVoiceStore, OuterVoiceStore, OuterVoice);
-empty_chat_store!(EmptyInnerLifeStore, InnerLifeStore, InnerLife);
-empty_chat_store!(
-    EmptySelfContinuityStore,
-    SelfContinuityStore,
-    SelfContinuity
-);
-empty_scope_store!(
-    EmptyFeltSignificanceStore,
-    FeltSignificanceStore,
-    FeltSignificance
-);
-empty_scope_store!(
-    EmptyTemperamentContinuityStore,
-    TemperamentContinuityStore,
-    TemperamentContinuity
-);
-empty_scope_store!(EmptyInnerConflictStore, InnerConflictStore, InnerConflict);
-empty_chat_store!(EmptyPrivateDocStore, PrivateDocStore, PrivateDocWorkspace);
-empty_chat_store!(
-    EmptyMentalPrivacyStore,
-    MentalPrivacyStore,
-    MentalPrivacyState
-);
 
 #[derive(Default)]
 struct EmptyPrivateGardenStore;
@@ -952,7 +850,7 @@ fn run_memory_harness_l2_production_replay() -> MemoryHarnessL2ReplayResult {
             session_store: stores.session.as_ref(),
             memory_store: stores.memory.as_ref(),
             session_summary_store: &stores.summary,
-            execution_state_store: &stores.execution_state,
+            execution_state_store: &stores.empty,
             active_work_store: &stores.active_work,
             long_term_memory_store: stores.long_term.as_ref(),
             continuity_capsule_store: &stores.continuity,

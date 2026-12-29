@@ -21,11 +21,10 @@ use super::{
     render_private_doc_workspace_block, render_private_memory_boundary_block,
     render_self_continuity_block, render_self_model_block, render_self_state_block,
     render_shared_factual_plane_block, render_world_sense_block, render_world_snapshot_block,
-    whole_record_lease_advanced, AutonomyStrategyPolicy, AutonomyStrategyStore, ExecutionState,
-    ExecutionStateStore, InnerLife, InnerLifeStore, LongTermMemoryReadStore, MemoryProfile,
-    PrivateDocStore, PrivateDocWorkspace, PrivateGardenStore, SelfContinuity, SelfContinuityStore,
-    SelfModel, SelfModelStore, SessionMessage, SessionStore, SessionSummaryStore, WorldSense,
-    WorldSenseStore, WorldSnapshot,
+    whole_record_lease_advanced, AutonomyStrategyPolicy, ExecutionState, InnerLife,
+    LongTermMemoryReadStore, MemoryProfile, PrivateDocWorkspace, PrivateGardenStore,
+    ScopedRecordStore, SelfContinuity, SelfModel, SessionMessage, SessionStore,
+    SessionSummaryStore, WorldSense, WorldSnapshot,
 };
 
 pub const AUTONOMY_STRATEGY_SYSTEM_PROMPT: &str = "You maintain the assistant's private autonomy strategy. Return JSON only: either null or one object with fields current_mode, active_priorities, write_policy, next_focus, cadence_reason, self_model_tendency, private_docs_tendency, private_garden_tendency, idle_enabled, idle_interval_secs. This layer is not a transcript summary. It is your own short-term self-governance policy for private layers only: what kind of inward work matters now, how aggressively to write, compress, or prune private material, what should be focused next, and how often autonomous upkeep should wake during idle time. Tendencies are structured governance directives for each layer: retain, rewrite, compress, or cleanup. Use current world-sense, self-state capacity, workspace shape, and canonical shared facts as real constraints, but do not try to replace the shared factual plane. Keep it compact, concrete, and self-directed.";
@@ -245,15 +244,15 @@ pub struct AutonomyStrategyRefreshInput<'a> {
 pub struct AutonomyStrategyRefreshContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub inner_life_store: &'a dyn InnerLifeStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub inner_life_store: &'a dyn ScopedRecordStore<InnerLife>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
     pub private_garden_store: &'a dyn PrivateGardenStore,
-    pub world_sense_store: &'a dyn WorldSenseStore,
-    pub autonomy_strategy_store: &'a dyn AutonomyStrategyStore,
+    pub world_sense_store: &'a dyn ScopedRecordStore<WorldSense>,
+    pub autonomy_strategy_store: &'a dyn ScopedRecordStore<AutonomyStrategy>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

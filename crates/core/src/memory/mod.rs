@@ -89,6 +89,8 @@ mod recent_persona_evidence;
 mod relationship_constitution;
 mod relationship_portfolio;
 mod relationship_topology;
+#[cfg(test)]
+pub(crate) mod scoped_record_test_stubs;
 mod self_authored_core;
 mod self_continuity;
 mod self_model;
@@ -192,7 +194,7 @@ pub use core_revision_ledger::{
 pub use execution_state::{
     render_execution_state_block, run_execution_state_refresh, ExecutionState,
     ExecutionStateRefreshContext, ExecutionStateRefreshInput, ExecutionStateRefreshOutcome,
-    ExecutionStateStore, ExecutionStatus, EXECUTION_STATE_SYSTEM_PROMPT,
+    ExecutionStatus, EXECUTION_STATE_SYSTEM_PROMPT,
 };
 pub(crate) use execution_state::{
     run_execution_state_refresh_with_state, should_refresh_execution_state,
@@ -351,10 +353,10 @@ pub use long_term_extraction::{
     plan_long_term_memory_extraction_with_report, run_long_term_memory_refresh,
     run_long_term_memory_refresh_strict, LongTermMemoryDraftAdmissionPolicy,
     LongTermMemoryExtractionApplyReport, LongTermMemoryExtractionState,
-    LongTermMemoryExtractionStateStore, LongTermMemoryExtractionTurnDecision,
-    LongTermMemoryExtractionTurnInput, LongTermMemoryRefreshContext, LongTermMemoryRefreshOutcome,
-    ParsedLongTermMemoryExtraction, LONG_TERM_MEMORY_EXTRACTION_BATCH,
-    LONG_TERM_MEMORY_EXTRACTION_RECENT_N, LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT,
+    LongTermMemoryExtractionTurnDecision, LongTermMemoryExtractionTurnInput,
+    LongTermMemoryRefreshContext, LongTermMemoryRefreshOutcome, ParsedLongTermMemoryExtraction,
+    LONG_TERM_MEMORY_EXTRACTION_BATCH, LONG_TERM_MEMORY_EXTRACTION_RECENT_N,
+    LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT,
 };
 pub use long_term_version::{
     bind_long_term_version_creation, build_long_term_current_recall_authority,
@@ -423,7 +425,7 @@ pub use mental_privacy::{
     MentalPrivacyEnvelope, MentalPrivacyLayer, MentalPrivacyLogStage, MentalPrivacyOwnerAccessMode,
     MentalPrivacyQuotePolicy, MentalPrivacyRequester, MentalPrivacyReviewContext,
     MentalPrivacyReviewInput, MentalPrivacyReviewOutcome, MentalPrivacyShareAction,
-    MentalPrivacyState, MentalPrivacyStore, MentalPrivacyVisibility, RelationalBoundaryState,
+    MentalPrivacyState, MentalPrivacyVisibility, RelationalBoundaryState,
     MENTAL_PRIVACY_SYSTEM_CONSTRAINT, MENTAL_PRIVACY_TARGET_INNER_LIFE,
     MENTAL_PRIVACY_TARGET_SELF_CONTINUITY, MENTAL_PRIVACY_TARGET_SELF_MODEL,
 };
@@ -665,21 +667,21 @@ pub use relationship_constitution::{
     sync_relationship_constitution, RelationshipBoundaryShift, RelationshipConstitution,
     RelationshipConstitutionAlignment, RelationshipConstitutionAudit,
     RelationshipConstitutionOverride, RelationshipConstitutionOverrideDomain,
-    RelationshipConstitutionStore, RelationshipConstitutionSyncInput,
-    RelationshipDisclosureAllowance, RelationshipOuterVoiceShift, RelationshipTaskScopeCeiling,
+    RelationshipConstitutionSyncInput, RelationshipDisclosureAllowance,
+    RelationshipOuterVoiceShift, RelationshipTaskScopeCeiling,
 };
 pub use relationship_portfolio::{
     render_relationship_portfolio_block, select_relationship_portfolio_targets,
     sync_relationship_portfolio, touch_relationship_portfolio_selection,
     RelationshipGovernanceState, RelationshipInheritanceMode, RelationshipPortfolio,
-    RelationshipPortfolioEntry, RelationshipPortfolioSelectorInput, RelationshipPortfolioStore,
+    RelationshipPortfolioEntry, RelationshipPortfolioSelectorInput,
     RelationshipPortfolioSyncOutcome,
 };
 pub use relationship_topology::{
     render_relationship_topology_block, select_relationship_topology_targets,
     upsert_relationship_topology_entry, RelationshipSelectionTarget, RelationshipSelectorInput,
     RelationshipTopology, RelationshipTopologyEntry, RelationshipTopologyRefreshOutcome,
-    RelationshipTopologyStore, RelationshipTopologyUpsertInput,
+    RelationshipTopologyUpsertInput,
 };
 pub use self_authored_core::{
     compute_self_authored_core_expected_prior_v1, plan_self_authored_core_refresh_with_state,
@@ -1008,88 +1010,11 @@ pub trait SessionSummaryStore: Send + Sync {
     }
 }
 
-/// Self Model 存储。保存每个 chat 的私有主观连续性层，不与事实层混写。
-pub trait SelfModelStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<SelfModel>>;
-    fn set(&self, chat_id: &str, model: &SelfModel) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// Self-Authored Core 存储。保存板级主体可跨 chat 继承的稳定自我核心。
-pub trait SelfAuthoredCoreStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<SelfAuthoredCore>>;
-    fn set(&self, scope_id: &str, core: &SelfAuthoredCore) -> Result<()>;
+/// Single-record scoped JSON store shared by all isomorphic memory and soul state layers.
+pub trait ScopedRecordStore<T>: Send + Sync {
+    fn get(&self, scope_id: &str) -> Result<Option<T>>;
+    fn set(&self, scope_id: &str, value: &T) -> Result<()>;
     fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
-/// Self-Authored Core 修订账本存储。保存板级主体的修订候选、裁决结果与版本晋升轨迹。
-pub trait CoreRevisionLedgerStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<CoreRevisionLedger>>;
-    fn set(&self, scope_id: &str, ledger: &CoreRevisionLedger) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
-/// LLM 世界感知层。保存模型自己压缩的外部处境感觉。
-pub trait WorldSenseStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<WorldSense>>;
-    fn set(&self, chat_id: &str, world_sense: &WorldSense) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// LLM 外在表达层。保存近期对外说话方式与表达姿态。
-pub trait OuterVoiceStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<OuterVoice>>;
-    fn set(&self, chat_id: &str, outer_voice: &OuterVoice) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// LLM 自治策略层。保存模型自己维护的近期自治方针与空闲节奏。
-pub trait AutonomyStrategyStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<AutonomyStrategy>>;
-    fn set(&self, chat_id: &str, strategy: &AutonomyStrategy) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// LLM 内心活动层。保存主观、可波动的私有内在状态。
-pub trait InnerLifeStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<InnerLife>>;
-    fn set(&self, chat_id: &str, inner_life: &InnerLife) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// LLM 自我连续性层。保存“还是我”的桥梁与自治调度锚点。
-pub trait SelfContinuityStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<SelfContinuity>>;
-    fn set(&self, chat_id: &str, continuity: &SelfContinuity) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
-}
-
-/// Felt Significance 存储。保存 scope/chat scoped key 的当前主观重量层。
-pub trait FeltSignificanceStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<FeltSignificance>>;
-    fn set(&self, scope_id: &str, significance: &FeltSignificance) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
-/// Temperament Continuity 存储。保存 scope/chat scoped key 的长期行为惯性层。
-pub trait TemperamentContinuityStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<TemperamentContinuity>>;
-    fn set(&self, scope_id: &str, continuity: &TemperamentContinuity) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
-/// Inner Conflict 存储。保存 scope/chat scoped key 的有界未决内在拉扯。
-pub trait InnerConflictStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<InnerConflict>>;
-    fn set(&self, scope_id: &str, conflict: &InnerConflict) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
-}
-
-/// LLM 私有文档工作区。仅保存主观内部文档，不回写共享事实层。
-pub trait PrivateDocStore: Send + Sync {
-    fn get(&self, mounted_subject_id: &str) -> Result<Option<PrivateDocWorkspace>>;
-    fn set(&self, mounted_subject_id: &str, workspace: &PrivateDocWorkspace) -> Result<()>;
-    fn clear(&self, mounted_subject_id: &str) -> Result<()>;
 }
 
 /// LLM 私有花园。自由文档工作区，仍由程序保证 mounted-subject scope / 路径合法 / 配额。

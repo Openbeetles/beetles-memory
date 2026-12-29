@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use super::{
     BoundaryDisclosureStyle, BoundaryPersonaPosture, MentalPrivacyShareAction, MentalPrivacyState,
     OuterVoice, RecentPersonaEvidence, RelationshipGovernanceState, RelationshipInheritanceMode,
-    RelationshipPortfolio, RelationshipTopology, SelfAuthoredCore,
+    RelationshipPortfolio, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
     SubjectSoulRelationshipRuntimeViewV1,
 };
 
@@ -525,7 +525,7 @@ pub struct RelationshipConstitutionSyncInput<'a> {
 }
 
 pub fn sync_relationship_constitution(
-    store: &dyn RelationshipConstitutionStore,
+    store: &dyn ScopedRecordStore<RelationshipConstitution>,
     input: RelationshipConstitutionSyncInput<'_>,
 ) -> Result<Option<RelationshipConstitution>> {
     let scope_id = input.scope_id.trim();
@@ -1156,12 +1156,6 @@ pub fn clamp_boundary_persona_to_constitution(
         state.updated_at = now_secs;
     }
     changed
-}
-
-pub trait RelationshipConstitutionStore: Send + Sync {
-    fn get(&self, scope_id: &str) -> Result<Option<RelationshipConstitution>>;
-    fn set(&self, scope_id: &str, constitution: &RelationshipConstitution) -> Result<()>;
-    fn clear(&self, scope_id: &str) -> Result<()>;
 }
 
 fn normalize_text(value: &str, max_len: usize) -> String {

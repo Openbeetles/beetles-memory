@@ -113,7 +113,7 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
     }
 }
 
-impl SelfAuthoredCoreStore for VerifiedSubjectSoulProjectionStores {
+impl ScopedRecordStore<SelfAuthoredCore> for VerifiedSubjectSoulProjectionStores {
     fn get(&self, scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
         if scope_id != self.mounted_subject_id {
             return Err(Error::config(
@@ -146,7 +146,7 @@ impl SelfAuthoredCoreStore for VerifiedSubjectSoulProjectionStores {
     }
 }
 
-impl CoreRevisionLedgerStore for VerifiedSubjectSoulProjectionStores {
+impl ScopedRecordStore<CoreRevisionLedger> for VerifiedSubjectSoulProjectionStores {
     fn get(&self, scope_id: &str) -> Result<Option<CoreRevisionLedger>> {
         if scope_id != self.mounted_subject_id {
             return Err(Error::config(
@@ -175,67 +175,21 @@ impl CoreRevisionLedgerStore for VerifiedSubjectSoulProjectionStores {
     }
 }
 
-macro_rules! impl_verified_subject_soul_keyed_store {
-    ($trait_name:ident, $value_ty:ty, $namespace:literal) => {
-        impl $trait_name for VerifiedSubjectSoulProjectionStores {
-            fn get(&self, key: &str) -> Result<Option<$value_ty>> {
-                self.get_typed($namespace, key)
-            }
+impl<T: super::planning_soul_stores::KeyedGenerationLayerRecord> ScopedRecordStore<T>
+    for VerifiedSubjectSoulProjectionStores
+{
+    fn get(&self, key: &str) -> Result<Option<T>> {
+        self.get_typed(T::LAYER_KIND.canonical_namespace(), key)
+    }
 
-            fn set(&self, _key: &str, _value: &$value_ty) -> Result<()> {
-                Self::reject_write("subject_soul_projection_read")
-            }
+    fn set(&self, _key: &str, _value: &T) -> Result<()> {
+        Self::reject_write("subject_soul_projection_read")
+    }
 
-            fn clear(&self, _key: &str) -> Result<()> {
-                Self::reject_write("subject_soul_projection_read")
-            }
-        }
-    };
+    fn clear(&self, _key: &str) -> Result<()> {
+        Self::reject_write("subject_soul_projection_read")
+    }
 }
-
-impl_verified_subject_soul_keyed_store!(SelfModelStore, SelfModel, "self_model");
-
-impl_verified_subject_soul_keyed_store!(SelfContinuityStore, SelfContinuity, "self_continuity");
-
-impl_verified_subject_soul_keyed_store!(
-    RelationshipPortfolioStore,
-    RelationshipPortfolio,
-    "relationship_portfolio"
-);
-
-impl_verified_subject_soul_keyed_store!(
-    RelationshipTopologyStore,
-    RelationshipTopology,
-    "relationship_topology"
-);
-
-impl_verified_subject_soul_keyed_store!(
-    AutonomyStrategyStore,
-    AutonomyStrategy,
-    "autonomy_strategy"
-);
-
-impl_verified_subject_soul_keyed_store!(OuterVoiceStore, OuterVoice, "outer_voice");
-
-impl_verified_subject_soul_keyed_store!(InnerLifeStore, InnerLife, "inner_life");
-
-impl_verified_subject_soul_keyed_store!(
-    FeltSignificanceStore,
-    FeltSignificance,
-    "felt_significance"
-);
-
-impl_verified_subject_soul_keyed_store!(
-    TemperamentContinuityStore,
-    TemperamentContinuity,
-    "temperament_continuity"
-);
-
-impl_verified_subject_soul_keyed_store!(InnerConflictStore, InnerConflict, "inner_conflict");
-
-impl_verified_subject_soul_keyed_store!(MentalPrivacyStore, MentalPrivacyState, "mental_privacy");
-
-impl_verified_subject_soul_keyed_store!(PrivateDocStore, PrivateDocWorkspace, "private_doc");
 
 impl PrivateGardenStore for VerifiedSubjectSoulProjectionStores {
     fn list(&self, mounted_subject_id: &str, limit: usize) -> Result<Vec<PrivateGardenDocRecord>> {

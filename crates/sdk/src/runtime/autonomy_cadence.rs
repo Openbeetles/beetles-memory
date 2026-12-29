@@ -4,8 +4,8 @@ use bm_core::llm::{LlmClient as CoreLlmClient, LlmHttpClient};
 use bm_core::memory::{
     build_world_snapshot, compile_autonomy_cadence_readout, idle_resource_pressure_blocks_run,
     plan_self_runtime_with_review_state, world_snapshot_fingerprint, AutonomyCadenceReadoutV1,
-    AutonomyIdleDisposition, AutonomyStrategy, AutonomyStrategyStore, PerceptionView,
-    SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfContinuityStore, SelfRuntimeContext,
+    AutonomyIdleDisposition, AutonomyStrategy, PerceptionView, ScopedRecordStore,
+    SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfRuntimeContext,
     SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimePlannedEffectV1,
     SelfRuntimeTrigger, SubjectSoulLifecycleStateV1, SubjectSoulReadOutcomeV1,
     SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
@@ -77,30 +77,34 @@ impl MemoryRuntime {
                 SubjectSoulSdkOperation::Read,
             )
             .map_err(|error| Error::config("read_autonomy_cadence", error.to_string()))?;
-        let (strategy, continuity): (Option<AutonomyStrategy>, Option<SelfContinuity>) =
-            match &read.outcome {
-                SubjectSoulReadOutcomeV1::Verified { view }
-                    if view.state == SubjectSoulLifecycleStateV1::Active
-                        && view.source_read_availability.permits_content()
-                        && !read
-                            .manifest
-                            .as_ref()
-                            .is_some_and(|manifest| manifest.source_review.requires_review()) =>
-                {
-                    let verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
+        let (strategy, continuity): (Option<AutonomyStrategy>, Option<SelfContinuity>) = match &read
+            .outcome
+        {
+            SubjectSoulReadOutcomeV1::Verified { view }
+                if view.state == SubjectSoulLifecycleStateV1::Active
+                    && view.source_read_availability.permits_content()
+                    && !read
+                        .manifest
+                        .as_ref()
+                        .is_some_and(|manifest| manifest.source_review.requires_review()) =>
+            {
+                let verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
+                    &target_subject_id,
+                    &owner,
+                    &read,
+                    true,
+                    view.runtime_private_core.clone(),
+                )?;
+                (
+                    ScopedRecordStore::<AutonomyStrategy>::get(
+                        &verified_stores,
                         &target_subject_id,
-                        &owner,
-                        &read,
-                        true,
-                        view.runtime_private_core.clone(),
-                    )?;
-                    (
-                        AutonomyStrategyStore::get(&verified_stores, &target_subject_id)?,
-                        SelfContinuityStore::get(&verified_stores, &target_subject_id)?,
-                    )
-                }
-                _ => (None, None),
-            };
+                    )?,
+                    ScopedRecordStore::<SelfContinuity>::get(&verified_stores, &target_subject_id)?,
+                )
+            }
+            _ => (None, None),
+        };
         let disposition = AutonomyIdleDisposition::from_u8(
             self.last_idle_cycle_disposition.load(Ordering::Relaxed),
         );
@@ -224,10 +228,14 @@ impl MemoryRuntime {
             subject_soul_base.include_current_generation_layers,
             subject_soul_base.selected_core.clone(),
         )?;
-        let strategy =
-            AutonomyStrategyStore::get(&verified_stores, &subject_soul_base.owner.subject_id)?;
-        let continuity =
-            SelfContinuityStore::get(&verified_stores, &subject_soul_base.owner.subject_id)?;
+        let strategy = ScopedRecordStore::<AutonomyStrategy>::get(
+            &verified_stores,
+            &subject_soul_base.owner.subject_id,
+        )?;
+        let continuity = ScopedRecordStore::<SelfContinuity>::get(
+            &verified_stores,
+            &subject_soul_base.owner.subject_id,
+        )?;
         let Some(strategy) = strategy.filter(|s| s.idle_enabled && s.idle_interval_secs > 0) else {
             return Ok(self.idle_report(
                 AutonomyIdleDisposition::SkippedDisabled,

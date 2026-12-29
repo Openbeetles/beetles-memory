@@ -13,10 +13,9 @@ use super::{
     llm_json::{get_object_text, parse_llm_json_payload, LlmJsonPayload},
     memory_policy, render_execution_state_block, render_inner_life_block,
     render_internal_memory_topology_block, render_private_doc_workspace_block,
-    render_recent_persona_evidence_block, render_self_model_block, ExecutionState,
-    ExecutionStateStore, InnerLife, InnerLifeStore, InternalMemoryLayerFocus, MemoryProfile,
-    PrivateDocStore, PrivateDocWorkspace, RecentPersonaEvidence, SelfContinuityPolicy,
-    SelfContinuityStore, SelfModel, SelfModelStore, SessionMessage, SessionStore,
+    render_recent_persona_evidence_block, render_self_model_block, ExecutionState, InnerLife,
+    InternalMemoryLayerFocus, MemoryProfile, PrivateDocWorkspace, RecentPersonaEvidence,
+    ScopedRecordStore, SelfContinuityPolicy, SelfModel, SessionMessage, SessionStore,
     SessionSummaryStore,
 };
 
@@ -91,11 +90,11 @@ pub struct SelfContinuityRefreshInput<'a> {
 pub struct SelfContinuityRefreshContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
-    pub inner_life_store: &'a dyn InnerLifeStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
+    pub inner_life_store: &'a dyn ScopedRecordStore<InnerLife>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -345,7 +344,7 @@ pub(crate) fn run_self_continuity_refresh_with_state(
 }
 
 pub fn touch_self_continuity_runtime(
-    store: &dyn SelfContinuityStore,
+    store: &dyn ScopedRecordStore<SelfContinuity>,
     subject_id: &str,
     now_secs: u64,
     touch_user_turn: bool,

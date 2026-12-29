@@ -138,7 +138,7 @@ struct StubExecutionStateStore {
     state: Mutex<Option<ExecutionState>>,
 }
 
-impl ExecutionStateStore for StubExecutionStateStore {
+impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
     fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -159,7 +159,7 @@ struct StubSelfModelStore {
     state: Mutex<Option<SelfModel>>,
 }
 
-impl SelfModelStore for StubSelfModelStore {
+impl ScopedRecordStore<SelfModel> for StubSelfModelStore {
     fn get(&self, _chat_id: &str) -> Result<Option<SelfModel>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -180,7 +180,7 @@ struct StubSelfAuthoredCoreStore {
     state: Mutex<Option<SelfAuthoredCore>>,
 }
 
-impl SelfAuthoredCoreStore for StubSelfAuthoredCoreStore {
+impl ScopedRecordStore<SelfAuthoredCore> for StubSelfAuthoredCoreStore {
     fn get(&self, _scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -201,7 +201,7 @@ struct StubCoreRevisionLedgerStore {
     state: Mutex<Option<CoreRevisionLedger>>,
 }
 
-impl CoreRevisionLedgerStore for StubCoreRevisionLedgerStore {
+impl ScopedRecordStore<CoreRevisionLedger> for StubCoreRevisionLedgerStore {
     fn get(&self, _scope_id: &str) -> Result<Option<CoreRevisionLedger>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -222,7 +222,7 @@ struct StubSelfContinuityStore {
     state: Mutex<Option<SelfContinuity>>,
 }
 
-impl SelfContinuityStore for StubSelfContinuityStore {
+impl ScopedRecordStore<SelfContinuity> for StubSelfContinuityStore {
     fn get(&self, _chat_id: &str) -> Result<Option<SelfContinuity>> {
         Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -242,7 +242,7 @@ struct MultiSelfContinuityStore {
     entries: std::collections::HashMap<String, SelfContinuity>,
 }
 
-impl SelfContinuityStore for MultiSelfContinuityStore {
+impl ScopedRecordStore<SelfContinuity> for MultiSelfContinuityStore {
     fn get(&self, chat_id: &str) -> Result<Option<SelfContinuity>> {
         Ok(self.entries.get(chat_id).cloned())
     }
@@ -261,7 +261,7 @@ struct StubRelationshipConstitutionStore {
     value: Mutex<Option<RelationshipConstitution>>,
 }
 
-impl RelationshipConstitutionStore for StubRelationshipConstitutionStore {
+impl ScopedRecordStore<RelationshipConstitution> for StubRelationshipConstitutionStore {
     fn get(&self, _scope_id: &str) -> Result<Option<RelationshipConstitution>> {
         Ok(self.value.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
@@ -282,7 +282,7 @@ struct StubRelationshipPortfolioStore {
     value: Option<RelationshipPortfolio>,
 }
 
-impl RelationshipPortfolioStore for StubRelationshipPortfolioStore {
+impl ScopedRecordStore<RelationshipPortfolio> for StubRelationshipPortfolioStore {
     fn get(&self, _scope_id: &str) -> Result<Option<RelationshipPortfolio>> {
         Ok(self.value.clone())
     }
@@ -300,7 +300,7 @@ struct StubRelationshipTopologyStore {
     entries: std::collections::HashMap<String, RelationshipTopology>,
 }
 
-impl RelationshipTopologyStore for StubRelationshipTopologyStore {
+impl ScopedRecordStore<RelationshipTopology> for StubRelationshipTopologyStore {
     fn get(&self, scope_id: &str) -> Result<Option<RelationshipTopology>> {
         Ok(self.entries.get(scope_id).cloned())
     }

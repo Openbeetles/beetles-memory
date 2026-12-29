@@ -1174,7 +1174,8 @@ pub(super) struct LongTermMemoryRefreshTransactionContext<'a> {
     pub(super) session_store: &'a dyn SessionStore,
     pub(super) session_summary_store: &'a dyn bm_core::memory::SessionSummaryStore,
     pub(super) long_term_memory_store: &'a dyn LongTermMemoryReadStore,
-    pub(super) extraction_state_store: &'a dyn bm_core::memory::LongTermMemoryExtractionStateStore,
+    pub(super) extraction_state_store:
+        &'a dyn bm_core::memory::ScopedRecordStore<bm_core::memory::LongTermMemoryExtractionState>,
     pub(super) turn_ledger_store: &'a dyn bm_core::memory::TurnLedgerStore,
     pub(super) skill_storage: &'a dyn SkillStorage,
     pub(super) draft_admission_policy: Option<&'a dyn LongTermMemoryDraftAdmissionPolicy>,

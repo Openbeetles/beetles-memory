@@ -6,13 +6,12 @@ use crate::compact_runtime::CompactSortExt;
 #[cfg(test)]
 use crate::memory::{
     import_continuity_snapshot, ContinuitySnapshotImportContext, ContinuitySnapshotImportMode,
-    ExecutionStateStore, LongTermMemoryStore, RelationshipConstitutionStore, SessionSummaryStore,
+    ExecutionState, LongTermMemoryStore, RelationshipConstitution, SessionSummaryStore,
 };
 use crate::memory::{
-    select_active_continuity_snapshot_chat_ids, CoreRevisionLedger, CoreRevisionLedgerStore,
-    LongTermMemoryEntry, LongTermMemoryKind, LongTermMemoryReadStore, RelationshipPortfolioStore,
-    RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore, SelfContinuity,
-    SelfContinuityStore, SelfModel, SelfModelStore, SessionStore,
+    select_active_continuity_snapshot_chat_ids, CoreRevisionLedger, LongTermMemoryEntry,
+    LongTermMemoryKind, LongTermMemoryReadStore, RelationshipPortfolio, RelationshipTopology,
+    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionStore,
 };
 use crate::platform::StateFs;
 use crate::runtime::continuity_flush::{
@@ -166,12 +165,12 @@ pub struct SoulKernelInspectContext<'a> {
     pub state_fs: &'a dyn StateFs,
     pub session_store: &'a dyn SessionStore,
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub self_authored_core_store: &'a dyn SelfAuthoredCoreStore,
-    pub core_revision_ledger_store: &'a dyn CoreRevisionLedgerStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub relationship_portfolio_store: &'a dyn RelationshipPortfolioStore,
-    pub relationship_topology_store: &'a dyn RelationshipTopologyStore,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_authored_core_store: &'a dyn ScopedRecordStore<SelfAuthoredCore>,
+    pub core_revision_ledger_store: &'a dyn ScopedRecordStore<CoreRevisionLedger>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub relationship_portfolio_store: &'a dyn ScopedRecordStore<RelationshipPortfolio>,
+    pub relationship_topology_store: &'a dyn ScopedRecordStore<RelationshipTopology>,
 }
 
 #[cfg(test)]
@@ -179,8 +178,8 @@ pub struct SoulKernelRecoveryContext<'a> {
     pub inspect: SoulKernelInspectContext<'a>,
     pub long_term_memory_store: &'a dyn LongTermMemoryStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
 }
 
 pub fn plan_soul_kernel_recovery(
@@ -825,13 +824,12 @@ fn dedup_strings(values: &mut Vec<String>) {
 mod tests {
     use super::*;
     use crate::error::Result;
+    use crate::memory::scoped_record_test_stubs::MapScopedRecordStore;
     use crate::memory::{
-        CoreRevisionLedger, ExecutionState, ExecutionStateStore, LongTermMemoryDraft,
-        LongTermMemoryEntry, LongTermMemoryKind, LongTermMemorySlot, MemoryPrivacyClass,
-        RelationshipConstitution, RelationshipConstitutionStore, RelationshipPortfolio,
-        RelationshipPortfolioStore, RelationshipTopology, RelationshipTopologyStore,
-        SelfAuthoredCore, SelfAuthoredCoreStore, SelfContinuity, SelfContinuityStore, SelfModel,
-        SelfModelStore, SessionMessage, SessionSummaryStore,
+        CoreRevisionLedger, ExecutionState, LongTermMemoryDraft, LongTermMemoryEntry,
+        LongTermMemoryKind, LongTermMemorySlot, MemoryPrivacyClass, RelationshipConstitution,
+        RelationshipPortfolio, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
+        SelfContinuity, SelfModel, SessionMessage, SessionSummaryStore,
     };
     use crate::platform::StateFs;
     use crate::runtime::workflow::{reset_workflow_audit_for_tests, workflow_audit_snapshot};
@@ -1019,197 +1017,12 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct TestSelfModelStore {
-        values: Mutex<HashMap<String, SelfModel>>,
-    }
-
-    impl SelfModelStore for TestSelfModelStore {
-        fn get(&self, chat_id: &str) -> Result<Option<SelfModel>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(chat_id)
-                .cloned())
-        }
-
-        fn set(&self, chat_id: &str, model: &SelfModel) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(chat_id.to_string(), model.clone());
-            Ok(())
-        }
-
-        fn clear(&self, chat_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(chat_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestSelfAuthoredCoreStore {
-        values: Mutex<HashMap<String, SelfAuthoredCore>>,
-    }
-
-    impl SelfAuthoredCoreStore for TestSelfAuthoredCoreStore {
-        fn get(&self, scope_id: &str) -> Result<Option<SelfAuthoredCore>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, core: &SelfAuthoredCore) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(scope_id.to_string(), core.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestCoreRevisionLedgerStore {
-        values: Mutex<HashMap<String, CoreRevisionLedger>>,
-    }
-
-    impl CoreRevisionLedgerStore for TestCoreRevisionLedgerStore {
-        fn get(&self, scope_id: &str) -> Result<Option<CoreRevisionLedger>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, ledger: &CoreRevisionLedger) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(scope_id.to_string(), ledger.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestSelfContinuityStore {
-        values: Mutex<HashMap<String, SelfContinuity>>,
-    }
-
-    impl SelfContinuityStore for TestSelfContinuityStore {
-        fn get(&self, chat_id: &str) -> Result<Option<SelfContinuity>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(chat_id)
-                .cloned())
-        }
-
-        fn set(&self, chat_id: &str, continuity: &SelfContinuity) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(chat_id.to_string(), continuity.clone());
-            Ok(())
-        }
-
-        fn clear(&self, chat_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(chat_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestRelationshipPortfolioStore {
-        values: Mutex<HashMap<String, RelationshipPortfolio>>,
-    }
-
-    impl RelationshipPortfolioStore for TestRelationshipPortfolioStore {
-        fn get(&self, scope_id: &str) -> Result<Option<RelationshipPortfolio>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, portfolio: &RelationshipPortfolio) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(scope_id.to_string(), portfolio.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestRelationshipTopologyStore {
-        values: Mutex<HashMap<String, RelationshipTopology>>,
-    }
-
-    impl RelationshipTopologyStore for TestRelationshipTopologyStore {
-        fn get(&self, scope_id: &str) -> Result<Option<RelationshipTopology>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, topology: &RelationshipTopology) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(scope_id.to_string(), topology.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
+    type TestSelfModelStore = MapScopedRecordStore<SelfModel>;
+    type TestSelfAuthoredCoreStore = MapScopedRecordStore<SelfAuthoredCore>;
+    type TestCoreRevisionLedgerStore = MapScopedRecordStore<CoreRevisionLedger>;
+    type TestSelfContinuityStore = MapScopedRecordStore<SelfContinuity>;
+    type TestRelationshipPortfolioStore = MapScopedRecordStore<RelationshipPortfolio>;
+    type TestRelationshipTopologyStore = MapScopedRecordStore<RelationshipTopology>;
 
     #[derive(Default)]
     struct TestSessionSummaryStore {
@@ -1248,69 +1061,8 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct TestExecutionStateStore {
-        values: Mutex<HashMap<String, ExecutionState>>,
-    }
-
-    impl ExecutionStateStore for TestExecutionStateStore {
-        fn get(&self, chat_id: &str) -> Result<Option<ExecutionState>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(chat_id)
-                .cloned())
-        }
-
-        fn set(&self, chat_id: &str, state: &ExecutionState) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(chat_id.to_string(), state.clone());
-            Ok(())
-        }
-
-        fn clear(&self, chat_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(chat_id);
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct TestRelationshipConstitutionStore {
-        values: Mutex<HashMap<String, RelationshipConstitution>>,
-    }
-
-    impl RelationshipConstitutionStore for TestRelationshipConstitutionStore {
-        fn get(&self, scope_id: &str) -> Result<Option<RelationshipConstitution>> {
-            Ok(self
-                .values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(scope_id)
-                .cloned())
-        }
-
-        fn set(&self, scope_id: &str, constitution: &RelationshipConstitution) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(scope_id.to_string(), constitution.clone());
-            Ok(())
-        }
-
-        fn clear(&self, scope_id: &str) -> Result<()> {
-            self.values
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(scope_id);
-            Ok(())
-        }
-    }
+    type TestExecutionStateStore = MapScopedRecordStore<ExecutionState>;
+    type TestRelationshipConstitutionStore = MapScopedRecordStore<RelationshipConstitution>;
 
     struct TestInspectStores<'a> {
         subject_id: &'a str,

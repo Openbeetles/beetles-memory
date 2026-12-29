@@ -141,7 +141,7 @@ fn received_preview_controls_stored_interval_and_can_stop_an_existing_schedule()
                     stores.refresh(&model, profile, now, PressureLevel::Normal),
                     AutonomyStrategyRefreshOutcome::Updated
                 );
-                let strategy = AutonomyStrategyStore::get(&stores, SUBJECT)
+                let strategy = ScopedRecordStore::<AutonomyStrategy>::get(&stores, SUBJECT)
                     .unwrap()
                     .unwrap();
                 assert_eq!(strategy.cadence_reason, text);
@@ -189,7 +189,7 @@ fn absent_and_ineligible_previews_do_not_set_a_strategy_and_pressure_skips_the_m
                 stores.refresh(&model, profile, 10_000, PressureLevel::Normal),
                 AutonomyStrategyRefreshOutcome::Skipped
             );
-            assert!(AutonomyStrategyStore::get(&stores, SUBJECT)
+            assert!(ScopedRecordStore::<AutonomyStrategy>::get(&stores, SUBJECT)
                 .unwrap()
                 .is_none());
         }
@@ -200,13 +200,13 @@ fn absent_and_ineligible_previews_do_not_set_a_strategy_and_pressure_skips_the_m
             AutonomyStrategyRefreshOutcome::Skipped
         );
         assert_eq!(model.0.load(Ordering::Relaxed), 4);
-        assert!(AutonomyStrategyStore::get(&stores, SUBJECT)
+        assert!(ScopedRecordStore::<AutonomyStrategy>::get(&stores, SUBJECT)
             .unwrap()
             .is_none());
     }
 }
 
-impl AutonomyStrategyStore for Stores {
+impl ScopedRecordStore<AutonomyStrategy> for Stores {
     fn get(&self, subject: &str) -> Result<Option<AutonomyStrategy>> {
         assert_eq!(subject, SUBJECT);
         Ok(self.strategy.lock().unwrap().clone())
@@ -246,27 +246,25 @@ impl PrivateGardenStore for Stores {
     }
 }
 
-macro_rules! empty_state {
-    ($port:ident, $value:ty) => {
-        impl $port for Stores {
-            fn get(&self, _: &str) -> Result<Option<$value>> {
-                Ok(None)
-            }
-            fn set(&self, _: &str, _: &$value) -> Result<()> {
-                unreachable!()
-            }
-            fn clear(&self, _: &str) -> Result<()> {
-                unreachable!()
-            }
-        }
-    };
+trait EmptyRefreshRecord {}
+impl EmptyRefreshRecord for ExecutionState {}
+impl EmptyRefreshRecord for SelfModel {}
+impl EmptyRefreshRecord for InnerLife {}
+impl EmptyRefreshRecord for SelfContinuity {}
+impl EmptyRefreshRecord for PrivateDocWorkspace {}
+impl EmptyRefreshRecord for WorldSense {}
+
+impl<T: EmptyRefreshRecord> ScopedRecordStore<T> for Stores {
+    fn get(&self, _: &str) -> Result<Option<T>> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &T) -> Result<()> {
+        unreachable!()
+    }
+    fn clear(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
 }
-empty_state!(ExecutionStateStore, ExecutionState);
-empty_state!(SelfModelStore, SelfModel);
-empty_state!(InnerLifeStore, InnerLife);
-empty_state!(SelfContinuityStore, SelfContinuity);
-empty_state!(PrivateDocStore, PrivateDocWorkspace);
-empty_state!(WorldSenseStore, WorldSense);
 
 impl SessionSummaryStore for Stores {
     fn get(&self, _: &str) -> Result<Option<String>> {

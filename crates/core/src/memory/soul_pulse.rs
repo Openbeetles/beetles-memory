@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::self_runtime::{SelfRuntimeJobPayload, SelfRuntimeTrigger};
 use super::soul_aggregates::SoulPulseStateV1;
 use super::{
-    CoreRevisionLedger, MemorySystemKind, RecentPersonaEvidence, SelfContinuity,
-    SelfContinuityStore,
+    CoreRevisionLedger, MemorySystemKind, RecentPersonaEvidence, ScopedRecordStore, SelfContinuity,
 };
 
 pub const ESP_L1_PULSE_TURN_INTERVAL: u32 = 4;
@@ -103,7 +102,7 @@ fn contains_soul_signal_keywords(text: &str) -> bool {
 /// L0 零网络确定性脉搏：更新脉冲计数并在不调用外部网络的前提下刷新连续性时间戳。
 pub fn advance_soul_pulse_l0_deterministic(
     pulse_state: &mut SoulPulseStateV1,
-    continuity_store: &dyn SelfContinuityStore,
+    continuity_store: &dyn ScopedRecordStore<SelfContinuity>,
     subject_id: &str,
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,

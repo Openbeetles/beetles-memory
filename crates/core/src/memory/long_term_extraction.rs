@@ -32,8 +32,8 @@ use super::{
     LongTermMemoryReadStore, LongTermMemorySlot, LongTermMemorySourceScope,
     LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryEvidenceAuthority,
     MemoryGovernanceContext, MemoryGovernanceInput, MemoryProfile, MemorySemanticJudgmentSource,
-    MemoryStore, MemorySubjectVisibilityPolicy, SessionMessage, SessionStore, SessionSummaryStore,
-    SharedMemoryWriteSource, TurnLedgerStore, MAX_LONG_TERM_MEMORY_ITEMS,
+    MemoryStore, MemorySubjectVisibilityPolicy, ScopedRecordStore, SessionMessage, SessionStore,
+    SessionSummaryStore, SharedMemoryWriteSource, TurnLedgerStore, MAX_LONG_TERM_MEMORY_ITEMS,
 };
 #[cfg(test)]
 use super::{write_governed_shared_memory, LongTermMemoryStore, SharedMemoryWriteAction};
@@ -71,12 +71,6 @@ impl LongTermMemoryExtractionState {
         }
         self.dirty_turns = self.dirty_turns.saturating_add(1);
     }
-}
-
-pub trait LongTermMemoryExtractionStateStore: Send + Sync {
-    fn get(&self, chat_id: &str) -> Result<Option<LongTermMemoryExtractionState>>;
-    fn set(&self, chat_id: &str, state: &LongTermMemoryExtractionState) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
 }
 
 #[derive(Clone, Copy)]
@@ -1528,7 +1522,7 @@ pub struct LongTermMemoryRefreshContext<'a> {
     pub session_summary_store: &'a dyn SessionSummaryStore,
     pub canonical_turn_only: bool,
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
-    pub extraction_state_store: &'a dyn LongTermMemoryExtractionStateStore,
+    pub extraction_state_store: &'a dyn ScopedRecordStore<LongTermMemoryExtractionState>,
     pub turn_ledger_store: &'a dyn TurnLedgerStore,
     pub skill_storage: &'a dyn SkillStorage,
     pub source_scope: super::PrivateFactScope,
@@ -1554,7 +1548,11 @@ pub enum LongTermMemoryRefreshOutcome {
 }
 
 impl LongTermMemoryRefreshOutcome {
-    pub fn persist(&self, store: &dyn LongTermMemoryExtractionStateStore, chat_id: &str) {
+    pub fn persist(
+        &self,
+        store: &dyn ScopedRecordStore<LongTermMemoryExtractionState>,
+        chat_id: &str,
+    ) {
         let (previous_state, next_state) = match self {
             Self::Deferred {
                 previous_state,
@@ -1797,7 +1795,7 @@ fn extract_long_term_memory(
 }
 
 pub fn persist_long_term_memory_extraction_state(
-    store: &dyn LongTermMemoryExtractionStateStore,
+    store: &dyn ScopedRecordStore<LongTermMemoryExtractionState>,
     chat_id: &str,
     previous: Option<&LongTermMemoryExtractionState>,
     next: &LongTermMemoryExtractionState,

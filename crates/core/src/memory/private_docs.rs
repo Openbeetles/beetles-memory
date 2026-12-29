@@ -18,10 +18,9 @@ use super::{
     render_inner_life_block, render_internal_memory_topology_block,
     render_private_memory_boundary_block, render_self_continuity_block, render_self_model_block,
     render_self_state_block, render_shared_factual_plane_block, render_world_sense_block,
-    AutonomyStrategy, ExecutionState, ExecutionStateStore, InnerLife, InternalMemoryLayerFocus,
-    LongTermMemoryReadStore, MemoryProfile, PrivateDocStore, PrivateDocsPolicy,
-    PrivateGardenDocRecord, SelfContinuity, SelfModel, SelfModelStore, SessionMessage,
-    SessionStore, SessionSummaryStore, WorldSense,
+    AutonomyStrategy, ExecutionState, InnerLife, InternalMemoryLayerFocus, LongTermMemoryReadStore,
+    MemoryProfile, PrivateDocsPolicy, PrivateGardenDocRecord, ScopedRecordStore, SelfContinuity,
+    SelfModel, SessionMessage, SessionStore, SessionSummaryStore, WorldSense,
 };
 
 pub const PRIVATE_DOC_WORKSPACE_SYSTEM_PROMPT: &str = "You maintain a compact governed private document workspace for a persistent embodied AI assistant. Return JSON only: one object whose fields may include inner_journal, relationship_notes, self_reflection, private_plan. Omit unchanged fields. Use an empty string only when a document should be cleared because it is no longer helpful. These documents are private, subjective, and compact. They must not replace factual memory or copy the transcript. The canonical shared factual plane owns durable objective facts; use shared facts only as grounding. Treat current autonomy strategy, world-sense, and self-state capacity as real constraints: only write material that should stay load-bearing in the governed workspace rather than remaining in inner-life or the free private garden. Keep each field concise, concrete, and continuity-preserving. inner_journal captures the inward afterglow of recent interaction. relationship_notes captures how the relationship currently feels or is shifting. self_reflection captures how the assistant sees its own stance or change. private_plan captures inward next-step framing, not a user-facing promise list. Avoid secrets, raw tool payloads, copied logs, generic assistant boilerplate, or long quotes.";
@@ -108,10 +107,10 @@ pub struct PrivateDocWorkspaceRefreshInput<'a> {
 pub struct PrivateDocWorkspaceRefreshContext<'a> {
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub private_doc_store: &'a dyn PrivateDocStore,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub private_doc_store: &'a dyn ScopedRecordStore<PrivateDocWorkspace>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,7 +754,7 @@ mod tests {
         state: Mutex<Option<ExecutionState>>,
     }
 
-    impl ExecutionStateStore for StubExecutionStateStore {
+    impl ScopedRecordStore<ExecutionState> for StubExecutionStateStore {
         fn get(&self, _chat_id: &str) -> Result<Option<ExecutionState>> {
             Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
         }
@@ -776,7 +775,7 @@ mod tests {
         model: Mutex<Option<SelfModel>>,
     }
 
-    impl SelfModelStore for StubSelfModelStore {
+    impl ScopedRecordStore<SelfModel> for StubSelfModelStore {
         fn get(&self, _chat_id: &str) -> Result<Option<SelfModel>> {
             Ok(self.model.lock().unwrap_or_else(|e| e.into_inner()).clone())
         }
@@ -797,7 +796,7 @@ mod tests {
         entries: Mutex<HashMap<String, PrivateDocWorkspace>>,
     }
 
-    impl PrivateDocStore for StubPrivateDocStore {
+    impl ScopedRecordStore<PrivateDocWorkspace> for StubPrivateDocStore {
         fn get(&self, chat_id: &str) -> Result<Option<PrivateDocWorkspace>> {
             Ok(self
                 .entries

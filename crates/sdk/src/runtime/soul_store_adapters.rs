@@ -454,35 +454,19 @@ impl RejectingContinuitySoulImportStore {
     }
 }
 
-macro_rules! impl_rejecting_continuity_soul_store {
-    ($trait_name:ident, $value_ty:ty) => {
-        impl $trait_name for RejectingContinuitySoulImportStore {
-            fn get(&self, _key: &str) -> Result<Option<$value_ty>> {
-                Self::reject()
-            }
+impl<T> ScopedRecordStore<T> for RejectingContinuitySoulImportStore {
+    fn get(&self, _key: &str) -> Result<Option<T>> {
+        Self::reject()
+    }
 
-            fn set(&self, _key: &str, _value: &$value_ty) -> Result<()> {
-                Self::reject()
-            }
+    fn set(&self, _key: &str, _value: &T) -> Result<()> {
+        Self::reject()
+    }
 
-            fn clear(&self, _key: &str) -> Result<()> {
-                Self::reject()
-            }
-        }
-    };
+    fn clear(&self, _key: &str) -> Result<()> {
+        Self::reject()
+    }
 }
-
-impl_rejecting_continuity_soul_store!(SelfModelStore, SelfModel);
-
-impl_rejecting_continuity_soul_store!(SelfAuthoredCoreStore, SelfAuthoredCore);
-
-impl_rejecting_continuity_soul_store!(CoreRevisionLedgerStore, CoreRevisionLedger);
-
-impl_rejecting_continuity_soul_store!(SelfContinuityStore, SelfContinuity);
-
-impl_rejecting_continuity_soul_store!(RelationshipConstitutionStore, RelationshipConstitution);
-
-impl_rejecting_continuity_soul_store!(RelationshipPortfolioStore, RelationshipPortfolio);
 
 pub(super) fn continuity_snapshot_plan_changed(plan: &ContinuitySnapshotImportPlan) -> bool {
     continuity_snapshot_plan_changed_count(plan) > 0

@@ -13,14 +13,12 @@ use std::fmt::Write as _;
 use super::LongTermMemoryStore;
 use super::{
     plan_governed_shared_memory_in_space, select_relationship_portfolio_targets,
-    select_relationship_topology_targets, CoreRevisionLedger, CoreRevisionLedgerStore,
-    ExecutionState, ExecutionStateStore, LongTermMemoryDraft, LongTermMemoryEntry,
-    LongTermMemoryKind, LongTermMemoryReadStore, RelationshipConstitution,
-    RelationshipConstitutionStore, RelationshipPortfolio, RelationshipPortfolioSelectorInput,
-    RelationshipPortfolioStore, RelationshipSelectionTarget, RelationshipSelectorInput,
-    RelationshipTopology, RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore,
-    SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore, SessionSummaryStore,
-    SharedFactWriteGovernanceContext, SharedMemoryWriteOutcome, SharedMemoryWriteSource,
+    select_relationship_topology_targets, CoreRevisionLedger, ExecutionState, LongTermMemoryDraft,
+    LongTermMemoryEntry, LongTermMemoryKind, LongTermMemoryReadStore, RelationshipConstitution,
+    RelationshipPortfolio, RelationshipPortfolioSelectorInput, RelationshipSelectionTarget,
+    RelationshipSelectorInput, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
+    SelfContinuity, SelfModel, SessionSummaryStore, SharedFactWriteGovernanceContext,
+    SharedMemoryWriteOutcome, SharedMemoryWriteSource,
 };
 
 const CONTINUITY_SNAPSHOT_VERSION: u32 = 6;
@@ -113,26 +111,26 @@ pub struct ContinuitySnapshot {
 pub(crate) struct ContinuitySnapshotExportContext<'a> {
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub self_authored_core_store: &'a dyn SelfAuthoredCoreStore,
-    pub core_revision_ledger_store: &'a dyn CoreRevisionLedgerStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
-    pub relationship_portfolio_store: &'a dyn RelationshipPortfolioStore,
-    pub relationship_topology_store: &'a dyn RelationshipTopologyStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_authored_core_store: &'a dyn ScopedRecordStore<SelfAuthoredCore>,
+    pub core_revision_ledger_store: &'a dyn ScopedRecordStore<CoreRevisionLedger>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
+    pub relationship_portfolio_store: &'a dyn ScopedRecordStore<RelationshipPortfolio>,
+    pub relationship_topology_store: &'a dyn ScopedRecordStore<RelationshipTopology>,
 }
 
 pub struct ContinuitySnapshotImportContext<'a> {
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
-    pub execution_state_store: &'a dyn ExecutionStateStore,
-    pub self_model_store: &'a dyn SelfModelStore,
-    pub self_authored_core_store: &'a dyn SelfAuthoredCoreStore,
-    pub core_revision_ledger_store: &'a dyn CoreRevisionLedgerStore,
-    pub self_continuity_store: &'a dyn SelfContinuityStore,
-    pub relationship_constitution_store: &'a dyn RelationshipConstitutionStore,
-    pub relationship_portfolio_store: &'a dyn RelationshipPortfolioStore,
+    pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_authored_core_store: &'a dyn ScopedRecordStore<SelfAuthoredCore>,
+    pub core_revision_ledger_store: &'a dyn ScopedRecordStore<CoreRevisionLedger>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
+    pub relationship_portfolio_store: &'a dyn ScopedRecordStore<RelationshipPortfolio>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -959,9 +957,9 @@ fn snapshot_content_fingerprint(
 
 pub fn select_active_continuity_snapshot_chat_ids(
     requested_subject_id: &str,
-    self_continuity_store: &dyn SelfContinuityStore,
-    relationship_portfolio_store: &dyn RelationshipPortfolioStore,
-    relationship_topology_store: &dyn RelationshipTopologyStore,
+    self_continuity_store: &dyn ScopedRecordStore<SelfContinuity>,
+    relationship_portfolio_store: &dyn ScopedRecordStore<RelationshipPortfolio>,
+    relationship_topology_store: &dyn ScopedRecordStore<RelationshipTopology>,
     preferred_chat_id: Option<&str>,
     now_secs: u64,
     active_window_secs: u64,

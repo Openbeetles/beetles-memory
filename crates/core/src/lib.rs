@@ -36,5 +36,6 @@ pub use budget::{
     VolatileMemoryHeadroom,
 };
 pub use error::{CapabilityUnavailableReason, Error, ErrorClass, Result};
+pub use memory::ScopedRecordStore;
 pub use platform::Platform;
 pub use reasoning::{load_idle_memory_forge_operator_summary, IdleMemoryForgeAdjudicationState};
