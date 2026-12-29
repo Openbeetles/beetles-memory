@@ -8,10 +8,11 @@ use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::storage::backend::{
-    enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes, validate_write_batch,
-    StorageBackend, StorageSnapshot, STORAGE_TX_STAGE,
+    enforce_commit_budgets, enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes,
+    validate_snapshot_import_envelope, validate_write_batch, StorageBackend, StorageSnapshot,
+    STORAGE_TX_STAGE,
 };
-use crate::storage::config::{budget_error, StoreBackendConfig, StoreCapacityBudget};
+use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
 use crate::storage::error::{
     read_rwlock, write_rwlock, InMemoryMutationCapacity, StoreMountMode, StoreMutationBudgetReport,
     StoreOpenReport, StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
@@ -437,40 +438,14 @@ impl StorageBackend for InMemoryBackend {
             ));
         }
 
-        if next_kv_count > self.capacity.kv_max_entries as isize {
-            return Err(budget_error(format!(
-                "kv entries {} exceed {}",
-                next_kv_count, self.capacity.kv_max_entries
-            )));
-        }
-        if next_blob_bytes > self.capacity.blob_max_bytes as isize {
-            return Err(budget_error(format!(
-                "total blob bytes {} exceed {}",
-                next_blob_bytes, self.capacity.blob_max_bytes
-            )));
-        }
-        let removed_events = if deleted_event_ids.is_empty() {
-            0
-        } else {
-            guard
-                .events
-                .iter()
-                .filter(|ev| deleted_event_ids.contains(&ev.event_id))
-                .count()
-        };
-        let next_event_count = guard
-            .events
-            .len()
-            .saturating_sub(removed_events)
-            .saturating_add(prepared_events.len());
-        if self.capacity.event_log_max_items > 0
-            && next_event_count > self.capacity.event_log_max_items
-        {
-            return Err(budget_error(format!(
-                "event log items {} exceed {}",
-                next_event_count, self.capacity.event_log_max_items
-            )));
-        }
+        enforce_commit_budgets(
+            next_kv_count,
+            next_blob_bytes,
+            &guard.events,
+            &deleted_event_ids,
+            prepared_events.len(),
+            self.capacity,
+        )?;
 
         // 4. Apply all mutations infallibly.
         let mut applied = prepared_json.len() + prepared_blobs.len() + prepared_events.len();
@@ -535,13 +510,7 @@ impl StorageBackend for InMemoryBackend {
 
     fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
         self.check_writable()?;
-        if snapshot.schema_id != STORE_SCHEMA_ID || snapshot.schema_version != STORE_SCHEMA_VERSION
-        {
-            return Err(Error::config_code(
-                STORAGE_TX_STAGE,
-                "unsupported_store_schema_version",
-            ));
-        }
+        validate_snapshot_import_envelope(&snapshot, self.capacity)?;
         let mut next = InMemoryState::default();
         for (ns, entries) in snapshot.json {
             for (k, v) in entries {
@@ -558,19 +527,6 @@ impl StorageBackend for InMemoryBackend {
                 let digest = sha256_bytes(&b);
                 next.blobs.insert((ns.clone(), k), (b, digest));
             }
-        }
-        if next.json.len() > self.capacity.kv_max_entries {
-            return Err(budget_error(format!(
-                "snapshot kv entries {} exceed {}",
-                next.json.len(),
-                self.capacity.kv_max_entries
-            )));
-        }
-        if next.total_blob_bytes > self.capacity.blob_max_bytes {
-            return Err(budget_error(format!(
-                "snapshot blob bytes {} exceed {}",
-                next.total_blob_bytes, self.capacity.blob_max_bytes
-            )));
         }
         for ev in snapshot.events {
             next.event_ids.insert(ev.event_id.clone());

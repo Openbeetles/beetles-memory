@@ -1149,3 +1149,176 @@ fn embedded_flash_wal_append_clears_stale_wal_file_when_wal_frames_zero() {
     drop(reopened);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn embedded_flash_preserves_legacy_staging_rejects_future_epoch_and_enforces_event_budget() {
+    use std::io::Write as _;
+
+    // 1. Pre-v37 manifest preserves mf.t & snap.t bit-for-bit and fails closed.
+    let dir = temp_dir("embedded_legacy_epoch_budget");
+    let cfg = StoreBackendConfig::embedded_persistent(&dir, ProfileId::EspEmbeddedSdk).unwrap();
+    let store = MemoryStorage::open(cfg.clone()).unwrap();
+    store
+        .commit(WriteBatch::new("tx-1").with_mutation(Mutation::PutBlob {
+            namespace: "state_fs".to_string(),
+            key: "anchor".to_string(),
+            bytes: b"keep".to_vec(),
+        }))
+        .unwrap();
+    drop(store);
+    let mf_path = dir.join("mf.j");
+    let orig_mf = fs::read(&mf_path).unwrap();
+    let mut mf_val: serde_json::Value = serde_json::from_slice(&orig_mf).unwrap();
+    assert_eq!(mf_val["schema_version"], 37);
+    mf_val["schema_version"] = 36.into();
+    fs::write(&mf_path, serde_json::to_vec(&mf_val).unwrap()).unwrap();
+    fs::write(dir.join("mf.t"), b"old-mf-staging").unwrap();
+    fs::write(dir.join("snap.t"), b"old-snap-staging").unwrap();
+    let err = MemoryStorage::open(cfg.clone())
+        .err()
+        .expect("old schema must fail closed");
+    assert_eq!(err.stage(), "embedded_flash_store");
+    assert!(err.to_string().contains("unsupported_store_schema_version"));
+    assert_eq!(fs::read(dir.join("mf.t")).unwrap(), b"old-mf-staging");
+    assert_eq!(fs::read(dir.join("snap.t")).unwrap(), b"old-snap-staging");
+
+    // 2. Valid v37 store discards torn snap.t and reports it in repair findings.
+    fs::write(&mf_path, &orig_mf).unwrap();
+    let repaired = MemoryStorage::open(cfg.clone()).unwrap();
+    assert!(repaired.open_report().repair.repaired);
+    assert!(repaired
+        .open_report()
+        .repair
+        .findings
+        .contains(&"discarded_incomplete_staging_snapshot".to_string()));
+    assert!(!dir.join("snap.t").exists());
+    assert!(!dir.join("mf.t").exists());
+    drop(repaired);
+
+    // 3. Stale epoch-0 WAL after epoch-1 snapshot switch is discarded; future epoch fails closed.
+    let stale_wal = fs::read(dir.join(WAL_LOG_FILE)).unwrap();
+    {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(WAL_LOG_FILE))
+            .unwrap();
+        f.write_all(b"BMWF\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00cut")
+            .unwrap();
+    }
+    let compacted = MemoryStorage::open(cfg.clone()).unwrap();
+    assert!(!dir.join(WAL_LOG_FILE).exists());
+    drop(compacted);
+
+    fs::write(dir.join(WAL_LOG_FILE), &stale_wal).unwrap();
+    let recovered = MemoryStorage::open(cfg.clone()).unwrap();
+    assert!(recovered
+        .open_report()
+        .repair
+        .findings
+        .contains(&"discarded_stale_wal_after_snapshot_switch".to_string()));
+    assert!(!dir.join(WAL_LOG_FILE).exists());
+    drop(recovered);
+
+    let mut future_wal = stale_wal;
+    future_wal[4..12].copy_from_slice(&999u64.to_be_bytes());
+    fs::write(dir.join(WAL_LOG_FILE), &future_wal).unwrap();
+    let future_err = MemoryStorage::open(cfg)
+        .err()
+        .expect("future epoch WAL must fail closed");
+    assert_eq!(future_err.stage(), "embedded_flash_store");
+    assert!(future_err
+        .to_string()
+        .contains("wal_snapshot_epoch_mismatch"));
+    let _ = fs::remove_dir_all(&dir);
+
+    // 4. Fail-closed event_log_max_items on Embedded commit & Embedded/InMemory replace_snapshot.
+    #[cfg(feature = "nonproduction-replay-harness")]
+    {
+        let mut budget = MemoryStorage::open(
+            StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).unwrap(),
+        )
+        .unwrap()
+        .capacity()
+        .into_runtime_budget();
+        budget.event_log_max_items = 1;
+        let emb_cfg = StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory)
+            .unwrap()
+            .try_with_nonproduction_store_budget_limit(budget)
+            .unwrap();
+        let emb = MemoryStorage::open(emb_cfg).unwrap();
+        emb.commit(
+            WriteBatch::new("tx-ev-1")
+                .with_mutation(Mutation::PutJson {
+                    namespace: "world_sense".to_string(),
+                    key: "k1".to_string(),
+                    value: json!({"v": 1}),
+                })
+                .with_mutation(Mutation::AppendEvent(sample_event("ev-b1"))),
+        )
+        .unwrap();
+        let overflow = emb
+            .commit(
+                WriteBatch::new("tx-ev-2")
+                    .with_mutation(Mutation::PutJson {
+                        namespace: "world_sense".to_string(),
+                        key: "k2".to_string(),
+                        value: json!({"v": 2}),
+                    })
+                    .with_mutation(Mutation::AppendEvent(sample_event("ev-b2"))),
+            )
+            .unwrap_err();
+        assert_eq!(overflow.stage(), "store_budget_exceeded");
+        assert_eq!(emb.get_json("world_sense", "k2").unwrap(), None);
+        assert_eq!(emb.export_snapshot().unwrap().events.len(), 1);
+
+        let mut big_snap = emb.export_snapshot().unwrap();
+        big_snap.events.push(sample_event("ev-b2"));
+        let emb_snap_err = emb.replace_snapshot(big_snap.clone()).unwrap_err();
+        assert_eq!(emb_snap_err.stage(), "store_budget_exceeded");
+        assert!(emb_snap_err.to_string().contains("event lineage"));
+
+        let mut mem_budget = MemoryStorage::open(
+            StoreBackendConfig::in_memory(ProfileId::native_dev_full().unwrap()).unwrap(),
+        )
+        .unwrap()
+        .capacity()
+        .into_runtime_budget();
+        mem_budget.event_log_max_items = 1;
+        let mem_cfg = StoreBackendConfig::in_memory(ProfileId::native_dev_full().unwrap())
+            .unwrap()
+            .try_with_nonproduction_store_budget_limit(mem_budget)
+            .unwrap();
+        let mem = MemoryStorage::open(mem_cfg).unwrap();
+        let mem_snap_err = mem.replace_snapshot(big_snap).unwrap_err();
+        assert_eq!(mem_snap_err.stage(), "store_budget_exceeded");
+        assert!(mem_snap_err.to_string().contains("event lineage"));
+    }
+
+    // 5. Direct replace_snapshot rejects duplicate event_ids and writes zero orphan blobs on snap_limit overflow.
+    let dup_dir = temp_dir("embedded_snap_dup_and_limit");
+    let dup_cfg =
+        StoreBackendConfig::embedded_persistent(&dup_dir, ProfileId::EspEmbeddedSdk).unwrap();
+    let dup_store = MemoryStorage::open(dup_cfg).unwrap();
+    let mut dup_snap = dup_store.export_snapshot().unwrap();
+    dup_snap.events = vec![sample_event("ev-dup"), sample_event("ev-dup")];
+    let dup_err = dup_store.replace_snapshot(dup_snap).unwrap_err();
+    assert_eq!(dup_err.stage(), "storage_transaction");
+    assert!(dup_err.to_string().contains("duplicate_event_id"));
+
+    let mut huge_snap = dup_store.export_snapshot().unwrap();
+    huge_snap
+        .json
+        .entry("world_sense".to_string())
+        .or_default()
+        .insert("big".to_string(), json!({ "pad": "x".repeat(300 * 1024) }));
+    huge_snap
+        .blobs
+        .entry("state_fs".to_string())
+        .or_default()
+        .insert("orphan.bin".to_string(), b"must-not-hit-flash".to_vec());
+    let huge_err = dup_store.replace_snapshot(huge_snap).unwrap_err();
+    assert_eq!(huge_err.stage(), "store_budget_exceeded");
+    assert_eq!(fs::read_dir(dup_dir.join("b")).unwrap().count(), 0);
+    drop(dup_store);
+    let _ = fs::remove_dir_all(&dup_dir);
+}

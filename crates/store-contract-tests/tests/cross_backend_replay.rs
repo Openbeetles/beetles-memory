@@ -6,7 +6,7 @@ use bm_core::memory::{
 use bm_core::platform::Platform;
 use bm_sdk::nonproduction_replay_harness::{
     StoreBackendConfig, StorePlatform, LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-    RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+    RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
 };
 use support::seed_scoped_long_term;
 
@@ -54,11 +54,12 @@ fn snapshot_import_keeps_state_consistent_across_backends() {
     assert_eq!(open_report.backend, "in_memory");
     assert!(open_report.repair.checked);
     seed(&source);
-    let (snapshot, export_report) = source.export_store_snapshot_with_report().unwrap();
+    let snapshot = source.export_store_snapshot().unwrap();
+    let export_report = snapshot.export_report();
     let expected_state = snapshot.state_fingerprint();
     let expected_events = snapshot.event_fingerprint();
-    assert_eq!(snapshot.schema_manifest.backend, "in_memory");
-    assert_eq!(snapshot.schema_manifest.profile, source_profile.as_str());
+    assert_eq!(snapshot.schema_id, STORE_SCHEMA_ID);
+    assert_eq!(snapshot.schema_version, STORE_SCHEMA_VERSION);
     assert_eq!(export_report.state_fingerprint, expected_state);
     assert_eq!(export_report.event_fingerprint, expected_events);
 
@@ -71,11 +72,7 @@ fn snapshot_import_keeps_state_consistent_across_backends() {
     let embedded =
         support::open_store(StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).unwrap())
             .unwrap();
-    let embedded_import_report = embedded
-        .import_store_snapshot_with_report(&snapshot)
-        .unwrap();
-    assert_eq!(embedded_import_report.state_fingerprint, expected_state);
-    assert_eq!(embedded_import_report.event_fingerprint, expected_events);
+    embedded.import_store_snapshot(&snapshot).unwrap();
     let embedded_snapshot = embedded.export_store_snapshot().unwrap();
     assert_eq!(embedded_snapshot.state_fingerprint(), expected_state);
     assert_eq!(embedded_snapshot.event_fingerprint(), expected_events);
@@ -94,15 +91,11 @@ fn snapshot_import_keeps_state_consistent_across_backends() {
             .state_fs()
             .write("stale-target-key", b"stale")
             .unwrap();
-        let import_report = sqlite.import_store_snapshot_with_report(&snapshot).unwrap();
-        assert_eq!(import_report.state_fingerprint, expected_state);
-        assert_eq!(import_report.event_fingerprint, expected_events);
-        assert_eq!(import_report.blobs_deleted, 1);
-        assert_eq!(import_report.events_imported, snapshot.events.len());
-        assert_eq!(import_report.events_skipped, 0);
+        sqlite.import_store_snapshot(&snapshot).unwrap();
         let sqlite_snapshot = sqlite.export_store_snapshot().unwrap();
         assert_eq!(sqlite_snapshot.state_fingerprint(), expected_state);
         assert_eq!(sqlite_snapshot.event_fingerprint(), expected_events);
+        assert_eq!(sqlite_snapshot.events.len(), snapshot.events.len());
         assert_eq!(sqlite.state_fs().read("stale-target-key").unwrap(), None);
     }
 }
@@ -156,8 +149,8 @@ fn snapshot_import_rejects_pre_p741_store_schema_before_touching_target_state() 
     .unwrap();
     seed(&source);
     let mut snapshot = source.export_store_snapshot().unwrap();
-    snapshot.schema_manifest.schema_id = "beetle_memory_store_schema_v1".to_string();
-    snapshot.schema_manifest.schema_version = 1;
+    snapshot.schema_id = "beetle_memory_store_schema_v1".to_string();
+    snapshot.schema_version = 1;
 
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -195,8 +188,7 @@ fn snapshot_import_rejects_v7_store_schema_before_touching_target_state() {
     seed(&source);
     let mut snapshot = source.export_store_snapshot().unwrap();
     snapshot.schema_id = "beetle_memory_store_schema_v7".to_string();
-    snapshot.schema_manifest.schema_id = "beetle_memory_store_schema_v7".to_string();
-    snapshot.schema_manifest.schema_version = 7;
+    snapshot.schema_version = 7;
 
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -220,7 +212,7 @@ fn snapshot_import_rejects_v7_store_schema_before_touching_target_state() {
     let after = target.export_store_snapshot().unwrap();
     assert_eq!(after.state_fingerprint(), before.state_fingerprint());
     assert_eq!(after.event_fingerprint(), before.event_fingerprint());
-    assert_eq!(after.json_docs, before.json_docs);
+    assert_eq!(after.json, before.json);
     assert_eq!(after.events, before.events);
 }
 
@@ -235,7 +227,7 @@ fn snapshot_import_rejects_manifest_schema_drift() {
     .unwrap();
     seed(&source);
     let mut snapshot = source.export_store_snapshot().unwrap();
-    snapshot.schema_manifest.schema_version = 999;
+    snapshot.schema_version = 999;
 
     let target = support::open_store_in_memory(
         StoreBackendConfig::in_memory(
@@ -258,12 +250,8 @@ fn assert_missing_typed_scope_root_rejected_unchanged(missing_namespace: &str) {
         support::open_store_in_memory(StoreBackendConfig::in_memory(profile).unwrap()).unwrap();
     seed(&source);
     let mut snapshot = source.export_store_snapshot().unwrap();
-    let before_len = snapshot.json_docs.len();
-    snapshot
-        .json_docs
-        .retain(|doc| doc.namespace != missing_namespace);
     assert!(
-        snapshot.json_docs.len() < before_len,
+        snapshot.json.remove(missing_namespace).is_some(),
         "fixture must remove at least one typed scope root"
     );
 

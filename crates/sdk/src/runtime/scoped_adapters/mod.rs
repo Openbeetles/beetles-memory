@@ -24,6 +24,7 @@ pub(crate) mod platform_facade;
 #[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub(crate) mod replay_harness_ops;
 pub(crate) mod retired_bridges;
+pub(crate) mod snapshot_closure;
 pub(crate) mod task_stores;
 pub(crate) mod transcript_aux_read;
 pub(crate) mod transcript_store_adapter;
@@ -288,7 +289,7 @@ impl ScopedStoragePlatform {
         &self.storage
     }
 
-    pub(crate) fn config(&self) -> &StoreBackendConfig {
+    pub fn config(&self) -> &StoreBackendConfig {
         self.storage.config()
     }
 
@@ -296,11 +297,11 @@ impl ScopedStoragePlatform {
         &self.event_scope
     }
 
-    pub(crate) fn capacity(&self) -> StoreCapacityBudget {
+    pub fn capacity(&self) -> StoreCapacityBudget {
         self.storage.capacity()
     }
 
-    pub(crate) fn open_report(&self) -> &StoreOpenReport {
+    pub fn open_report(&self) -> &StoreOpenReport {
         self.storage.open_report()
     }
 

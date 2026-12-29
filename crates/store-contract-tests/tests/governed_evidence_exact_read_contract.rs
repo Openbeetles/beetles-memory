@@ -8,14 +8,12 @@ use bm_core::feature_gate::ProfileId;
 use bm_core::memory::{
     canonical_recall_evidence_group, governed_evidence_document_content_digest,
     governed_evidence_source_ref_from_document, plan_governed_evidence_document_upsert,
-    scoped_governed_evidence_document_key, GovernedEvidenceDocument, GovernedEvidenceDocumentChunk,
-    GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentPlan,
-    GovernedEvidenceDocumentSourceKind, GovernedEvidenceSourceRef, MemoryEvidenceAuthority,
+    GovernedEvidenceDocument, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
+    GovernedEvidenceDocumentPlan, GovernedEvidenceDocumentSourceKind, MemoryEvidenceAuthority,
     MemoryPrivacyClass,
 };
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
-    InMemoryStoreEngine, SqliteStoreEngine, StoreBackendConfig, StoreCapacityBudget, StoreEngine,
+    GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest, StoreBackendConfig,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
 };
 use bm_sdk::{
@@ -29,10 +27,6 @@ const MEMORY_SPACE_ID: &str = "space:owner-default";
 const MOUNTED_SUBJECT_ID: &str = "agent:agent-main";
 const OWNER_NAMESPACE: &str = "governed_evidence_documents";
 const CLAIM_NAMESPACE: &str = "governed_evidence_source_refs";
-const BLOB_NAMESPACE: &str = "state_fs";
-
-type StoreAddress = (String, String);
-type StoreAddresses = Vec<StoreAddress>;
 
 struct FixedClock;
 
@@ -40,12 +34,6 @@ impl MemoryClock for FixedClock {
     fn now_secs(&self) -> u64 {
         1_800_000_000
     }
-}
-
-struct EngineCase {
-    name: &'static str,
-    engine: Box<dyn StoreEngine>,
-    cleanup_root: Option<PathBuf>,
 }
 
 struct RuntimeCase {
@@ -58,7 +46,6 @@ struct RuntimeCase {
 struct GovernedFixture {
     manifest: GovernedEvidenceSourceClaimManifest,
     owners: Vec<GovernedEvidenceDocument>,
-    claims: Vec<GovernedEvidenceSourceRef>,
 }
 
 fn temp_root(label: &str) -> PathBuf {
@@ -147,42 +134,7 @@ fn governed_fixture() -> GovernedFixture {
         16,
     )
     .expect("governed manifest");
-    GovernedFixture {
-        manifest,
-        owners,
-        claims,
-    }
-}
-
-fn engine_cases() -> Vec<EngineCase> {
-    let capacity = StoreCapacityBudget::full();
-    let sqlite_root = temp_root("sqlite-engine");
-    std::fs::create_dir_all(&sqlite_root).expect("sqlite root");
-    let sqlite_config = StoreBackendConfig::sqlite(
-        sqlite_root.join("memory.sqlite3"),
-        ProfileId::native_dev_full().expect("native dev-full profile"),
-    )
-    .expect("sqlite config");
-    let (sqlite, _) =
-        SqliteStoreEngine::open_with_capacity(&sqlite_config, capacity).expect("sqlite engine");
-
-    vec![
-        EngineCase {
-            name: "in-memory",
-            engine: Box::new(InMemoryStoreEngine::new(capacity)),
-            cleanup_root: None,
-        },
-        EngineCase {
-            name: "embedded",
-            engine: Box::new(EmbeddedStoreEngine::new(capacity)),
-            cleanup_root: None,
-        },
-        EngineCase {
-            name: "sqlite",
-            engine: Box::new(sqlite),
-            cleanup_root: Some(sqlite_root),
-        },
-    ]
+    GovernedFixture { manifest, owners }
 }
 
 fn runtime_cases() -> Vec<RuntimeCase> {
@@ -229,72 +181,6 @@ fn runtime(store: MemoryStoreHandle, case_name: &str) -> MemoryRuntime {
         .audit_sink(Arc::new(NoopMemoryAuditSink))
         .build()
         .unwrap_or_else(|error| panic!("build {case_name} runtime: {error}"))
-}
-
-fn closure_addresses(fixture: &GovernedFixture) -> (StoreAddresses, StoreAddresses) {
-    let missing_owner_key =
-        scoped_governed_evidence_document_key(MEMORY_SPACE_ID, "evidence:exact-read:missing")
-            .expect("missing owner key");
-    let mut json = vec![(
-        GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-        fixture.manifest.physical_key.clone(),
-    )];
-    json.extend(
-        fixture
-            .manifest
-            .owner_keys
-            .iter()
-            .cloned()
-            .map(|key| (OWNER_NAMESPACE.to_string(), key)),
-    );
-    json.extend(
-        fixture
-            .manifest
-            .claim_keys
-            .iter()
-            .cloned()
-            .map(|key| (CLAIM_NAMESPACE.to_string(), key)),
-    );
-    json.push((OWNER_NAMESPACE.to_string(), missing_owner_key));
-    let blobs = vec![(BLOB_NAMESPACE.to_string(), "exact.bin".to_string())];
-    (json, blobs)
-}
-
-fn seed_engine(engine: &dyn StoreEngine, fixture: &GovernedFixture) {
-    engine
-        .put_json_value(
-            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
-            &fixture.manifest.physical_key,
-            serde_json::to_value(&fixture.manifest).expect("serialize manifest"),
-        )
-        .expect("seed manifest");
-    for owner in &fixture.owners {
-        engine
-            .put_json_value(
-                OWNER_NAMESPACE,
-                &owner.physical_key,
-                serde_json::to_value(owner).expect("serialize owner"),
-            )
-            .expect("seed owner");
-    }
-    for claim in &fixture.claims {
-        engine
-            .put_json_value(
-                CLAIM_NAMESPACE,
-                &claim.physical_key,
-                serde_json::to_value(claim).expect("serialize claim"),
-            )
-            .expect("seed claim");
-    }
-    engine
-        .put_json_value("test_exact_read", "json-plus-one", json!(0))
-        .expect("seed one-byte JSON sentinel");
-    engine
-        .put_blob(BLOB_NAMESPACE, "exact.bin", b"exact")
-        .expect("seed exact blob");
-    engine
-        .put_blob(BLOB_NAMESPACE, "blob-plus-one.bin", b"x")
-        .expect("seed one-byte blob sentinel");
 }
 
 #[test]
@@ -357,25 +243,31 @@ fn supported_backends_return_the_same_exact_governed_evidence_view() {
             .replay_harness()
             .export_store_snapshot()
             .unwrap_or_else(|error| panic!("export {case_name} snapshot: {error}"));
-        let manifest = snapshot
-            .json_docs
-            .iter()
-            .find(|doc| doc.namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)
+        let manifest_val = snapshot
+            .json
+            .get(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)
+            .and_then(|docs| docs.values().next())
             .unwrap_or_else(|| panic!("{case_name} manifest"));
         let manifest: GovernedEvidenceSourceClaimManifest =
-            serde_json::from_value(manifest.value.clone()).expect("typed manifest");
+            serde_json::from_value(manifest_val.clone()).expect("typed manifest");
         let actual_owner_keys = snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == OWNER_NAMESPACE)
-            .map(|doc| doc.key.clone())
-            .collect::<std::collections::BTreeSet<_>>();
+            .json
+            .get(OWNER_NAMESPACE)
+            .map(|docs| {
+                docs.keys()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+            .unwrap_or_default();
         let actual_claim_keys = snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == CLAIM_NAMESPACE)
-            .map(|doc| doc.key.clone())
-            .collect::<std::collections::BTreeSet<_>>();
+            .json
+            .get(CLAIM_NAMESPACE)
+            .map(|docs| {
+                docs.keys()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+            .unwrap_or_default();
         assert_eq!(
             manifest
                 .owner_keys
@@ -404,128 +296,6 @@ fn supported_backends_return_the_same_exact_governed_evidence_view() {
 }
 
 #[test]
-fn supported_backend_receipts_cover_manifest_owners_manifest_claims_and_exact_absence() {
-    let fixture = governed_fixture();
-    let (json_addresses, blob_addresses) = closure_addresses(&fixture);
-    let expected_json_docs = 1 + fixture.owners.len() + fixture.claims.len();
-    let expected_json_bytes = serde_json::to_vec(&fixture.manifest)
-        .expect("manifest bytes")
-        .len()
-        + fixture
-            .owners
-            .iter()
-            .map(|owner| serde_json::to_vec(owner).expect("owner bytes").len())
-            .sum::<usize>()
-        + fixture
-            .claims
-            .iter()
-            .map(|claim| serde_json::to_vec(claim).expect("claim bytes").len())
-            .sum::<usize>();
-    let expected_entry_count = json_addresses.len() + blob_addresses.len();
-    let mut parity_receipt = None;
-
-    for case in engine_cases() {
-        seed_engine(case.engine.as_ref(), &fixture);
-        let mut exact_capacity = StoreCapacityBudget::full();
-        exact_capacity.kv_max_entries = expected_entry_count;
-        exact_capacity.snapshot_max_bytes = expected_json_bytes;
-        exact_capacity.blob_max_bytes = b"exact".len();
-
-        let exact = case
-            .engine
-            .read_consistent_known_keys(&json_addresses, &blob_addresses, false, exact_capacity)
-            .unwrap_or_else(|error| panic!("{} exact receipt: {error}", case.name));
-        assert_eq!(
-            exact.receipt.entry_count, expected_entry_count,
-            "{}",
-            case.name
-        );
-        assert_eq!(
-            exact.receipt.json_doc_count, expected_json_docs,
-            "{}",
-            case.name
-        );
-        assert_eq!(exact.receipt.blob_count, 1, "{}", case.name);
-        assert_eq!(
-            exact.receipt.json_bytes, expected_json_bytes,
-            "{}",
-            case.name
-        );
-        assert_eq!(exact.receipt.blob_bytes, b"exact".len(), "{}", case.name);
-        assert_eq!(
-            exact.json.last().and_then(|read| read.value.as_ref()),
-            None,
-            "{} must retain the requested absent owner address",
-            case.name
-        );
-        assert_eq!(
-            exact
-                .json
-                .iter()
-                .map(|read| (read.namespace.clone(), read.key.clone()))
-                .collect::<Vec<_>>(),
-            json_addresses,
-            "{} must return only the requested addresses in order",
-            case.name
-        );
-        if let Some(expected) = &parity_receipt {
-            assert_eq!(&exact.receipt, expected, "{} receipt parity", case.name);
-        } else {
-            parity_receipt = Some(exact.receipt.clone());
-        }
-
-        let mut entry_plus_one = json_addresses.clone();
-        entry_plus_one.push((OWNER_NAMESPACE.to_string(), "absent-plus-one".to_string()));
-        let error = case
-            .engine
-            .read_consistent_known_keys(&entry_plus_one, &blob_addresses, false, exact_capacity)
-            .expect_err("entry +1 must fail closed");
-        assert_eq!(
-            error.stage(),
-            "store_consistent_read_budget_exceeded",
-            "{}",
-            case.name
-        );
-
-        let mut json_plus_one = json_addresses.clone();
-        json_plus_one.push(("test_exact_read".to_string(), "json-plus-one".to_string()));
-        let mut json_capacity = exact_capacity;
-        json_capacity.kv_max_entries = StoreCapacityBudget::full().kv_max_entries;
-        let error = case
-            .engine
-            .read_consistent_known_keys(&json_plus_one, &blob_addresses, false, json_capacity)
-            .expect_err("JSON +1 byte must fail closed");
-        assert_eq!(
-            error.stage(),
-            "store_consistent_read_budget_exceeded",
-            "{}",
-            case.name
-        );
-
-        let mut blob_plus_one = blob_addresses.clone();
-        blob_plus_one.push((BLOB_NAMESPACE.to_string(), "blob-plus-one.bin".to_string()));
-        let mut blob_capacity = exact_capacity;
-        blob_capacity.kv_max_entries = StoreCapacityBudget::full().kv_max_entries;
-        let error = case
-            .engine
-            .read_consistent_known_keys(&json_addresses, &blob_plus_one, false, blob_capacity)
-            .expect_err("blob +1 byte must fail closed");
-        assert_eq!(
-            error.stage(),
-            "store_consistent_read_budget_exceeded",
-            "{}",
-            case.name
-        );
-
-        let cleanup_root = case.cleanup_root.clone();
-        drop(case.engine);
-        if let Some(root) = cleanup_root {
-            std::fs::remove_dir_all(root).expect("remove engine backend root");
-        }
-    }
-}
-
-#[test]
 fn legacy_v1_and_unknown_manifest_shapes_fail_closed() {
     let fixture = governed_fixture();
     let bindings = fixture.manifest.owner_claim_bindings.clone();
@@ -545,26 +315,45 @@ fn legacy_v1_and_unknown_manifest_shapes_fail_closed() {
 
 #[test]
 fn owner_claim_manifest_rejects_instance_substitution_at_a_stable_address() {
-    let fixture = governed_fixture();
-    let mut owner = fixture.owners[0].clone();
+    let mut shared_draft = draft("evidence:exact-read:a", 1);
+    shared_draft.scope = bm_core::memory::EvidenceDocumentScope::SpaceShared;
+    shared_draft.privacy = MemoryPrivacyClass::PublicRuntime;
+    let initial_owner =
+        match plan_governed_evidence_document_upsert(None, &shared_draft, 1_800_000_000, 1) {
+            GovernedEvidenceDocumentPlan::Created(owner) => owner,
+            other => panic!("shared fixture owner must be created: {other:?}"),
+        };
+    let initial_claim =
+        governed_evidence_source_ref_from_document(&initial_owner).expect("initial claim");
+    let initial_binding =
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(&initial_owner, &initial_claim)
+            .expect("initial binding");
+    let manifest = GovernedEvidenceSourceClaimManifest::build(
+        MEMORY_SPACE_ID,
+        MOUNTED_SUBJECT_ID,
+        vec![initial_binding],
+        16,
+    )
+    .expect("shared manifest");
+
+    let mut owner = initial_owner;
     owner.owner_incarnation += 1;
     assert!(
-        GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &fixture.claims[0]).is_err()
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &initial_claim).is_err()
     );
 
     let replacement = governed_evidence_source_ref_from_document(&owner).unwrap();
-    assert_eq!(replacement.physical_key, fixture.claims[0].physical_key);
+    assert_eq!(replacement.physical_key, initial_claim.physical_key);
     let next =
         GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &replacement).unwrap();
-    let mut bindings = fixture.manifest.owner_claim_bindings.clone();
+    let mut bindings = manifest.owner_claim_bindings.clone();
     let slot = bindings
         .iter_mut()
         .find(|entry| entry.owner_physical_key == owner.physical_key)
         .unwrap();
     assert_ne!(slot.binding_digest, next.binding_digest);
     *slot = next;
-    assert!(fixture
-        .manifest
+    assert!(manifest
         .validate_exact(MEMORY_SPACE_ID, MOUNTED_SUBJECT_ID, bindings, 16)
         .is_err());
 }

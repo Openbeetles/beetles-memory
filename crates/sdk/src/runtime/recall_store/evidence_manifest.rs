@@ -84,7 +84,7 @@ impl GovernedEvidenceOwnerClaimBinding {
         Ok(())
     }
 
-    pub(crate) fn from_document_claim(
+    pub fn from_document_claim(
         document: &GovernedEvidenceDocument,
         claim: &GovernedEvidenceSourceRef,
     ) -> Result<Self> {
@@ -241,7 +241,7 @@ pub struct GovernedEvidenceSourceClaimManifest {
 }
 
 impl GovernedEvidenceSourceClaimManifest {
-    pub(crate) fn build(
+    pub fn build(
         memory_space_id: &str,
         mounted_subject_id: &str,
         bindings: impl IntoIterator<Item = GovernedEvidenceOwnerClaimBinding>,

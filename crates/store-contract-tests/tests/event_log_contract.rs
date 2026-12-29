@@ -2,13 +2,19 @@ mod support;
 use bm_core::feature_gate::ProfileId;
 use bm_core::platform::Platform;
 use bm_sdk::nonproduction_replay_harness::{
-    InMemoryStoreEngine, MemoryStoreEvent, MemoryStoreEventKind, StoreBackendConfig, StoreEventLog,
-    StoreEventScope, STORE_SCHEMA_VERSION,
+    MemoryStoreEvent, MemoryStoreEventKind, StoreBackendConfig, StoreEventScope,
+    STORE_SCHEMA_VERSION,
 };
 
 #[test]
 fn event_log_records_semantic_events_in_append_order() {
-    let engine = InMemoryStoreEngine::default();
+    let platform = support::open_store_in_memory(
+        StoreBackendConfig::in_memory(
+            ProfileId::native_dev_full().expect("native dev-full profile"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let scope = StoreEventScope::new("agent-a", "owner-a", "chat", "chat-a");
 
     let write = MemoryStoreEvent::new(
@@ -29,10 +35,10 @@ fn event_log_records_semantic_events_in_append_order() {
     .with_payload("visible_plane_count", "3")
     .with_payload("redaction_count", "1");
 
-    engine.append_event(write.clone()).unwrap();
-    engine.append_event(projection.clone()).unwrap();
+    platform.append_event(write.clone()).unwrap();
+    platform.append_event(projection.clone()).unwrap();
 
-    let events = engine.read_events().unwrap();
+    let events = platform.read_events().unwrap();
     assert_eq!(events, vec![write, projection]);
     assert!(events
         .iter()
@@ -41,7 +47,13 @@ fn event_log_records_semantic_events_in_append_order() {
 
 #[test]
 fn duplicate_event_ids_are_rejected() {
-    let engine = InMemoryStoreEngine::default();
+    let platform = support::open_store_in_memory(
+        StoreBackendConfig::in_memory(
+            ProfileId::native_dev_full().expect("native dev-full profile"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let event = MemoryStoreEvent::new(
         "evt-dup",
         MemoryStoreEventKind::RuntimeLifecycle,
@@ -49,13 +61,13 @@ fn duplicate_event_ids_are_rejected() {
         12,
     );
 
-    engine.append_event(event.clone()).unwrap();
-    let err = engine
+    platform.append_event(event.clone()).unwrap();
+    let err = platform
         .append_event(event)
         .expect_err("duplicate event id must be rejected");
 
-    assert_eq!(err.stage(), "store_event_log");
-    assert!(err.to_string().contains("duplicate"));
+    assert_eq!(err.stage(), "storage_transaction");
+    assert!(err.to_string().contains("duplicate_event_id"));
 }
 
 #[cfg(feature = "sqlite-store")]

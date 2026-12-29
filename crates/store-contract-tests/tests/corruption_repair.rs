@@ -5,7 +5,7 @@ use bm_core::platform::Platform;
 use bm_sdk::nonproduction_replay_harness::StoreBackendConfig;
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::nonproduction_replay_harness::{
-    MemoryStoreEvent, MemoryStoreEventKind, StoreEventLog, StoreEventScope,
+    MemoryStoreEvent, MemoryStoreEventKind, StoreEventScope,
 };
 
 #[cfg(feature = "sqlite-store")]
@@ -41,7 +41,7 @@ fn sqlite_store_rejects_unknown_schema_and_duplicate_events() {
         Ok(_) => panic!("unknown sqlite schema must be rejected"),
         Err(error) => error,
     };
-    assert_eq!(err.stage(), "store_rebuild_required");
+    assert_eq!(err.stage(), "storage_sqlite_open");
 
     let valid_path = root.join("valid.sqlite3");
     let platform = support::open_store(
@@ -58,7 +58,8 @@ fn sqlite_store_rejects_unknown_schema_and_duplicate_events() {
     let err = platform
         .append_event(event)
         .expect_err("duplicate event id must be rejected");
-    assert_eq!(err.stage(), "store_event_log");
+    assert_eq!(err.stage(), "storage_transaction");
+    assert!(err.to_string().contains("duplicate_event_id"));
 }
 
 #[test]
@@ -89,7 +90,7 @@ fn embedded_store_rejects_state_write_when_event_capacity_is_exhausted() {
             .unwrap()
             .capacity()
             .into_runtime_budget();
-    budget.event_log_max_items = 2;
+    budget.event_log_max_items = 1;
     let config = StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory)
         .unwrap()
         .try_with_nonproduction_store_budget_limit(budget)
@@ -103,7 +104,7 @@ fn embedded_store_rejects_state_write_when_event_capacity_is_exhausted() {
         .expect_err("state and event must be rejected atomically at capacity");
 
     assert_eq!(error.stage(), "store_budget_exceeded");
-    assert_eq!(platform.read_events().unwrap().len(), 2);
+    assert_eq!(platform.read_events().unwrap().len(), 1);
     assert_eq!(
         platform.state_fs().read("one").unwrap(),
         Some(b"1".to_vec())

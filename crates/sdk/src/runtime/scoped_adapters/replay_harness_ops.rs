@@ -6,10 +6,20 @@ use bm_core::memory::MemoryStore;
 use bm_core::Result;
 use serde_json::Value;
 
-use crate::storage::types::{Mutation, WriteBatch, WritePrivilege};
 #[cfg(feature = "nonproduction-replay-harness")]
-use crate::storage::types::{Precondition, StoreEventScope};
+use crate::storage::types::{MemoryStoreEvent, Precondition, StoreEventScope};
+use crate::storage::types::{Mutation, WriteBatch, WritePrivilege};
 
+#[cfg(feature = "nonproduction-replay-harness")]
+use crate::runtime::procedural_store::experience::{
+    AgentToolExperienceStoreBudget, AgentToolExperienceStoreLimitsV1,
+    AgentToolExperienceStoreMutationOutcomeV1, AgentToolExperienceStoreMutationPlanV1,
+};
+#[cfg(feature = "nonproduction-replay-harness")]
+use crate::storage::error::StoreMutationBatchReport;
+
+#[cfg(feature = "nonproduction-replay-harness")]
+use super::current_unix_secs;
 #[cfg(feature = "nonproduction-replay-harness")]
 use super::governed_commit::GovernedMutationPlan;
 use super::ScopedStoragePlatform;
@@ -26,6 +36,12 @@ pub enum ReplayGovernedMutation {
         namespace: String,
         key: String,
     },
+    PutBlob {
+        namespace: String,
+        key: String,
+        value: Vec<u8>,
+    },
+    AppendEvent(MemoryStoreEvent),
 }
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -59,7 +75,7 @@ impl ScopedStoragePlatform {
         &self,
         batch: ReplayGovernedBatch,
         preconditions: &[ReplayJsonPrecondition],
-    ) -> Result<()> {
+    ) -> Result<StoreMutationBatchReport> {
         let mut plan =
             GovernedMutationPlan::new(batch.transaction_id, batch.operation, batch.scope);
         plan.preconditions = preconditions
@@ -96,10 +112,57 @@ impl ScopedStoragePlatform {
                 ReplayGovernedMutation::DeleteJson { namespace, key } => {
                     Mutation::DeleteJson { namespace, key }
                 }
+                ReplayGovernedMutation::PutBlob {
+                    namespace,
+                    key,
+                    value,
+                } => Mutation::PutBlob {
+                    namespace,
+                    key,
+                    bytes: value,
+                },
+                ReplayGovernedMutation::AppendEvent(event) => Mutation::AppendEvent(event),
             })
             .collect();
-        let _ = self.commit_governed_mutation_plan(plan)?;
-        Ok(())
+        match self.commit_governed_mutation_plan(plan)? {
+            super::governed_commit::GovernedCommitOutcome::Committed { batch_report, .. } => {
+                Ok(batch_report)
+            }
+            super::governed_commit::GovernedCommitOutcome::Replayed { receipt } => {
+                Ok(StoreMutationBatchReport {
+                    transaction_id: receipt.transaction_id,
+                    admitted: true,
+                    committed: false,
+                    mutations: 0,
+                    events: 0,
+                    changed_json: 0,
+                    changed_blobs: 0,
+                    event_ids: Vec::new(),
+                    learning_work_enqueued: false,
+                    budget_report: crate::storage::error::StoreMutationBudgetReport::default(),
+                })
+            }
+        }
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub fn commit_agent_tool_experience_for_nonproduction_harness(
+        &self,
+        plan: AgentToolExperienceStoreMutationPlanV1,
+    ) -> Result<AgentToolExperienceStoreMutationOutcomeV1> {
+        let budget = self.current_runtime_budget(current_unix_secs().max(1));
+        self.procedural_store()
+            .commit_agent_tool_experience_mutation_with_runtime_budget(plan, &budget)
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub fn agent_tool_experience_limits_for_nonproduction_harness(
+        &self,
+    ) -> AgentToolExperienceStoreLimitsV1 {
+        let budget = self.current_runtime_budget(current_unix_secs().max(1));
+        AgentToolExperienceStoreLimitsV1::from(AgentToolExperienceStoreBudget::from_runtime_budget(
+            &budget,
+        ))
     }
     /// Overwrites a raw JSON document for fault-injection and corruption-detection tests.
     pub fn tamper_json_document_for_nonproduction_harness(

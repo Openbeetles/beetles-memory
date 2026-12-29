@@ -18,16 +18,18 @@ fn embedded_store_rejects_transaction_before_append_only_audit_overflow() {
 
     let platform = support::open_store(config).unwrap();
     platform.state_fs().write("a", b"1").unwrap();
+    platform.state_fs().write("b", b"2").unwrap();
     let error = platform
         .state_fs()
-        .write("b", b"2")
+        .write("c", b"3")
         .expect_err("owner and audit event must fail atomically at capacity");
 
     let events = platform.read_events().unwrap();
     assert_eq!(error.stage(), "store_budget_exceeded");
     assert_eq!(events.len(), 2);
     assert_eq!(platform.state_fs().read("a").unwrap(), Some(b"1".to_vec()));
-    assert_eq!(platform.state_fs().read("b").unwrap(), None);
+    assert_eq!(platform.state_fs().read("b").unwrap(), Some(b"2".to_vec()));
+    assert_eq!(platform.state_fs().read("c").unwrap(), None);
 }
 
 #[test]
@@ -237,38 +239,29 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     assert!(post_staging_events >= baseline_event_count);
     drop(after_torn_staging);
 
-    // 2. Power loss mid-append on `wal.log` (truncated tail frame) + valid preceding frame healing torn `.b` file.
-    let v1_content_hash: [u8; 32] = Sha256::digest(b"v1").into();
-    let mut blob_digest_hasher = Sha256::new();
-    blob_digest_hasher.update(b"blob_v2\0state_fs\0cfg/mode\0");
-    blob_digest_hasher.update(v1_content_hash);
-    let blob_hex = format!("{:x}", blob_digest_hasher.finalize());
-    let blob_file = bm_root.join("b").join(format!("{}.b", &blob_hex[..20]));
-    assert!(blob_file.exists(), "expected physical blob file to exist");
-    std::fs::write(&blob_file, b"torn-partial-bytes").unwrap();
-
-    let build_wal_frame = |base_snapshot_epoch: u64,
-                           tx_id: &str,
-                           ns: &str,
-                           key: &str,
-                           val: &[u8],
-                           prefix_len: u32|
+    // 2. Power loss mid-append on `wal.log` (truncated tail frame) + valid preceding JSON redo frame.
+    let build_json_wal_frame = |base_snapshot_epoch: u64,
+                                tx_id: &str,
+                                ns: &str,
+                                key: &str,
+                                raw_json: &[u8],
+                                prefix_len: u32|
      -> Vec<u8> {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"BMWAL\x02");
         raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
         raw.extend_from_slice(tx_id.as_bytes());
         raw.extend_from_slice(&2u32.to_be_bytes());
-        raw.push(0x03); // TAG_PUT_BLOB
+        raw.push(0x01); // TAG_PUT_JSON
         raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
         raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
-        raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
+        raw.extend_from_slice(&(raw_json.len() as u32).to_be_bytes());
         raw.extend_from_slice(ns.as_bytes());
         raw.extend_from_slice(key.as_bytes());
-        raw.extend_from_slice(val);
+        raw.extend_from_slice(raw_json);
         raw.push(0x05); // TAG_APPEND_EVENTS
         raw.extend_from_slice(&prefix_len.to_be_bytes());
-        raw.extend_from_slice(&2048u32.to_be_bytes());
+        raw.extend_from_slice(&0u32.to_be_bytes());
         raw.extend_from_slice(&0u32.to_be_bytes());
         let digest: [u8; 32] = Sha256::digest(&raw).into();
         raw.extend_from_slice(&digest);
@@ -280,12 +273,17 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
         frame
     };
 
-    let valid_frame = build_wal_frame(
+    let recovered_sense = bm_core::memory::WorldSense {
+        current_scene: "recovered-from-wal".to_string(),
+        ..bm_core::memory::WorldSense::default()
+    };
+    let recovered_json = serde_json::to_vec(&recovered_sense).unwrap();
+    let valid_frame = build_json_wal_frame(
         0,
         "tx-commit-redo",
-        "state_fs",
-        "cfg/mode",
-        b"v2",
+        "world_sense",
+        "wal-recovered",
+        &recovered_json,
         post_staging_events as u32,
     );
     {
@@ -307,10 +305,19 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
         .open_report()
         .repair
         .findings
-        .contains(&"truncated_incomplete_wal_tail".to_string()));
+        .contains(&"recovered_truncated_embedded_wal_tail".to_string()));
     assert_eq!(
         replayed.state_fs().read("cfg/mode").unwrap(),
-        Some(b"v2".to_vec())
+        Some(b"v1".to_vec())
+    );
+    assert_eq!(
+        replayed
+            .world_sense_store()
+            .get("wal-recovered")
+            .unwrap()
+            .unwrap()
+            .current_scene,
+        "recovered-from-wal"
     );
     drop(replayed);
 
@@ -327,12 +334,28 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     let reopened_low_mem = support::open_store(low_mem_cfg).unwrap();
     assert_eq!(
         reopened_low_mem.state_fs().read("cfg/mode").unwrap(),
-        Some(b"v2".to_vec())
+        Some(b"v1".to_vec())
+    );
+    assert_eq!(
+        reopened_low_mem
+            .world_sense_store()
+            .get("wal-recovered")
+            .unwrap()
+            .unwrap()
+            .current_scene,
+        "recovered-from-wal"
     );
     drop(reopened_low_mem);
 
-    // 4. Tampered SHA-256 trailer in a full-length `wal.log` frame must fail closed with repair_required stage.
-    let mut tampered = build_wal_frame(2, "tx-commit-tampered", "state_fs", "cfg/mode", b"v3", 2);
+    // 4. Tampered SHA-256 trailer in a full-length `wal.log` frame must fail closed.
+    let mut tampered = build_json_wal_frame(
+        1,
+        "tx-commit-tampered",
+        "world_sense",
+        "wal-tampered",
+        &recovered_json,
+        post_staging_events as u32,
+    );
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;
     std::fs::write(bm_root.join("wal.log"), &tampered).unwrap();
@@ -340,7 +363,8 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
         Ok(_) => panic!("tampered committed WAL digest must fail closed"),
         Err(err) => err,
     };
-    assert_eq!(err.stage(), "memory_write_transaction_repair_required");
+    assert_eq!(err.stage(), "embedded_wal_recovery");
+    assert!(err.to_string().contains("wal_sha256_mismatch"));
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -361,30 +385,33 @@ fn embedded_persistent_store_survives_spiffs_compat_empty_lane_removal_and_inclu
     let config =
         StoreBackendConfig::embedded_persistent(&bm_root, ProfileId::EspEmbeddedSdk).unwrap();
 
-    // 1. Open on pre-created empty `/storage/bm`, write blob + JSON, and verify `wal.log` + `b/` exist without `j/` scatter.
+    // 1. Open on pre-created empty `/storage/bm`, write JSON, and verify `wal.log` + empty `b/`.
     let platform = support::open_store(config.clone()).unwrap();
     let skill = support::seed_runtime_skill(&platform, "vfs-resilient-skill");
-    platform
-        .state_fs()
-        .write("wifi/ssid", b"beetle-5g")
-        .unwrap();
     assert!(bm_root.join("wal.log").is_file());
     assert!(bm_root.join("b").is_dir());
     drop(platform);
 
-    // 2. Simulate SPIFFS_COMPAT `rmdirs` removing `b/` directory: `open()` must both heal committed
-    //    blobs from `wal.log` AND succeed cleanly when `b/` is absent on a JSON-only store.
-    std::fs::remove_dir_all(bm_root.join("b")).unwrap();
+    // 2. Simulate SPIFFS_COMPAT `rmdirs` removing empty `b/` directory: `open()` must recreate `b/`
+    //    and succeed cleanly on a JSON-only store, then persist subsequent blob writes across reboot.
+    std::fs::remove_dir(bm_root.join("b")).unwrap();
     let reopened = support::open_store(config.clone()).unwrap();
-    assert_eq!(
-        reopened.state_fs().read("wifi/ssid").unwrap(),
-        Some(b"beetle-5g".to_vec())
-    );
+    assert!(bm_root.join("b").is_dir());
     assert_eq!(
         support::read_runtime_skill_owner(&reopened, &skill.physical_key),
         skill
     );
+    reopened
+        .state_fs()
+        .write("wifi/ssid", b"beetle-5g")
+        .unwrap();
     drop(reopened);
+    let reopened_blob = support::open_store(config.clone()).unwrap();
+    assert_eq!(
+        reopened_blob.state_fs().read("wifi/ssid").unwrap(),
+        Some(b"beetle-5g".to_vec())
+    );
+    drop(reopened_blob);
 
     // 3. Inject directory collision on `mf.j` staging path to verify IO errors include `op(path)`.
     std::fs::create_dir(bm_root.join("mf.t")).unwrap();
@@ -565,10 +592,11 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     let manifest = root.join("mf.j");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(value["schema_version"], 36);
-    value["schema_version"] = 35.into();
+    assert_eq!(value["schema_version"], 37);
+    value["schema_version"] = 36.into();
     std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::write(root.join("mf.t"), b"unfinished old manifest").unwrap();
+    std::fs::write(root.join("snap.t"), b"unfinished old snapshot").unwrap();
     let snapshot = || {
         let mut paths = Vec::new();
         collect_relative_paths(&root, &root, &mut paths);
@@ -585,7 +613,10 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     let error = support::open_store(config)
         .err()
         .expect("old schema denied");
-    assert_eq!(error.stage(), "store_rebuild_required");
+    assert_eq!(error.stage(), "embedded_flash_store");
+    assert!(error
+        .to_string()
+        .contains("unsupported_store_schema_version"));
     assert_eq!(before, snapshot());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -623,12 +654,7 @@ fn embedded_flash_discards_stale_wal_after_snapshot_switch_and_rejects_future_ep
     }
     let compacted = support::open_store(config.clone()).unwrap();
     assert!(root.join("snap.b").exists());
-    // `open_store` appends a fresh epoch-1 lifecycle frame after compaction removes epoch-0 WAL.
-    let compacted_wal = std::fs::read(root.join("wal.log")).unwrap();
-    assert_eq!(
-        u64::from_be_bytes(compacted_wal[4..12].try_into().unwrap()),
-        1
-    );
+    assert!(!root.join("wal.log").exists());
     assert_eq!(
         compacted.state_fs().read("epoch/anchor").unwrap(),
         Some(b"v1".to_vec())
@@ -638,6 +664,7 @@ fn embedded_flash_discards_stale_wal_after_snapshot_switch_and_rejects_future_ep
     // Simulate crash window: snap.b is already at epoch 1 while old epoch-0 wal.log remains.
     std::fs::write(root.join("wal.log"), &stale_wal).unwrap();
     let recovered = support::open_store(config.clone()).unwrap();
+    assert!(recovered.open_report().repair.repaired);
     assert!(
         recovered
             .open_report()
@@ -646,16 +673,15 @@ fn embedded_flash_discards_stale_wal_after_snapshot_switch_and_rejects_future_ep
             .contains(&"discarded_stale_wal_after_snapshot_switch".to_string()),
         "stale WAL must be discarded cleanly instead of replaying duplicate events"
     );
-    let recovered_wal = std::fs::read(root.join("wal.log")).unwrap();
-    assert_eq!(
-        u64::from_be_bytes(recovered_wal[4..12].try_into().unwrap()),
-        1
-    );
+    assert!(!root.join("wal.log").exists());
     assert_eq!(
         recovered.state_fs().read("epoch/anchor").unwrap(),
         Some(b"v1".to_vec())
     );
-    assert!(recovered.read_events().unwrap().len() >= expected_events);
+    assert_eq!(recovered.read_events().unwrap().len(), expected_events);
+    recovered.state_fs().write("epoch/next", b"v2").unwrap();
+    let next_wal = std::fs::read(root.join("wal.log")).unwrap();
+    assert_eq!(u64::from_be_bytes(next_wal[4..12].try_into().unwrap()), 1);
     drop(recovered);
 
     // Future-epoch WAL frame (base_snapshot_epoch = 999 > snap.b epoch) must fail closed.
@@ -665,7 +691,7 @@ fn embedded_flash_discards_stale_wal_after_snapshot_switch_and_rejects_future_ep
     let err = support::open_store(config)
         .err()
         .expect("future-epoch WAL must fail closed");
-    assert_eq!(err.stage(), "memory_write_transaction_repair_required");
+    assert_eq!(err.stage(), "embedded_flash_store");
     assert!(
         err.to_string().contains("wal_snapshot_epoch_mismatch"),
         "unexpected error: {err}"

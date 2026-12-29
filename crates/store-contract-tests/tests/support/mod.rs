@@ -7,11 +7,8 @@ use bm_core::skills::{
     runtime_skill_scope_manifest_key, RuntimeSkillOwnerBinding, RuntimeSkillOwnerRecord,
     RuntimeSkillScopeManifest,
 };
-#[cfg(feature = "sqlite-store")]
-use bm_sdk::nonproduction_replay_harness::{SqliteStoreEngine, StoreSchemaManifest};
 use bm_sdk::nonproduction_replay_harness::{
-    StoreCapacityBudget, StorePlatform, RUNTIME_SKILL_RECORD_NAMESPACE,
-    RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+    StorePlatform, RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
 };
 use bm_sdk::{
     GovernedRuntimeSkillWriteInput, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
@@ -156,7 +153,7 @@ pub fn seed_runtime_skill(platform: &StorePlatform, name: &str) -> RuntimeSkillO
         .expect("read exact typed runtime skill owner");
     assert_eq!(docs.len(), 1);
     let owner: RuntimeSkillOwnerRecord =
-        serde_json::from_value(docs[0].value.clone()).expect("decode typed runtime skill owner");
+        serde_json::from_value(docs[0].1.clone()).expect("decode typed runtime skill owner");
     assert!(owner.validate_contract().accepted);
 
     let manifest_key = runtime_skill_scope_manifest_key(runtime.memory_space_id(), &owning_scope)
@@ -165,9 +162,8 @@ pub fn seed_runtime_skill(platform: &StorePlatform, name: &str) -> RuntimeSkillO
         .read_json_docs_by_keys(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE, &[manifest_key])
         .expect("read exact runtime skill scope manifest");
     assert_eq!(manifest_docs.len(), 1);
-    let manifest: RuntimeSkillScopeManifest =
-        serde_json::from_value(manifest_docs[0].value.clone())
-            .expect("decode runtime skill scope manifest");
+    let manifest: RuntimeSkillScopeManifest = serde_json::from_value(manifest_docs[0].1.clone())
+        .expect("decode runtime skill scope manifest");
     manifest
         .validate_exact(
             runtime.memory_space_id(),
@@ -187,18 +183,7 @@ pub fn read_runtime_skill_owner(
         .read_json_docs_by_keys(RUNTIME_SKILL_RECORD_NAMESPACE, &[physical_key.to_string()])
         .expect("read typed runtime skill owner by key");
     assert_eq!(docs.len(), 1);
-    serde_json::from_value(docs[0].value.clone()).expect("decode typed runtime skill owner")
-}
-
-fn runtime_capacity_for_profile(profile: ProfileId) -> Result<StoreCapacityBudget> {
-    open_store(StoreBackendConfig::in_memory(profile)?).map(|platform| platform.capacity())
-}
-
-#[cfg(feature = "sqlite-store")]
-pub fn open_sqlite_engine(
-    config: &StoreBackendConfig,
-) -> Result<(SqliteStoreEngine, StoreSchemaManifest)> {
-    SqliteStoreEngine::open_with_capacity(config, runtime_capacity_for_profile(config.profile())?)
+    serde_json::from_value(docs[0].1.clone()).expect("decode typed runtime skill owner")
 }
 
 pub fn seed_scoped_long_term(

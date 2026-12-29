@@ -423,9 +423,9 @@ fn snapshot_export_import_preserves_long_term_control_namespaces() {
     ] {
         assert!(
             snapshot
-                .json_docs
-                .iter()
-                .any(|doc| doc.namespace == namespace),
+                .json
+                .get(namespace)
+                .is_some_and(|docs| !docs.is_empty()),
             "missing namespace {namespace}"
         );
     }

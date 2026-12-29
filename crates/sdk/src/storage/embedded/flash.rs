@@ -31,6 +31,7 @@ struct FlashManifest {
     schema_version: u32,
 }
 
+#[derive(Default)]
 pub(crate) struct LoadedFlashState {
     pub snapshot_epoch: u64,
     pub wal_frames: usize,
@@ -38,7 +39,7 @@ pub(crate) struct LoadedFlashState {
     pub json: BTreeMap<(String, String), Box<[u8]>>,
     pub live_blobs: LiveBlobMap,
     pub events: Vec<MemoryStoreEvent>,
-    pub recovered_truncated_tail: bool,
+    pub repair_findings: Vec<String>,
 }
 
 pub(crate) struct FlashDurabilityState<'a> {
@@ -67,8 +68,6 @@ impl EmbeddedFlashStore {
         fsync: bool,
         capacity: StoreCapacityBudget,
     ) -> Result<(Self, LoadedFlashState)> {
-        io.ensure_dir("")?;
-        io.ensure_dir(BLOB_DIR)?;
         let store = Self {
             io,
             fsync,
@@ -79,11 +78,12 @@ impl EmbeddedFlashStore {
     }
 
     fn load_or_initialize(&self) -> Result<LoadedFlashState> {
-        self.io.remove_file_if_present(MANIFEST_STAGING_FILE)?;
-        self.io.remove_file_if_present(SNAPSHOT_STAGING_FILE)?;
-        let max_manifest = 4096;
-        match self.io.read_file_optional(MANIFEST_FILE, max_manifest)? {
+        match self.io.read_file_optional(MANIFEST_FILE, 4096)? {
             None => {
+                self.io.ensure_dir("")?;
+                self.io.ensure_dir(BLOB_DIR)?;
+                self.io.remove_file_if_present(MANIFEST_STAGING_FILE)?;
+                self.io.remove_file_if_present(SNAPSHOT_STAGING_FILE)?;
                 let manifest = FlashManifest {
                     schema_id: STORE_SCHEMA_ID.to_string(),
                     schema_version: STORE_SCHEMA_VERSION,
@@ -103,15 +103,7 @@ impl EmbeddedFlashStore {
                     &snap,
                     self.fsync,
                 )?;
-                Ok(LoadedFlashState {
-                    snapshot_epoch: 0,
-                    wal_frames: 0,
-                    wal_bytes: 0,
-                    json: BTreeMap::new(),
-                    live_blobs: BTreeMap::new(),
-                    events: Vec::new(),
-                    recovered_truncated_tail: false,
-                })
+                Ok(LoadedFlashState::default())
             }
             Some(raw) => {
                 let manifest: FlashManifest = serde_json::from_slice(&raw)
@@ -124,7 +116,15 @@ impl EmbeddedFlashStore {
                         "unsupported_store_schema_version",
                     ));
                 }
-                let (snapshot_epoch, mut json, mut live_blobs, mut events) = match self
+                self.io.ensure_dir("")?;
+                self.io.ensure_dir(BLOB_DIR)?;
+                let mut repair_findings = Vec::new();
+                if self.io.file_exists(SNAPSHOT_STAGING_FILE)? {
+                    repair_findings.push("discarded_incomplete_staging_snapshot".to_string());
+                }
+                self.io.remove_file_if_present(MANIFEST_STAGING_FILE)?;
+                self.io.remove_file_if_present(SNAPSHOT_STAGING_FILE)?;
+                let (mut snapshot_epoch, mut json, mut live_blobs, mut events) = match self
                     .io
                     .read_file_optional(SNAPSHOT_FILE, self.snap_limit())?
                 {
@@ -134,41 +134,59 @@ impl EmbeddedFlashStore {
 
                 let mut wal_frames = 0usize;
                 let mut wal_bytes = 0usize;
-                let mut recovered_truncated_tail = false;
 
                 if let Some(wal_raw) = self
                     .io
                     .read_file_optional(WAL_LOG_FILE, self.wal_read_limit())?
                 {
                     let replay = decode_wal_stream(&wal_raw)?;
-                    recovered_truncated_tail = replay.truncated_tail;
                     wal_bytes = replay.valid_bytes;
+                    let mut stale_wal = false;
                     for frame in &replay.frames {
-                        if frame.base_snapshot_epoch == snapshot_epoch {
-                            apply_redo_records(
-                                &mut json,
-                                &mut live_blobs,
-                                &mut events,
-                                &frame.wal.records,
-                            );
-                            wal_frames += 1;
+                        if frame.base_snapshot_epoch > snapshot_epoch {
+                            return Err(Error::config_code(
+                                FLASH_STAGE,
+                                "wal_snapshot_epoch_mismatch",
+                            ));
                         }
+                        if frame.base_snapshot_epoch < snapshot_epoch {
+                            stale_wal = true;
+                            continue;
+                        }
+                        apply_redo_records(
+                            &mut json,
+                            &mut live_blobs,
+                            &mut events,
+                            &frame.wal.records,
+                        );
+                        wal_frames += 1;
                     }
-                    if recovered_truncated_tail {
-                        let next_epoch = snapshot_epoch.saturating_add(1);
-                        self.write_snapshot_atomic(next_epoch, &json, &live_blobs, &events)?;
+                    if stale_wal {
+                        repair_findings
+                            .push("discarded_stale_wal_after_snapshot_switch".to_string());
+                    }
+                    if replay.truncated_tail || (stale_wal && wal_frames > 0) {
+                        if replay.truncated_tail {
+                            repair_findings
+                                .push("recovered_truncated_embedded_wal_tail".to_string());
+                        }
+                        snapshot_epoch = snapshot_epoch.saturating_add(1);
+                        let snap = self.encode_bounded_snapshot(
+                            snapshot_epoch,
+                            &json,
+                            &live_blobs,
+                            &events,
+                        )?;
+                        self.io.write_file_atomic(
+                            SNAPSHOT_STAGING_FILE,
+                            SNAPSHOT_FILE,
+                            &snap,
+                            self.fsync,
+                        )?;
                         let _ = self.cleanup_after_snapshot(&live_blobs);
-                        return Ok(LoadedFlashState {
-                            snapshot_epoch: next_epoch,
-                            wal_frames: 0,
-                            wal_bytes: 0,
-                            json,
-                            live_blobs,
-                            events,
-                            recovered_truncated_tail: true,
-                        });
-                    }
-                    if wal_frames == 0 && replay.valid_bytes > 0 {
+                        wal_frames = 0;
+                        wal_bytes = 0;
+                    } else if wal_frames == 0 && (replay.valid_bytes > 0 || stale_wal) {
                         self.io.remove_file_if_present(WAL_LOG_FILE)?;
                         wal_bytes = 0;
                     }
@@ -181,7 +199,7 @@ impl EmbeddedFlashStore {
                     json,
                     live_blobs,
                     events,
-                    recovered_truncated_tail,
+                    repair_findings,
                 })
             }
         }
@@ -278,16 +296,26 @@ impl EmbeddedFlashStore {
         wal_frames: &mut usize,
         wal_bytes: &mut usize,
         json: &BTreeMap<(String, String), Box<[u8]>>,
-        live_blobs: &LiveBlobMap,
+        staged_blobs: &[(String, String, Vec<u8>)],
         events: &[MemoryStoreEvent],
-    ) -> Result<()> {
+    ) -> Result<LiveBlobMap> {
+        let mut live_blobs = BTreeMap::new();
+        for (ns, k, bytes) in staged_blobs {
+            live_blobs.insert(
+                (ns.clone(), k.clone()),
+                (Self::blob_address(ns, k, bytes).0, bytes.len()),
+            );
+        }
         let next_epoch = snapshot_epoch.saturating_add(1);
-        self.write_snapshot_atomic(next_epoch, json, live_blobs, events)?;
+        let snap = self.encode_bounded_snapshot(next_epoch, json, &live_blobs, events)?;
+        self.write_staged_blobs(staged_blobs)?;
+        self.io
+            .write_file_atomic(SNAPSHOT_STAGING_FILE, SNAPSHOT_FILE, &snap, self.fsync)?;
         *snapshot_epoch = next_epoch;
         *wal_frames = 0;
         *wal_bytes = 0;
-        let _ = self.cleanup_after_snapshot(live_blobs);
-        Ok(())
+        let _ = self.cleanup_after_snapshot(&live_blobs);
+        Ok(live_blobs)
     }
 
     /// Converged 2-state durability transition (`WalAppend` or `SnapshotCommit`):
@@ -389,29 +417,9 @@ impl EmbeddedFlashStore {
         Ok(snap)
     }
 
-    /// Atomically persist the new snapshot epoch to `snap.b`. Callers MUST advance in-memory
-    /// `snapshot_epoch` immediately once this succeeds, before invoking `cleanup_after_snapshot`.
-    pub(crate) fn write_snapshot_atomic(
-        &self,
-        next_epoch: u64,
-        json: &BTreeMap<(String, String), Box<[u8]>>,
-        live_blobs: &LiveBlobMap,
-        events: &[MemoryStoreEvent],
-    ) -> Result<()> {
-        let snap = self.encode_bounded_snapshot(next_epoch, json, live_blobs, events)?;
-        self.io
-            .write_file_atomic(SNAPSHOT_STAGING_FILE, SNAPSHOT_FILE, &snap, self.fsync)?;
-        Ok(())
-    }
-
     /// Best-effort post-snapshot cleanup of obsolete `wal.log` and unreferenced blob files.
     pub(crate) fn cleanup_after_snapshot(&self, live_blobs: &LiveBlobMap) -> Result<()> {
         self.io.remove_file_if_present(WAL_LOG_FILE)?;
-        self.gc_orphan_blobs(live_blobs)?;
-        Ok(())
-    }
-
-    fn gc_orphan_blobs(&self, live_blobs: &LiveBlobMap) -> Result<()> {
         let live_names: BTreeSet<&str> = live_blobs
             .values()
             .filter_map(|(rel, _)| rel.strip_prefix("b/"))

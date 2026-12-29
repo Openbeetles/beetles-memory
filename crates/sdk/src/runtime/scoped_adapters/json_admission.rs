@@ -210,35 +210,54 @@ pub(crate) fn admit_store_json_document(
     Ok(())
 }
 
-pub(crate) fn validate_store_snapshot_for_import(
+pub(crate) fn validate_store_snapshot_closure(
     snapshot: &StoreSnapshot,
     capacity: StoreCapacityBudget,
+    stage: &'static str,
 ) -> Result<()> {
-    const STAGE: &str = "store_snapshot_import";
+    super::snapshot_closure::validate_snapshot_schema_and_events(snapshot, stage)?;
     for (ns, docs) in &snapshot.json {
         if lookup_json_namespace(ns).is_none() {
             return Err(Error::config(
-                STAGE,
+                stage,
                 format!("unknown or forbidden legacy json namespace: {ns}"),
             ));
         }
         for (k, v) in docs {
-            admit_store_json_document(ns, k, v, STAGE)?;
+            admit_store_json_document(ns, k, v, stage)?;
         }
     }
     for ns in snapshot.blobs.keys() {
         if lookup_blob_namespace(ns).is_none() {
             return Err(Error::config(
-                STAGE,
+                stage,
                 format!("unknown or forbidden blob namespace: {ns}"),
             ));
         }
     }
 
-    validate_facet_snapshot_closure(snapshot, STAGE)?;
-    validate_evidence_snapshot_closure(snapshot, capacity, STAGE)?;
+    validate_facet_snapshot_closure(snapshot, stage)?;
+    validate_evidence_snapshot_closure(snapshot, capacity, stage)?;
     validate_governance_binding_snapshot_closure(snapshot)?;
+    super::snapshot_closure::validate_graph_snapshot_closure(snapshot, stage)?;
+    super::snapshot_closure::validate_typed_scope_roots_snapshot_closure(
+        snapshot, capacity, stage,
+    )?;
     Ok(())
+}
+
+pub(crate) fn validate_store_snapshot_for_import(
+    snapshot: &StoreSnapshot,
+    capacity: StoreCapacityBudget,
+) -> Result<()> {
+    const STAGE: &str = "store_snapshot_import";
+    super::snapshot_closure::validate_snapshot_schema_and_events(snapshot, STAGE)?;
+    super::snapshot_closure::validate_snapshot_byte_budget(
+        snapshot,
+        capacity.import_max_bytes,
+        "import",
+    )?;
+    validate_store_snapshot_closure(snapshot, capacity, STAGE)
 }
 
 fn validate_facet_snapshot_closure(snapshot: &StoreSnapshot, stage: &'static str) -> Result<()> {

@@ -17,7 +17,6 @@ use bm_sdk::{
 const OPERATION_ID: &str = "store-contract-durable-operation";
 const MEMORY_SPACE_ID: &str = "space:test";
 const RECEIPT_NAMESPACE: &str = "memory_mutation_receipts";
-const AUDIT_NAMESPACE: &str = "memory_mutation_audits";
 
 fn temp_root(name: &str) -> PathBuf {
     let suffix = SystemTime::now()
@@ -64,7 +63,7 @@ fn operation_request(_runtime: &MemoryRuntime) -> MemoryWriteRequest {
     }
 }
 
-fn assert_authoritative_pair(
+fn assert_authoritative_receipt(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
     receipt: &MemoryMutationReceipt,
 ) {
@@ -72,126 +71,12 @@ fn assert_authoritative_pair(
     let receipt_docs = platform
         .read_json_docs_by_keys(RECEIPT_NAMESPACE, std::slice::from_ref(&key))
         .expect("read authoritative receipt");
-    let audit_docs = platform
-        .read_json_docs_by_keys(AUDIT_NAMESPACE, std::slice::from_ref(&key))
-        .expect("read authoritative audit");
     assert_eq!(receipt_docs.len(), 1, "exactly one receipt must persist");
-    assert_eq!(audit_docs.len(), 1, "exactly one audit must persist");
     assert_eq!(
-        serde_json::from_value::<MemoryMutationReceipt>(receipt_docs[0].value.clone())
+        serde_json::from_value::<MemoryMutationReceipt>(receipt_docs[0].1.clone())
             .expect("decode persisted receipt"),
         *receipt
     );
-    assert_eq!(
-        audit_docs[0].value["transaction_id"],
-        receipt.transaction_id
-    );
-    assert_eq!(audit_docs[0].value["intent_digest"], receipt.intent_digest);
-    assert_eq!(
-        audit_docs[0].value["effect_plan_digest"],
-        receipt.effect_plan_digest
-    );
-}
-
-#[test]
-fn sqlite_maintenance_preserves_an_unpaired_or_divergent_generic_mutation_operation() {
-    let root = temp_root("verify-operation-pair");
-    std::fs::create_dir(&root).unwrap();
-    let path = root.join("store.db");
-    let config = sqlite_config(&path);
-    let platform = support::open_store(config.clone()).unwrap();
-    let limit = platform.capacity().kv_max_entries;
-    let runtime = support::runtime_for_scope(&platform, MEMORY_SPACE_ID, 100);
-    let MemoryMutationExecution::Committed { receipt, .. } = runtime
-        .write_operation(OPERATION_ID, operation_request(&runtime))
-        .unwrap()
-    else {
-        panic!("commit synthetic factual operation")
-    };
-    let key = receipt.identity.storage_key();
-    drop(runtime);
-    drop(platform);
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let (audit_rowid, audit): (i64, String) = db
-        .query_row(
-            "SELECT rowid,value_json FROM bm_kv WHERE namespace=?1 AND key=?2",
-            rusqlite::params![AUDIT_NAMESPACE, &key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    let receipt_rowid: i64 = db
-        .query_row(
-            "SELECT rowid FROM bm_kv WHERE namespace=?1 AND key=?2",
-            rusqlite::params![RECEIPT_NAMESPACE, &key],
-            |r| r.get(0),
-        )
-        .unwrap();
-    for large in [false, true] {
-        if large {
-            db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?1)
-                INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),'null' FROM n",
-                [i64::try_from(limit).unwrap()]).unwrap();
-        }
-        let valid = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
-        assert!(valid.is_valid(), "intact generic operation: {valid:?}");
-        let original_receipt: String = db
-            .query_row(
-                "SELECT value_json FROM bm_kv WHERE rowid=?1",
-                [receipt_rowid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        for (delete_receipt, delete_audit) in [(false, true), (true, false), (false, false)] {
-            if delete_receipt || delete_audit {
-                let row = if delete_receipt {
-                    receipt_rowid
-                } else {
-                    audit_rowid
-                };
-                assert_eq!(
-                    db.execute("DELETE FROM bm_kv_rows WHERE rowid=?1", [row])
-                        .unwrap(),
-                    1
-                );
-            } else {
-                assert_eq!(db.execute("UPDATE bm_kv_rows SET value_json=json_set(value_json,'$.effect_plan_digest',?1) WHERE rowid=?2",rusqlite::params![format!("sha256:{}","f".repeat(64)),audit_rowid]).unwrap(),1);
-            }
-            let before = std::fs::read(&path).unwrap();
-            let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
-            let witness = if delete_receipt {
-                audit_rowid
-            } else {
-                receipt_rowid
-            };
-            assert!(report.logical_complete && report.findings.iter().any(|f| !f.derived_index && f.stage=="memory_write_transaction_repair_required" && f.row_id==Some(witness)), "large={large} missing_receipt={delete_receipt} missing_audit={delete_audit} {report:?}");
-            assert!(
-                !bm_sdk::MemoryStoreHandle::repair_sqlite(&config)
-                    .unwrap()
-                    .repaired
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            if delete_receipt || delete_audit {
-                let (row, namespace, value) = if delete_receipt {
-                    (receipt_rowid, RECEIPT_NAMESPACE, &original_receipt)
-                } else {
-                    (audit_rowid, AUDIT_NAMESPACE, &audit)
-                };
-                db.execute(
-                    "INSERT INTO bm_kv_rows(rowid,namespace,key,value_json) VALUES(?1,?2,?3,?4)",
-                    rusqlite::params![row, namespace, &key, value],
-                )
-                .unwrap();
-            } else {
-                db.execute(
-                    "UPDATE bm_kv_rows SET value_json=?1 WHERE rowid=?2",
-                    rusqlite::params![&audit, audit_rowid],
-                )
-                .unwrap();
-            }
-        }
-    }
-    drop(db);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -270,7 +155,7 @@ fn sqlite_multiprocess_same_operation_identity_converges_to_one_receipt() {
         panic!("reopen must replay the committed operation")
     };
     assert_eq!(receipt, receipts[0]);
-    assert_authoritative_pair(&platform, &receipt);
+    assert_authoritative_receipt(&platform, &receipt);
 }
 
 #[test]

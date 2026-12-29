@@ -377,11 +377,12 @@ impl ScopedStoragePlatform {
     pub fn export_store_snapshot(&self) -> Result<StoreSnapshot> {
         const STAGE: &str = "store_snapshot_export";
         let snapshot = self.storage().export_snapshot()?;
-        for (ns, docs) in &snapshot.json {
-            for (k, v) in docs {
-                super::json_admission::admit_store_json_document(ns, k, v, STAGE)?;
-            }
-        }
+        super::json_admission::validate_store_snapshot_closure(&snapshot, self.capacity(), STAGE)?;
+        super::snapshot_closure::validate_snapshot_byte_budget(
+            &snapshot,
+            self.capacity().export_max_bytes,
+            "export",
+        )?;
         Ok(snapshot)
     }
 
@@ -392,7 +393,18 @@ impl ScopedStoragePlatform {
 
     #[cfg(any(test, feature = "nonproduction-replay-harness"))]
     pub fn read_events(&self) -> Result<Vec<crate::storage::types::MemoryStoreEvent>> {
-        Ok(self.storage().export_snapshot()?.events)
+        let events = self.storage().export_snapshot()?.events;
+        if events.len() > self.capacity().event_log_max_items {
+            return Err(Error::config(
+                "store_budget_exceeded",
+                format!(
+                    "event log read ({}) exceeds event budget ({})",
+                    events.len(),
+                    self.capacity().event_log_max_items
+                ),
+            ));
+        }
+        Ok(events)
     }
 
     /// Binds (or bootstraps on first mount) the subject authority root for `registry`.

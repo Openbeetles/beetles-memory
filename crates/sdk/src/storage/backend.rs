@@ -20,7 +20,8 @@ use crate::storage::error::{
 use crate::storage::schema::{
     is_non_deletable_soul_or_relationship_root, is_relationship_protected_namespace,
     is_soul_projection_refresh_namespace, is_soul_protected_namespace,
-    is_subject_authority_namespace, lookup_blob_namespace, lookup_json_namespace,
+    is_subject_authority_namespace, lookup_blob_namespace, lookup_json_namespace, STORE_SCHEMA_ID,
+    STORE_SCHEMA_VERSION,
 };
 use crate::storage::transcript_index::{
     CatalogWindowQuery, MessageIndexWindowHit, MessageIndexWindowQuery,
@@ -528,4 +529,90 @@ pub(crate) fn verify_preconditions(
         }
     }
     Ok(())
+}
+
+pub(crate) fn enforce_commit_budgets(
+    next_kv: isize,
+    next_blob: isize,
+    current_events: &[MemoryStoreEvent],
+    deleted_events: &BTreeSet<String>,
+    appended_events: usize,
+    cap: StoreCapacityBudget,
+) -> Result<()> {
+    if next_kv > cap.kv_max_entries as isize {
+        return Err(budget_error(format!(
+            "kv entries {next_kv} exceed {}",
+            cap.kv_max_entries
+        )));
+    }
+    if next_blob > cap.blob_max_bytes as isize {
+        return Err(budget_error(format!(
+            "total blob bytes {next_blob} exceed {}",
+            cap.blob_max_bytes
+        )));
+    }
+    if appended_events > 0 && cap.event_log_max_items > 0 {
+        let removed = current_events
+            .iter()
+            .filter(|ev| deleted_events.contains(&ev.event_id))
+            .count();
+        let next = current_events
+            .len()
+            .saturating_sub(removed)
+            .saturating_add(appended_events);
+        if next > cap.event_log_max_items {
+            return Err(budget_error(format!(
+                "event log items {next} exceed {}",
+                cap.event_log_max_items
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_snapshot_import_envelope(
+    snapshot: &StoreSnapshot,
+    cap: StoreCapacityBudget,
+) -> Result<usize> {
+    if snapshot.schema_id != STORE_SCHEMA_ID || snapshot.schema_version != STORE_SCHEMA_VERSION {
+        return Err(Error::config_code(
+            STORAGE_TX_STAGE,
+            "unsupported_store_schema_version",
+        ));
+    }
+    let kv_entries: usize = snapshot.json.values().map(BTreeMap::len).sum();
+    if kv_entries > cap.kv_max_entries {
+        return Err(budget_error(format!(
+            "snapshot kv entries {kv_entries} exceed {}",
+            cap.kv_max_entries
+        )));
+    }
+    let blob_bytes: usize = snapshot
+        .blobs
+        .values()
+        .flat_map(|m| m.values())
+        .map(Vec::len)
+        .sum();
+    if blob_bytes > cap.blob_max_bytes {
+        return Err(budget_error(format!(
+            "snapshot blob bytes {blob_bytes} exceed {}",
+            cap.blob_max_bytes
+        )));
+    }
+    if cap.event_log_max_items > 0 && snapshot.events.len() > cap.event_log_max_items {
+        return Err(budget_error(format!(
+            "snapshot event lineage {} exceeds {}",
+            snapshot.events.len(),
+            cap.event_log_max_items
+        )));
+    }
+    let mut seen_events = BTreeSet::new();
+    if snapshot
+        .events
+        .iter()
+        .any(|ev| !seen_events.insert(ev.event_id.as_str()))
+    {
+        return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
+    }
+    Ok(blob_bytes)
 }

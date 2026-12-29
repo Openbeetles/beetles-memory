@@ -17,10 +17,11 @@ mod backend_impl {
     use serde_json::Value;
 
     use crate::storage::backend::{
-        enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes, validate_write_batch,
-        StorageBackend, StorageSnapshot, STORAGE_TX_STAGE,
+        enforce_commit_budgets, enforce_receipt_quota, evaluate_existing_idempotency, sha256_bytes,
+        validate_snapshot_import_envelope, validate_write_batch, StorageBackend, StorageSnapshot,
+        STORAGE_TX_STAGE,
     };
-    use crate::storage::config::{budget_error, StoreBackendConfig, StoreCapacityBudget};
+    use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
     use crate::storage::embedded::flash::{EmbeddedFlashStore, FlashDurabilityState};
     use crate::storage::embedded::wal::{apply_redo_records, EmbeddedRedoRecord, LiveBlobMap};
     use crate::storage::error::{
@@ -123,14 +124,14 @@ mod backend_impl {
                     .map(|e| e.event_id.clone())
                     .collect::<BTreeSet<_>>();
                 let total_blob_bytes = loaded.live_blobs.values().map(|(_, len)| *len).sum();
-                let repair = if loaded.recovered_truncated_tail {
+                let repair = if loaded.repair_findings.is_empty() {
+                    StoreRepairReport::clean()
+                } else {
                     StoreRepairReport {
                         checked: true,
                         repaired: true,
-                        findings: vec!["recovered_truncated_embedded_wal_tail".to_string()],
+                        findings: loaded.repair_findings,
                     }
-                } else {
-                    StoreRepairReport::clean()
                 };
                 let state = EmbeddedState {
                     generation: 0,
@@ -535,18 +536,14 @@ mod backend_impl {
                     raw_json,
                 });
             }
-            if next_kv > self.capacity.kv_max_entries as isize {
-                return Err(budget_error(format!(
-                    "kv entries {next_kv} exceed {}",
-                    self.capacity.kv_max_entries
-                )));
-            }
-            if next_blob_bytes > self.capacity.blob_max_bytes as isize {
-                return Err(budget_error(format!(
-                    "total blob bytes {next_blob_bytes} exceed {}",
-                    self.capacity.blob_max_bytes
-                )));
-            }
+            enforce_commit_budgets(
+                next_kv,
+                next_blob_bytes,
+                &guard.events,
+                &deleted_event_ids,
+                new_events.len(),
+                self.capacity,
+            )?;
 
             let mut applied =
                 records.len() + staged_flash_blobs.len() + ram_blob_ops.len() + new_events.len();
@@ -559,19 +556,13 @@ mod backend_impl {
                     .collect();
                 applied += guard.events.len().saturating_sub(next_events.len());
                 next_events.extend(new_events);
-                if self.capacity.event_log_max_items > 0
-                    && next_events.len() > self.capacity.event_log_max_items
-                {
-                    let drop_n = next_events.len() - self.capacity.event_log_max_items;
-                    next_events.drain(..drop_n);
-                }
                 records.push(EmbeddedRedoRecord::ReplaceEvents {
                     events: next_events,
                 });
             } else if !new_events.is_empty() {
                 records.push(EmbeddedRedoRecord::AppendEvents {
                     prefix_len: guard.events.len(),
-                    max_items: self.capacity.event_log_max_items,
+                    max_items: 0,
                     events: new_events,
                 });
             }
@@ -631,14 +622,7 @@ mod backend_impl {
 
         fn replace_snapshot(&self, snapshot: StoreSnapshot) -> Result<()> {
             self.check_writable()?;
-            if snapshot.schema_id != STORE_SCHEMA_ID
-                || snapshot.schema_version != STORE_SCHEMA_VERSION
-            {
-                return Err(Error::config_code(
-                    STORAGE_TX_STAGE,
-                    "unsupported_store_schema_version",
-                ));
-            }
+            let total_blob_bytes = validate_snapshot_import_envelope(&snapshot, self.capacity)?;
             let mut guard = write_rwlock(
                 &self.state,
                 STORAGE_TX_STAGE,
@@ -652,39 +636,19 @@ mod backend_impl {
                     next_json.insert((ns.clone(), k), raw.into_boxed_slice());
                 }
             }
-            if next_json.len() > self.capacity.kv_max_entries {
-                return Err(budget_error(format!(
-                    "snapshot kv entries {} exceed {}",
-                    next_json.len(),
-                    self.capacity.kv_max_entries
-                )));
-            }
-            let total_blob_bytes: usize = snapshot
-                .blobs
-                .values()
-                .flat_map(|m| m.values())
-                .map(Vec::len)
-                .sum();
-            if total_blob_bytes > self.capacity.blob_max_bytes {
-                return Err(budget_error(format!(
-                    "snapshot blob bytes {} exceed {}",
-                    total_blob_bytes, self.capacity.blob_max_bytes
-                )));
-            }
-            let mut next_live_blobs = BTreeMap::new();
+            let mut staged_flash_blobs = Vec::new();
             let mut next_ram_blobs = BTreeMap::new();
             for (ns, entries) in snapshot.blobs {
                 for (k, bytes) in entries {
-                    if let Some(flash) = &self.flash {
-                        let (rel, _) = flash.write_blob(&ns, &k, &bytes)?;
-                        next_live_blobs.insert((ns.clone(), k), (rel, bytes.len()));
+                    if self.flash.is_some() {
+                        staged_flash_blobs.push((ns.clone(), k, bytes));
                     } else {
                         let digest = sha256_bytes(&bytes);
                         next_ram_blobs.insert((ns.clone(), k), (bytes, digest));
                     }
                 }
             }
-            if let Some(flash) = &self.flash {
+            let next_live_blobs = if let Some(flash) = &self.flash {
                 let EmbeddedState {
                     ref mut snapshot_epoch,
                     ref mut wal_frames,
@@ -696,10 +660,12 @@ mod backend_impl {
                     wal_frames,
                     wal_bytes,
                     &next_json,
-                    &next_live_blobs,
+                    &staged_flash_blobs,
                     &snapshot.events,
-                )?;
-            }
+                )?
+            } else {
+                BTreeMap::new()
+            };
             guard.json = next_json;
             guard.live_blobs = next_live_blobs;
             guard.ram_blobs = next_ram_blobs;

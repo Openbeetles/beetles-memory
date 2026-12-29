@@ -3155,3 +3155,513 @@ fn visual_turn_archive_restore_mask_then_delete_raw_keeps_perception_graph_clean
         );
     }
 }
+
+#[test]
+fn snapshot_closure_rejects_forged_graph_keys_swapped_nodes_and_missing_control_revisions() {
+    use crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+    use crate::storage::types::StoreSnapshot;
+    use bm_core::memory::{
+        build_memory_graph_persistence_plan, memory_graph_backlink_key,
+        memory_graph_scope_manifest_key, memory_graph_scope_revision_key, EvidenceBacklink,
+        GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, GovernedOwnerRevisionRef,
+        LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
+        MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphOwnerBinding, MemoryGraphScopeManifest,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+        MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE,
+        MEMORY_GRAPH_MANIFEST_NAMESPACE, MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
+        MEMORY_GRAPH_NODE_NAMESPACE, MEMORY_GRAPH_REVISION_NAMESPACE,
+    };
+
+    let p = open_in_memory_platform();
+    let base_snap = || StoreSnapshot {
+        schema_id: STORE_SCHEMA_ID.to_string(),
+        schema_version: STORE_SCHEMA_VERSION,
+        json: Default::default(),
+        blobs: Default::default(),
+        events: Vec::new(),
+    };
+
+    // 1. Two graph manifests with colliding forged revision.storage_key MUST fail closed.
+    let make_graph_plan = |space: &str, subject: &str, id_a: &str, id_b: &str| {
+        let owner_a = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, id_a);
+        let owner_b = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, id_b);
+        let backlinks = vec![
+            EvidenceBacklink {
+                source_kind: "note".to_string(),
+                source_id: id_a.to_string(),
+                fingerprint: format!("fp:{id_a}"),
+            },
+            EvidenceBacklink {
+                source_kind: "note".to_string(),
+                source_id: id_b.to_string(),
+                fingerprint: format!("fp:{id_b}"),
+            },
+        ];
+        let nodes = vec![
+            MemoryGraphNode {
+                node_id: format!("node:{id_a}"),
+                kind: MemoryGraphNodeKind::MemoryRecord,
+                label: format!("label-{id_a}"),
+                evidence_refs: vec![id_a.to_string()],
+            },
+            MemoryGraphNode {
+                node_id: format!("node:{id_b}"),
+                kind: MemoryGraphNodeKind::MemoryRecord,
+                label: format!("label-{id_b}"),
+                evidence_refs: vec![id_b.to_string()],
+            },
+        ];
+        let bindings = vec![
+            MemoryGraphOwnerBinding {
+                node_id: nodes[0].node_id.clone(),
+                owner_ref: owner_a,
+                owner_revision: 1,
+                visible: true,
+            },
+            MemoryGraphOwnerBinding {
+                node_id: nodes[1].node_id.clone(),
+                owner_ref: owner_b,
+                owner_revision: 1,
+                visible: true,
+            },
+        ];
+        let plan = build_memory_graph_persistence_plan(
+            space,
+            subject,
+            1,
+            nodes.clone(),
+            Vec::new(),
+            backlinks.clone(),
+            bindings,
+        );
+        (plan, nodes, backlinks)
+    };
+    let (plan_a, nodes_a, backlinks_a) =
+        make_graph_plan("space:g1", "subject:a", "ltm-a1", "ltm-a2");
+    assert!(plan_a.accepted, "{:?}", plan_a.failures);
+    let mut snap = base_snap();
+    let manifest_a = plan_a.scope_manifest.clone().unwrap();
+    let rev_a = plan_a.revision.clone().unwrap();
+    let mut forged_manifest_b: MemoryGraphScopeManifest =
+        make_graph_plan("space:g2", "subject:b", "ltm-b1", "ltm-b2")
+            .0
+            .scope_manifest
+            .unwrap();
+    forged_manifest_b.revision.storage_key =
+        memory_graph_scope_revision_key("space:g1", "subject:a");
+    snap.json
+        .entry(MEMORY_GRAPH_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            memory_graph_scope_manifest_key("space:g1", "subject:a"),
+            serde_json::to_value(&manifest_a).unwrap(),
+        );
+    snap.json
+        .entry(MEMORY_GRAPH_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            memory_graph_scope_manifest_key("space:g2", "subject:b"),
+            serde_json::to_value(&forged_manifest_b).unwrap(),
+        );
+    snap.json
+        .entry(MEMORY_GRAPH_REVISION_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            rev_a.revision_key.clone(),
+            serde_json::to_value(&rev_a).unwrap(),
+        );
+    let err = p
+        .import_store_snapshot(&snap)
+        .expect_err("forged colliding revision.storage_key must fail closed");
+    assert!(err.to_string().contains("revision"), "err={err}");
+
+    // 2. Swapped graph nodes across two valid document_keys & duplicated recall index under sibling key.
+    let mut valid_snap = base_snap();
+    valid_snap
+        .json
+        .entry(MEMORY_GRAPH_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            memory_graph_scope_manifest_key("space:g1", "subject:a"),
+            serde_json::to_value(&manifest_a).unwrap(),
+        );
+    valid_snap
+        .json
+        .entry(MEMORY_GRAPH_REVISION_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            rev_a.revision_key.clone(),
+            serde_json::to_value(&rev_a).unwrap(),
+        );
+    for idx in &plan_a.recall_indexes {
+        valid_snap
+            .json
+            .entry(MEMORY_GRAPH_INDEX_NAMESPACE.to_string())
+            .or_default()
+            .insert(idx.index_key.clone(), serde_json::to_value(idx).unwrap());
+    }
+    for mem in &plan_a.node_memberships {
+        valid_snap
+            .json
+            .entry(MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE.to_string())
+            .or_default()
+            .insert(
+                mem.membership_key.clone(),
+                serde_json::to_value(mem).unwrap(),
+            );
+    }
+    for mem in &plan_a.node_memberships {
+        let node = nodes_a.iter().find(|n| n.node_id == mem.node_id).unwrap();
+        valid_snap
+            .json
+            .entry(MEMORY_GRAPH_NODE_NAMESPACE.to_string())
+            .or_default()
+            .insert(
+                mem.document_key.clone(),
+                serde_json::to_value(node).unwrap(),
+            );
+    }
+    for mem in &plan_a.backlink_memberships {
+        valid_snap
+            .json
+            .entry(MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE.to_string())
+            .or_default()
+            .insert(
+                mem.membership_key.clone(),
+                serde_json::to_value(mem).unwrap(),
+            );
+        let bl = backlinks_a
+            .iter()
+            .find(|b| memory_graph_backlink_key(&b.source_kind, &b.source_id) == mem.backlink_key)
+            .unwrap();
+        valid_snap
+            .json
+            .entry(MEMORY_GRAPH_BACKLINK_NAMESPACE.to_string())
+            .or_default()
+            .insert(mem.document_key.clone(), serde_json::to_value(bl).unwrap());
+    }
+    p.import_store_snapshot(&valid_snap)
+        .expect("baseline graph snapshot must import cleanly");
+
+    let mut swapped_nodes = valid_snap.clone();
+    let k0 = plan_a.node_memberships[0].document_key.clone();
+    let k1 = plan_a.node_memberships[1].document_key.clone();
+    let n0 = swapped_nodes.json[MEMORY_GRAPH_NODE_NAMESPACE][&k0].clone();
+    let n1 = swapped_nodes.json[MEMORY_GRAPH_NODE_NAMESPACE][&k1].clone();
+    swapped_nodes
+        .json
+        .get_mut(MEMORY_GRAPH_NODE_NAMESPACE)
+        .unwrap()
+        .insert(k0, n1);
+    swapped_nodes
+        .json
+        .get_mut(MEMORY_GRAPH_NODE_NAMESPACE)
+        .unwrap()
+        .insert(k1, n0);
+    let swap_err = p
+        .import_store_snapshot(&swapped_nodes)
+        .expect_err("swapped graph node documents across valid keys must fail closed");
+    assert!(swap_err.to_string().contains("node document key mismatch"));
+
+    let mut dup_idx = valid_snap.clone();
+    let idx_k0 = plan_a.recall_indexes[0].index_key.clone();
+    let idx_k1 = plan_a.recall_indexes[1].index_key.clone();
+    let idx_v0 = dup_idx.json[MEMORY_GRAPH_INDEX_NAMESPACE][&idx_k0].clone();
+    dup_idx
+        .json
+        .get_mut(MEMORY_GRAPH_INDEX_NAMESPACE)
+        .unwrap()
+        .insert(idx_k1, idx_v0);
+    let idx_err = p
+        .import_store_snapshot(&dup_idx)
+        .expect_err("duplicated recall index under sibling key must fail closed");
+    assert!(idx_err.to_string().contains("recall index key mismatch"));
+
+    // 3. LongTermVersionScopeManifest transition_binding referencing missing control revision fails closed.
+    let mut lt_snap = base_snap();
+    let tb = LongTermMemoryVersionTransitionBinding::new(
+        GovernedOwnerRevisionRef {
+            owner_ref: GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "ltm-ctrl"),
+            owner_revision: 1,
+        },
+        "space:g1/missing-ctrl",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
+    let lt_manifest = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        "space:g1",
+        "space:g1",
+        1,
+        Vec::new(),
+        vec![tb],
+    )
+    .unwrap();
+    lt_snap
+        .json
+        .entry(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(
+            lt_manifest.physical_key.clone(),
+            serde_json::to_value(&lt_manifest).unwrap(),
+        );
+    lt_snap
+        .json
+        .entry(LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string())
+        .or_default();
+    let ctrl_err = p
+        .import_store_snapshot(&lt_snap)
+        .expect_err("missing transition control revision must fail closed");
+    assert!(ctrl_err.to_string().contains("control revision missing"));
+}
+
+#[test]
+fn snapshot_closure_rejects_cross_space_mismatched_and_stripped_long_term_transitions() {
+    use crate::runtime::recall_store::{
+        LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+    };
+    use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+    use crate::storage::types::StoreSnapshot;
+    use bm_core::memory::{
+        long_term_version_head_key, long_term_version_material_key,
+        long_term_version_scope_manifest_key, plan_long_term_memory_upsert,
+        scoped_long_term_control_storage_key, GovernedOwnerRevisionRef, LongTermControlOperation,
+        LongTermMemoryControlRevision, LongTermMemoryControlRevisionIntent, LongTermMemoryDraft,
+        LongTermMemoryEntryPlan, LongTermMemoryHeadManifest, LongTermMemoryKind,
+        LongTermMemoryProvenance, LongTermMemoryRetainedRevisionDigest,
+        LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
+        LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
+        MemoryEvidenceAuthority, MemoryPrivacyClass, MemorySubjectVisibilityPolicy,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    };
+
+    let p = open_in_memory_platform();
+    let space = "space:lt-closure";
+    let ts = 1_700_000_000u64;
+    let draft = LongTermMemoryDraft {
+        kind: LongTermMemoryKind::Fact,
+        topic: "tea preference".into(),
+        content: "prefers green tea".into(),
+        keywords: vec!["tea".into()],
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        source_chat_id: Some("chat-1".into()),
+        source_type: None,
+        source_scope: None,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::ProgramMemoryCanonical),
+        confidence: None,
+        freshness: None,
+        stale_hint: None,
+        supporting_citations: vec!["synthetic:tea".into()],
+        canonical_entities: Vec::new(),
+        evidence_count: Some(1),
+        observed_at: Some(ts),
+        source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
+    };
+    let entry1 = match plan_long_term_memory_upsert(None, &draft, ts, None) {
+        LongTermMemoryEntryPlan::Created(e) | LongTermMemoryEntryPlan::Updated(e) => e,
+        other => panic!("expected created entry, got {other:?}"),
+    };
+    let mut entry2 = entry1.clone();
+    entry2.content = "prefers oolong tea".into();
+    entry2.owner_revision = 2;
+    entry2.source_revision = Some(2);
+    entry2.updated_at = ts + 10;
+
+    let mat1 = LongTermMemoryVersionMaterial::from_current_projection(
+        space,
+        space,
+        &entry1,
+        ts,
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    let mat2 = LongTermMemoryVersionMaterial::from_current_projection(
+        space,
+        space,
+        &entry2,
+        ts + 10,
+        Some(mat1.owner_revision_ref()),
+        Vec::new(),
+    )
+    .unwrap();
+    let intent = LongTermMemoryControlRevisionIntent::for_owner_change(
+        "rev-lt-1-2",
+        LongTermControlOperation::Correct,
+        &entry1,
+        Some(&entry2),
+        "user correction",
+        space.into(),
+        None,
+        space,
+        ts + 10,
+        Vec::new(),
+    )
+    .unwrap();
+    let ctrl = LongTermMemoryControlRevision::bind(intent, &mat1, Some(&mat2)).unwrap();
+    let ctrl_key = scoped_long_term_control_storage_key(
+        space,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &ctrl.revision_id,
+    )
+    .unwrap();
+    let tb = LongTermMemoryVersionTransitionBinding::new(
+        ctrl.transition.predecessor.clone(),
+        ctrl_key.clone(),
+        ctrl.content_digest.clone(),
+    )
+    .unwrap();
+    let head = LongTermMemoryHeadManifest {
+        schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+        memory_space_id: space.into(),
+        factual_owner_id: space.into(),
+        owner_ref: mat1.owner_ref.clone(),
+        current_revision: 2,
+        retained_revision_digests: vec![
+            LongTermMemoryRetainedRevisionDigest {
+                owner_revision: 1,
+                content_digest: mat1.content_digest.clone(),
+            },
+            LongTermMemoryRetainedRevisionDigest {
+                owner_revision: 2,
+                content_digest: mat2.content_digest.clone(),
+            },
+        ],
+        terminal_transition_ref: None,
+        manifest_revision: 2,
+    };
+    let head_key = long_term_version_head_key(space, space, &head.owner_ref).unwrap();
+    let mat1_key = long_term_version_material_key(space, space, &head.owner_ref, 1).unwrap();
+    let mat2_key = long_term_version_material_key(space, space, &head.owner_ref, 2).unwrap();
+    let manifest = LongTermMemoryVersionScopeManifest::build(
+        space,
+        space,
+        2,
+        &[head.clone()],
+        &[mat1.clone(), mat2.clone()],
+        &[ctrl.transition.clone()],
+        &[tb.clone()],
+        8,
+    )
+    .unwrap();
+    let scope_key = long_term_version_scope_manifest_key(space, space).unwrap();
+
+    let mut valid_snap = StoreSnapshot {
+        schema_id: STORE_SCHEMA_ID.to_string(),
+        schema_version: STORE_SCHEMA_VERSION,
+        json: Default::default(),
+        blobs: Default::default(),
+        events: Vec::new(),
+    };
+    valid_snap
+        .json
+        .entry(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(scope_key.clone(), serde_json::to_value(&manifest).unwrap());
+    valid_snap
+        .json
+        .entry(LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string())
+        .or_default()
+        .insert(head_key, serde_json::to_value(&head).unwrap());
+    let mats_map = valid_snap
+        .json
+        .entry(LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string())
+        .or_default();
+    mats_map.insert(mat1_key, serde_json::to_value(&mat1).unwrap());
+    mats_map.insert(mat2_key, serde_json::to_value(&mat2).unwrap());
+    valid_snap
+        .json
+        .entry(LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string())
+        .or_default()
+        .insert(ctrl_key.clone(), serde_json::to_value(&ctrl).unwrap());
+    p.import_store_snapshot(&valid_snap)
+        .expect("valid 2-revision long-term snapshot with bound control revision must import");
+
+    let head_binding = LongTermMemoryVersionHeadBinding::from_head(&head).unwrap();
+    let with_tampered_ctrl = |bad_ctrl: LongTermMemoryControlRevision| {
+        let mut snap = valid_snap.clone();
+        let bad_tb = LongTermMemoryVersionTransitionBinding::new(
+            tb.predecessor.clone(),
+            ctrl_key.clone(),
+            bad_ctrl.content_digest.clone(),
+        )
+        .unwrap();
+        let bad_manifest = LongTermMemoryVersionScopeManifest::build_from_bindings(
+            space,
+            space,
+            2,
+            vec![head_binding.clone()],
+            vec![bad_tb],
+        )
+        .unwrap();
+        snap.json
+            .get_mut(LONG_TERM_CONTROL_REVISION_NAMESPACE)
+            .unwrap()
+            .insert(ctrl_key.clone(), serde_json::to_value(&bad_ctrl).unwrap());
+        snap.json
+            .get_mut(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)
+            .unwrap()
+            .insert(
+                scope_key.clone(),
+                serde_json::to_value(&bad_manifest).unwrap(),
+            );
+        snap
+    };
+
+    // 1. Cross-space control revision must fail closed.
+    let mut cross_space_ctrl = ctrl.clone();
+    cross_space_ctrl.memory_space_id = "space:other".into();
+    cross_space_ctrl.factual_owner_id = "space:other".into();
+    cross_space_ctrl.content_digest = cross_space_ctrl.canonical_content_digest().unwrap();
+    let err = p
+        .import_store_snapshot(&with_tampered_ctrl(cross_space_ctrl))
+        .expect_err("cross-space control revision must fail closed");
+    assert!(err.to_string().contains("control revision drift"), "{err}");
+
+    // 2. Mismatched ctrl.transition.predecessor must fail closed.
+    let mut bad_pred_ctrl = ctrl.clone();
+    bad_pred_ctrl.transition.predecessor =
+        GovernedOwnerRevisionRef::try_new(head.owner_ref.clone(), 99).unwrap();
+    bad_pred_ctrl.transition.successor =
+        Some(GovernedOwnerRevisionRef::try_new(head.owner_ref.clone(), 100).unwrap());
+    bad_pred_ctrl.content_digest = bad_pred_ctrl.canonical_content_digest().unwrap();
+    let err = p
+        .import_store_snapshot(&with_tampered_ctrl(bad_pred_ctrl))
+        .expect_err("mismatched transition predecessor must fail closed");
+    assert!(err.to_string().contains("control revision drift"), "{err}");
+
+    // 3. Tampered predecessor_material_digest must fail closed.
+    let mut bad_digest_ctrl = ctrl.clone();
+    bad_digest_ctrl.predecessor_material_digest = "b".repeat(64);
+    bad_digest_ctrl.content_digest = bad_digest_ctrl.canonical_content_digest().unwrap();
+    let err = p
+        .import_store_snapshot(&with_tampered_ctrl(bad_digest_ctrl))
+        .expect_err("tampered predecessor_material_digest must fail closed");
+    assert!(err.to_string().contains("control revision drift"), "{err}");
+
+    // 4. Stripped transition_bindings on a 2-revision owner must fail closed even with valid closure_digest.
+    let mut stripped_snap = valid_snap.clone();
+    let stripped_manifest = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        space,
+        space,
+        2,
+        vec![head_binding],
+        Vec::new(),
+    )
+    .unwrap();
+    stripped_snap
+        .json
+        .get_mut(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)
+        .unwrap()
+        .insert(scope_key, serde_json::to_value(&stripped_manifest).unwrap());
+    let err = p
+        .import_store_snapshot(&stripped_snap)
+        .expect_err("stripped required transition_bindings must fail closed");
+    assert!(
+        err.to_string().contains("closure validation failed"),
+        "{err}"
+    );
+}
