@@ -57,10 +57,10 @@ require_fixed "attr_key" crates/core/src/memory/transcript.rs crates/core/src/me
 require_fixed "AttrVisibility" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
 require_fixed "AttrValueBudget" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
 require_fixed "AttrLifecyclePolicy" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
-require_fixed "conversation_transcript_attr" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
-require_fixed "upsert_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
-require_fixed "list_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
-require_fixed "inspect_repair_records" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
+require_fixed "conversation_transcript_attr" crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/transcript_store crates/sdk/src/runtime/scoped_adapters crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
+require_fixed "upsert_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime/transcript_store
+require_fixed "list_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime/transcript_store
+require_fixed "inspect_repair_records" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime/transcript_store
 require_fixed "MissingAttrTargetTurn" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "MissingAttrTargetMessage" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "MemoryTranscriptAttrWriteRequest" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
@@ -116,8 +116,9 @@ if rg -n '\b(TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|Ca
 fi
 
 store_attr_scan="$(
-  sed -n '/fn upsert_transcript_attrs/,/^    fn append_derived_memory_ref/p' crates/sdk/src/store_internal/platform/task_and_closure.rs
-  sed -n '/fn transcript_attr_rejection/,/^impl ScopedLongTermMemoryStore/p' crates/sdk/src/store_internal/platform/closure_validators.rs
+  cat crates/sdk/src/runtime/scoped_adapters/transcript_store_adapter.rs \
+      crates/sdk/src/runtime/transcript_store/write_conversation.rs \
+      crates/sdk/src/runtime/continuity_and_hygiene_helpers.rs
 )"
 if printf '%s\n' "$store_attr_scan" | rg -n '\b(TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace)\b' \
   | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
@@ -125,7 +126,7 @@ if printf '%s\n' "$store_attr_scan" | rg -n '\b(TaskRecord|TaskDelegationLifecyc
   exit 1
 fi
 
-if rg -n 'max_attrs_per_turn|max_attrs_per_message' crates/sdk/src/store_internal; then
+if rg -n 'max_attrs_per_turn|max_attrs_per_message' crates/sdk/src/storage crates/sdk/src/runtime/scoped_adapters; then
   echo "StorePlatform must not own transcript attr profile budgets" >&2
   exit 1
 fi

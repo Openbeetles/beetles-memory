@@ -61,27 +61,28 @@ cargo test -p bm-sdk --features nonproduction-replay-harness --test sdk_runtime_
 cargo test -p bm-sdk --features nonproduction-replay-harness --test write_candidate_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test archive_restore_contract
 cargo test -p bm-core --test long_term_version_material_contract
-cargo test -p bm-store-contract-tests --features sqlite-store --test p8_immutable_read_contract
 cargo test -p bm-store-contract-tests --test governed_recall_immutable_session_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness \
-  store_internal::recall_read::tests::long_term_owner_closure_reads_retained_materials_and_control_in_one_session \
+  runtime::recall_store::tests::read_session_lease_authority_transient_non_leakage_and_same_snapshot_soul \
   --lib
 cargo test -p bm-sdk --features nonproduction-replay-harness \
-  store_internal::recall_read::tests::runtime_skill_scope_materialization_is_manifest_first_exact_and_scope_bound \
+  runtime::recall_store::tests::non_terminal_long_term_head_missing_or_mismatched_material_fails_closed \
+  --lib
+cargo test -p bm-sdk --features nonproduction-replay-harness \
+  runtime::recall_store::tests::procedural_read_fence_and_corrupt_validity_fail_closed \
   --lib
 cargo test -p bm-sdk --features nonproduction-replay-harness --test public_surface
-cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_budget_contract graph_expansion_budget_is_profile_owned_and_not_provider_render_owned
-cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_budget_contract facet_recall_budget_is_profile_owned_and_not_graph_or_render_owned
+cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_budget_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract persistent_graph_recall_uses_sdk_owned_production_index_report
 cargo test -p bm-core --test memory_facet_contract
-cargo test -p bm-store-contract-tests --test mutation_batch_contract memory_facet_index_namespace_requires_read_set_precondition_without_store_semantics
+cargo test -p bm-store-contract-tests --test mutation_batch_contract memory_facet_index_rejects_untyped_owner_without_full_closure
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract eval_recall_reports_facet_stage_for_expanded_miss
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_rank_fusion_preserves_pool_provenance
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_coverage_selection_prioritizes_distinct_canonical_evidence_groups
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_graph_propagation_uses_indexed_graph_anchor_without_full_scan
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_recall_expands_graph_anchor_pool_without_render_growth
-cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_recall_respects_privacy_scope_and_profile_budget
-cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_recall_blocks_cross_subject_expanded_metadata_leakage
+cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract facet_recall_respects_memory_space_shared_owner_and_profile_budget
+cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract subject_local_capsule_never_enters_cross_subject_shared_fact_surface
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract governed_read_filters_private_records_before_source_recall_limit
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract production_delivery_rejects_private_owner_records_before_capsule_render
 cargo test -p bm-sdk --features nonproduction-replay-harness --test eval_recall_contract persistent_graph_storage_is_isolated_by_memory_space_and_subject
@@ -99,7 +100,7 @@ cargo test -p bm-sdk --features nonproduction-replay-harness --test shared_fact_
 cargo test -p bm-sdk --features nonproduction-replay-harness --test projection_no_soul_mutation_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test memory_write_transaction_contract explicit_privacy_transition_updates_owner_facet_and_postings_atomically
 cargo test -p bm-sdk --features nonproduction-replay-harness --test replay_import_export continuity_import_preserves_soul_private_without_public_delivery_or_graph_membership
-cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_lifecycle_contract runtime_recover_commits_bundle_owner_facet_soul_and_lifecycle_atomically
+cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_lifecycle_contract runtime_recover_commits_bundle_owner_facet_and_lifecycle_atomically
 cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_lifecycle_contract runtime_recover_budget_failure_leaves_owner_facet_and_events_unchanged
 cargo test -p bm-entry --features nonproduction-replay-harness --test workbench_contract
 cargo test -p bm-http --features server-std,nonproduction-replay-harness --test http_console_contract console_workbench
@@ -181,7 +182,8 @@ rg -Fq "rank_fusion_report" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk
 rg -Fq "coverage_selection_report" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "MemoryEvalRecallAblationReport" crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "sdk_eval_recall_off_run_v1" crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs dev-docs/specs/memory/governed-memory-facet-index-plan.md
-rg -Fq "memory_facet_indexes" crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/mutation_batch_contract.rs
+rg -Fq "memory_facet_indexes" crates/core/src/memory/memory_facet.rs crates/store-contract-tests/tests/mutation_batch_contract.rs
+require_in_all "MEMORY_FACET_INDEX_NAMESPACE" crates/core/src/memory/memory_facet.rs crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/scoped_adapters
 rg -Fq "facet_index_remap_required" dev-docs/specs/memory/governed-memory-facet-index-plan.md
 rg -Fq "report_only_subject_visibility_not_indexed" dev-docs/specs/memory/governed-memory-facet-index-plan.md
 rg -Fq "facet_off" dev-docs/specs/memory/governed-memory-facet-index-plan.md
@@ -230,13 +232,14 @@ rg -Fq -- "--merge-suite" dev-docs/specs/memory/temporal-memory-graph-plan.md
 rg -Fq "MemoryGraphRecallIndexReport" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops crates/sdk/src/runtime
 rg -Fq "large_persistent_graph_index_report_explains_anchor_and_expansion_coverage" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "persistent_graph_recall_fails_closed_when_loaded_graph_exceeds_profile_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "read_json_docs_by_keys" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/store_internal/platform crates/sdk/src/runtime
+rg -Fq "read_json_docs_by_keys" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime
 rg -Fq "memory_graph_nodes_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "memory_graph_edges_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime
 rg -Fq "memory_graph_backlinks_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime
 rg -Fq "filtered_node_count" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "unmatched_source_anchor_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops crates/sdk/src/runtime crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "memory_graph_indexes" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/runtime crates/sdk/src/store_internal/platform
+rg -Fq "memory_graph_indexes" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/store-contract-tests/tests/mutation_batch_contract.rs
+require_in_all "MEMORY_GRAPH_INDEX_NAMESPACE" crates/core/src/memory/temporal_graph crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/scoped_adapters
 rg -Fq "RuntimeBudgetReport.graph_expansion_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/runtime-budget-refactor-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "GraphRecallExpansionBudget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/core/src/memory/temporal_graph crates/sdk/src/lib.rs
 rg -Fq "W4 TemporalMemoryGraphGateReport 已由 MemoryRuntime::recall() 返回" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
@@ -249,7 +252,7 @@ rg -Fq "W9 Workbench API map + runtime report + Console 页面已由 EntryRuntim
 require_in_all "GovernedLongTermMemoryReadView" dev-docs/specs/memory/long-term-memory-control-surface-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/runtime
 require_in_all "ChangePrivacy" dev-docs/specs/memory/long-term-memory-control-surface-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/long_term_control.rs
 require_in_all "memory_facet_postings" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/memory_facet.rs
-require_in_all "MEMORY_FACET_POSTING_NAMESPACE" crates/core/src/memory/memory_facet.rs crates/sdk/src/store_internal/schema.rs crates/sdk/src/store_internal/transaction.rs crates/sdk/src/store_internal/platform
+require_in_all "MEMORY_FACET_POSTING_NAMESPACE" crates/core/src/memory/memory_facet.rs crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime
 require_in_all "QueryFacet" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime
 require_in_all "RecallDeliveryOrderingPolicy" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/recall_delivery.rs crates/sdk/src/runtime
 require_in_all "scoped_memory_graph_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph
@@ -261,9 +264,9 @@ require_in_all "QueryFacetInput" dev-docs/specs/memory/governed-memory-facet-ind
 require_in_all "structured_query_facets" crates/sdk/src/ops crates/sdk/src/runtime crates/adapter/src/payload.rs crates/adapter/tests/contract.rs
 require_in_all "MemoryFacetIndexManifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime
 require_in_all "same_scope_archive_restore_roundtrips_across_all_store_backends" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/archive_restore_contract.rs
-require_in_all "immutable_session_open_pins_generation_before_first_known_key_read_sqlite" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/p8_immutable_read_contract.rs
-require_in_all "long_term_owner_closure_reads_retained_materials_and_control_in_one_session" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/recall_read
-require_in_all "runtime_skill_scope_materialization_is_manifest_first_exact_and_scope_bound" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/recall_read
+require_in_file "read_session_lease_authority_transient_non_leakage_and_same_snapshot_soul" crates/sdk/src/runtime/recall_store/tests.rs
+require_in_file "non_terminal_long_term_head_missing_or_mismatched_material_fails_closed" crates/sdk/src/runtime/recall_store/tests.rs
+require_in_file "procedural_read_fence_and_corrupt_validity_fail_closed" crates/sdk/src/runtime/recall_store/tests.rs
 require_in_all "production_p8_read_has_one_session_zero_scan_zero_live_fallback" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs
 require_in_all "manifest_integrity_verified" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime
 require_in_all "candidate_receipts" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime
@@ -287,10 +290,8 @@ require_in_all "MemoryGraphScopeManifest" dev-docs/specs/memory/temporal-memory-
 require_in_all "MemoryGraphNodeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
 require_in_all "MemoryGraphEdgeMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
 require_in_all "MemoryGraphBacklinkMembership" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/temporal_graph crates/sdk/src/runtime
-require_in_all "StoreJsonPrecondition" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/mutation.rs crates/sdk/src/runtime crates/store-contract-tests/tests/mutation_batch_contract.rs
-require_in_all "commit_governed_memory_transaction_with_preconditions" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform
-require_in_all "commit_governed_memory_transaction_with_runtime_budget" dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform crates/sdk/src/runtime
-require_in_all "commit_governed_memory_transaction_authorized" dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform
+require_in_all "ReplayJsonPrecondition" crates/sdk/src/runtime/scoped_adapters crates/store-contract-tests/tests/mutation_batch_contract.rs
+require_in_all "commit_governed_mutation_plan" crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime
 require_in_all "manifest_contract_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime
 require_in_all "selected_dependency_chain_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime
 require_in_all "full_scope_closure_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime
@@ -303,13 +304,13 @@ require_in_all "MemoryEvalRecallCandidateEvidenceBinding" dev-docs/specs/memory/
 require_in_all "scoped_long_term_memory_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/long_term.rs crates/sdk/src/runtime
 require_in_all "scoped_memory_facet_owner_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime
 require_in_all "scoped_control_events_expose_logical_ids_not_physical_storage_keys" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs
-require_in_all "LongTermMemoryControlReadStore" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md crates/core/src/memory/long_term_control.rs crates/sdk/src/store_internal/platform crates/sdk/src/runtime
+require_in_all "LongTermMemoryControlReadStore" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md crates/core/src/memory/long_term_control.rs crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime
 require_in_all "production_long_term_control_mutation_is_not_exposed_by_host_store_surfaces" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/public_surface.rs
 require_in_all "production_continuity_and_shared_memory_planners_are_read_only" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/public_surface.rs
 require_in_all "explicit_privacy_transition_updates_owner_facet_and_postings_atomically" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/memory_write_transaction_contract.rs
 require_in_all "continuity_import_preserves_soul_private_without_public_delivery_or_graph_membership" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/replay_import_export.rs
-require_in_all "StoreImmutableReadSession" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/store_internal/transaction.rs crates/sdk/src/store_internal/recall_read.rs
-require_in_all "with_recall_immutable_read_session" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/platform crates/sdk/src/runtime crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs
+require_in_file "RecallReadSessionOutcome" crates/sdk/src/runtime/recall_store/mod.rs
+require_in_all "with_read_session" crates/sdk/src/runtime/recall_store/mod.rs crates/sdk/src/runtime crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs
 require_in_all "production_recall_has_no_whole_store_snapshot_or_second_platform_path" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs
 require_in_all "recall_reports_the_single_immutable_session_read_view_it_consumed" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/runtime_contract.rs
 if rg -n "load_governed_recall_snapshot|GovernedRecallSnapshot|ReadOnlySnapshotStoreEngine" crates/sdk crates/store-contract-tests dev-docs; then
@@ -320,9 +321,10 @@ require_in_all "governed_transaction_rejects_owner_mutation_without_facet_closur
 require_in_all "governed_transaction_rejects_control_mutation_without_audit_closure" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/mutation_batch_contract.rs
 require_in_all "governed_transaction_rejects_mismatched_control_audit_binding" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/mutation_batch_contract.rs
 require_in_all "raw_graph_batch_cannot_forge_integrity_repair_authority_with_operation_text" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/mutation_batch_contract.rs
-require_in_all "GraphRepairAuthority" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/platform crates/sdk/src/runtime
+require_in_all "graph_repair_authorized" crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime/recall_store
 require_in_all "independent_file_open_consistent_read_never_observes_mixed_generation" dev-docs/specs/memory/governed-memory-facet-index-plan.md
-require_in_file "independent_sqlite_open_consistent_read_never_observes_mixed_generation" crates/store-contract-tests/tests/store_concurrency_contract.rs
+require_in_file "sqlite_wal_four_readers_one_writer_concurrent_snapshot_isolation" crates/sdk/src/runtime/transcript_store/tests_sqlite.rs
+require_in_file "independent_sqlite_store_platforms_allow_one_complete_evidence_source_claim_closure" crates/store-contract-tests/tests/mutation_batch_contract.rs
 if rg -Fq "MemoryManageTool" crates; then
   echo "legacy MemoryManageTool mutation path must not exist" >&2
   exit 1

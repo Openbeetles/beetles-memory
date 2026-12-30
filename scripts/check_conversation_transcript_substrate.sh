@@ -69,7 +69,7 @@ require_fixed "host_ref_label_is_redacted_for_non_owner_views" dev-docs/specs/tr
 require_fixed "transcript_replay_export_page_requests_are_public" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/public_surface.rs
 require_fixed "desktop_profiles_can_read_host_ui_transcript_without_debug_replay" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "transcript_replay" dev-docs/archive/completed-plans/sdk-profile-contract-plan.md crates/sdk/src/capability.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/capability_catalog.rs
-require_fixed "conversation_transcript_derived_ref" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
+require_fixed "conversation_transcript_derived_ref" crates/sdk/src/storage/schema.rs crates/sdk/src/runtime crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
 require_fixed "TranscriptBackedSessionStore" crates/sdk/src/runtime.rs crates/sdk/src/runtime dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md
 require_fixed "with_conversation_id" crates/sdk/src/runtime.rs crates/sdk/src/runtime docs/en/api.md docs/zh-CN/api.md
 require_fixed "SoulCandidateHandoff" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs
@@ -95,13 +95,13 @@ require_fixed "beetle-memory.platform.capability.v8" crates/sdk/src/capability_s
 require_fixed "transcript_search" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "transcript_activity" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "beetle_memory_store_schema_v11" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md
-require_fixed 'pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";' crates/sdk/src/store_internal/manifest.rs
-require_fixed 'schema_version: STORE_SCHEMA_VERSION' crates/sdk/src/store_internal/manifest.rs
+require_fixed 'pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";' crates/sdk/src/storage/schema.rs
+require_fixed 'schema_version: STORE_SCHEMA_VERSION' crates/sdk/src/storage/types.rs crates/sdk/src/storage/sqlite/mod.rs
 require_fixed "CanonicalTurnAppendIntent" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
 require_fixed "append_canonical_turn_intent" crates/core/src/memory/turn_commit.rs
-require_fixed "append_canonical_turn_intent" crates/sdk/src/store_internal/platform/task_and_closure.rs
+require_fixed "append_canonical_turn_intent" crates/sdk/src/runtime/scoped_adapters/transcript_store_adapter.rs
 require_fixed "validate_canonical_intake" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
-require_fixed "validate_header" crates/sdk/src/store_internal/procedural_selection.rs
+require_fixed "validate_header" crates/sdk/src/runtime/transcript_store
 require_fixed "canonical_existing_turn_rejects_divergent_payload_without_mutation" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "canonical_atomic_admission_rejection_leaves_session_and_transcript_unchanged" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "MemoryTranscriptLifecycleRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
@@ -136,7 +136,7 @@ require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcrip
 require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_raw_delete" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "import_rejects_tampered_transcript_alias_before_runtime_projection" crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "conversation_transcript_key_unavailable" crates/sdk/src/runtime/transcript_session.rs
-require_fixed "conversation_transcript_alias" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/conversation_transcript_store_contract.rs crates/sdk/src/lib.rs
+require_fixed "conversation_transcript_alias" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/storage/schema.rs crates/sdk/src/runtime crates/store-contract-tests/tests/conversation_transcript_store_contract.rs crates/sdk/src/lib.rs
 require_fixed "conversation_transcript_derived_ref" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/lib.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "transcript_governance_budget_is_profile_owned" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md
 require_fixed "TranscriptGovernanceBudget" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/budget.rs crates/sdk/src/lib.rs
@@ -173,13 +173,13 @@ fi
 
 require_fixed "unified-conversation-transcript-architecture-plan.md" dev-docs/README.md
 require_fixed "v33-physical-single-transcript-source-plan.md" dev-docs/README.md
-require_fixed "pub const STORE_SCHEMA_VERSION: u32 = 36;" crates/sdk/src/store_internal/manifest.rs
+require_fixed "pub const STORE_SCHEMA_VERSION: u32 = 37;" crates/sdk/src/storage/schema.rs
 require_fixed "create_conversation" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "begin_turn" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "append_turn_items" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "finish_turn" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "read_transcript_blob" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
-require_fixed "gateway_response_turn_map" crates/sdk/src/store_internal/unified_transcript.rs crates/sdk/src/store_internal/platform/unified_transcript_ops/query_and_lifecycle.rs
+require_fixed "gateway_response_turn_map" crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/transcript_store
 require_fixed "/memory/conversations/create" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "/memory/conversations/update" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "/memory/transcript/turns/begin" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
@@ -190,17 +190,22 @@ require_fixed "/memory/transcript/turns/items" crates/http/src/lib.rs docs/en/ap
 require_fixed "/memory/transcript/blobs/read" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "command.begin_turn" crates/wss/src/lib.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "command.read_transcript_blob" crates/wss/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "LegacyConversationTranscriptAlias" crates/sdk/src/store_internal/schema.rs
-require_fixed "LegacyConversationTranscript" crates/sdk/src/store_internal/schema.rs
+require_fixed "CONVERSATION_TRANSCRIPT_TURN_NAMESPACE" crates/sdk/src/storage/schema.rs
+require_fixed "CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE" crates/sdk/src/storage/schema.rs
 
-if [[ -e crates/sdk/src/store_internal/platform/unified_transcript_ops/settlement_bridge.rs ]]; then
-  echo "Store v36 must not retain retired settlement_bridge.rs dual-write mirror" >&2
+if rg -n "LegacyConversationTranscriptAlias|LegacyConversationTranscript" crates/sdk/src/storage; then
+  echo "Store v37 storage must not reintroduce retired LegacyConversationTranscript shims" >&2
+  exit 1
+fi
+
+if [[ -d crates/sdk/src/store_internal || -e crates/sdk/src/runtime/transcript_store/settlement_bridge.rs ]]; then
+  echo "Store v37 must not retain retired store_internal or settlement_bridge.rs dual-write mirror" >&2
   exit 1
 fi
 
 if rg -n "'conversation_transcript'|transcript_turn_storage_key" \
   crates/sdk/src --glob '!*test*' --glob '!**/tests/**'; then
-  echo "Store v36 production SDK code must not reference retired physical conversation_transcript SQL or transcript_turn_storage_key" >&2
+  echo "Store v37 production SDK code must not reference retired physical conversation_transcript SQL or transcript_turn_storage_key" >&2
   exit 1
 fi
 

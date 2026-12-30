@@ -51,14 +51,48 @@ impl TranscriptStore {
                 channel_id,
             } => (memory_space_id.as_str(), channel_id.as_deref(), None),
         };
-        let keyring = self.ensure_query_keyring(space)?;
-        let budget = self.storage().runtime_budget(current_unix_secs());
         let stale = || {
             Error::config(
                 STALE_CURSOR_STAGE,
                 "search cursor is stale or outside scope",
             )
         };
+        let mut terms: Vec<String> = query.query.terms.iter().map(|t| term_digest(t)).collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let include_archived = query.lifecycle == TranscriptSearchLifecycle::ActiveAndArchived;
+        if let Some(empty) = self.storage().with_snapshot(|snap| {
+            if load_catalog_state_in_snapshot(snap, space, subject, channel)?.is_none() {
+                if query.cursor.is_some() {
+                    return Err(stale());
+                }
+                let probe = MessageIndexWindowQuery {
+                    space,
+                    subject,
+                    channel,
+                    conversation,
+                    range: query.range,
+                    include_archived,
+                    terms: &terms,
+                    after_observed_at: None,
+                    after_key: None,
+                    limit: 1,
+                };
+                if snap.query_message_index_window(&probe)?.is_empty() {
+                    return Ok(Some(TranscriptSearchCandidatePage {
+                        candidates: Vec::new(),
+                        next_cursor: None,
+                        has_more: false,
+                        budget_applied: false,
+                    }));
+                }
+            }
+            Ok(None)
+        })? {
+            return Ok(empty);
+        }
+        let keyring = self.ensure_query_keyring(space)?;
+        let budget = self.storage().runtime_budget(current_unix_secs());
 
         self.storage().with_snapshot(|snap| {
             let state = load_catalog_state_in_snapshot(snap, space, subject, channel)?;
@@ -89,10 +123,6 @@ impl TranscriptStore {
                     return Err(stale());
                 }
             }
-            let mut terms: Vec<String> = query.query.terms.iter().map(|t| term_digest(t)).collect();
-            terms.sort_unstable();
-            terms.dedup();
-            let include_archived = query.lifecycle == TranscriptSearchLifecycle::ActiveAndArchived;
             let filter = MessageIndexWindowQuery {
                 space,
                 subject,
@@ -391,6 +421,38 @@ impl TranscriptStore {
     ) -> Result<(RedactedTranscriptSlice, Option<String>, bool)> {
         let subject = scope.mounted().subject_id.as_str();
         let stale = || Error::config(STALE_CURSOR_STAGE, "transcript continuation is stale");
+        if let Some(empty) = self.storage().with_snapshot(|snap| {
+            let (_, manifest, _) =
+                load_conversation_recall_manifest_in_snapshot(snap, key, subject)?;
+            let Some(manifest) = manifest else {
+                if cursor.is_some() {
+                    return Err(stale());
+                }
+                return Ok(Some((
+                    RedactedTranscriptSlice::from_records(key.clone(), view, &[]),
+                    None,
+                    false,
+                )));
+            };
+            let catalog = load_catalog_head_exact_in_snapshot(snap, key, subject)?
+                .filter(|h| {
+                    h.revision == manifest.revision && h.head_digest == manifest.head_digest
+                })
+                .ok_or_else(stale)?;
+            if !catalog.may_contain(scope) {
+                if cursor.is_some() {
+                    return Err(stale());
+                }
+                return Ok(Some((
+                    RedactedTranscriptSlice::from_records(key.clone(), view, &[]),
+                    None,
+                    false,
+                )));
+            }
+            Ok(None)
+        })? {
+            return Ok(empty);
+        }
         let ring = self.ensure_query_keyring(&key.memory_space_id)?;
         let now = current_unix_secs().max(1);
         self.storage().with_snapshot(|snap| {

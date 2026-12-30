@@ -542,6 +542,7 @@ pub(crate) fn enforce_commit_budgets(
     deleted_events: &BTreeSet<String>,
     appended_events: usize,
     cap: StoreCapacityBudget,
+    cap_event_history: bool,
 ) -> Result<()> {
     if next_kv > cap.kv_max_entries as isize {
         return Err(budget_error(format!(
@@ -555,7 +556,7 @@ pub(crate) fn enforce_commit_budgets(
             cap.blob_max_bytes
         )));
     }
-    if appended_events > 0 && cap.event_log_max_items > 0 {
+    if cap_event_history && appended_events > 0 && cap.event_log_max_items > 0 {
         let removed = current_events
             .iter()
             .filter(|ev| deleted_events.contains(&ev.event_id))

@@ -42,6 +42,37 @@ impl TranscriptStore {
                 "catalog cursor is stale or outside scope",
             )
         };
+        if let Some(empty) = self.storage().with_snapshot(|snap| {
+            if load_catalog_state_in_snapshot(snap, space, subject, channel)?.is_none() {
+                if query.cursor.is_some() {
+                    return Err(stale());
+                }
+                let probe = CatalogWindowQuery {
+                    space,
+                    subject,
+                    channel,
+                    conversation: None,
+                    view: query.view,
+                    include_archived: archived,
+                    after: None,
+                    limit: 1,
+                };
+                if !snap.query_catalog_window(&probe)?.is_empty() {
+                    return Err(Error::config(
+                        CATALOG_STAGE,
+                        "indexed conversation is missing its catalog state",
+                    ));
+                }
+                return Ok(Some(ConversationCatalogCandidatePage {
+                    heads: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                }));
+            }
+            Ok(None)
+        })? {
+            return Ok(empty);
+        }
         let keyring = self.ensure_query_keyring(space)?;
 
         self.storage().with_snapshot(|snap| {
@@ -233,6 +264,30 @@ impl TranscriptStore {
         query: &TranscriptTimelineQuery,
     ) -> Result<TranscriptTimelineCandidatePage> {
         query.validate()?;
+        self.storage().with_snapshot(|snap| {
+            let (_, manifest, _) = load_conversation_recall_manifest_in_snapshot(
+                snap,
+                &query.key,
+                mounted_subject_id,
+            )?;
+            let manifest = manifest.ok_or_else(|| {
+                Error::not_found("conversation_transcript_timeline", "conversation not found")
+            })?;
+            let head = load_catalog_head_exact_in_snapshot(snap, &query.key, mounted_subject_id)?
+                .ok_or_else(|| {
+                Error::config(
+                    "conversation_transcript_timeline",
+                    "conversation catalog head not found",
+                )
+            })?;
+            if head.revision != manifest.revision || head.head_digest != manifest.head_digest {
+                return Err(Error::config(
+                    "conversation_transcript_timeline",
+                    "catalog and transcript head identity differ",
+                ));
+            }
+            Ok(())
+        })?;
         let keyring = self.ensure_query_keyring(&query.key.memory_space_id)?;
         let now = current_unix_secs().max(1);
         self.storage().with_snapshot(|snap| {

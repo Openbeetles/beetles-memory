@@ -1322,3 +1322,73 @@ fn embedded_flash_preserves_legacy_staging_rejects_future_epoch_and_enforces_eve
     drop(dup_store);
     let _ = fs::remove_dir_all(&dup_dir);
 }
+
+#[test]
+fn production_in_memory_enforces_kv_blob_and_esp_event_budgets_unconditionally() {
+    // 1. Non-ESP production InMemory (no contracted nonproduction limit) MUST still
+    //    enforce cumulative blob_max_bytes across commits (matching SqliteBackend).
+    let desktop_cfg = StoreBackendConfig::in_memory(native_persistent_profile()).unwrap();
+    let desktop = MemoryStorage::open(desktop_cfg).unwrap();
+    let half_plus_one = desktop.capacity().blob_max_bytes / 2 + 1;
+    desktop
+        .commit(
+            WriteBatch::new("tx-blob-1").with_mutation(Mutation::PutBlob {
+                namespace: "state_fs".to_string(),
+                key: "first.bin".to_string(),
+                bytes: vec![0xAA; half_plus_one],
+            }),
+        )
+        .expect("single blob within budget succeeds");
+    let blob_err = desktop
+        .commit(
+            WriteBatch::new("tx-blob-2").with_mutation(Mutation::PutBlob {
+                namespace: "state_fs".to_string(),
+                key: "second.bin".to_string(),
+                bytes: vec![0xBB; half_plus_one],
+            }),
+        )
+        .expect_err("cumulative blob bytes exceeding budget must fail closed");
+    assert_eq!(blob_err.stage(), "store_budget_exceeded");
+    assert!(
+        blob_err.to_string().contains("total blob bytes"),
+        "unexpected error: {blob_err}"
+    );
+    assert_eq!(
+        desktop
+            .get_blob("state_fs", "first.bin")
+            .unwrap()
+            .map(|b| b.len()),
+        Some(half_plus_one)
+    );
+    assert_eq!(desktop.get_blob("state_fs", "second.bin").unwrap(), None);
+
+    // 2. ESP production InMemory (no contracted nonproduction limit) MUST enforce
+    //    cumulative event_log_max_items in addition to kv_max_entries & blob_max_bytes.
+    let esp_cfg = StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap();
+    let esp = MemoryStorage::open(esp_cfg).unwrap();
+    let max_events = esp.capacity().event_log_max_items;
+    let mut fill_batch = WriteBatch::new("tx-esp-fill");
+    for i in 0..max_events {
+        fill_batch =
+            fill_batch.with_mutation(Mutation::AppendEvent(sample_event(&format!("esp-ev-{i}"))));
+    }
+    esp.commit(fill_batch)
+        .expect("filling up to ESP cap succeeds");
+    let ev_err = esp
+        .commit(
+            WriteBatch::new("tx-esp-over")
+                .with_mutation(Mutation::PutJson {
+                    namespace: "world_sense".to_string(),
+                    key: "after-cap".to_string(),
+                    value: json!({"ok": false}),
+                })
+                .with_mutation(Mutation::AppendEvent(sample_event("esp-ev-overflow"))),
+        )
+        .expect_err("ESP InMemory must reject cumulative event overflow");
+    assert_eq!(ev_err.stage(), "store_budget_exceeded");
+    assert!(
+        ev_err.to_string().contains("event log items"),
+        "unexpected error: {ev_err}"
+    );
+    assert_eq!(esp.get_json("world_sense", "after-cap").unwrap(), None);
+}

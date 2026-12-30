@@ -1367,7 +1367,7 @@ fn macos_standalone_profile_forwarding_is_exact_for_wss_and_mcp() {
             1
         );
         assert!(manifest.contains(
-            "profile-desktop-macos-standalone-memory = [\"bm-adapter/profile-desktop-macos-standalone-memory\"]"
+            "profile-desktop-macos-standalone-memory = [\n    \"bm-adapter/profile-desktop-macos-standalone-memory\",\n    \"bm-entry?/profile-desktop-macos-standalone-memory\",\n]"
         ));
     }
 }

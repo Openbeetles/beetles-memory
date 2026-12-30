@@ -27,9 +27,10 @@ mod sqlite_tests;
 mod tests;
 
 #[cfg(not(feature = "target-esp"))]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(feature = "target-esp"))]
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 #[cfg(not(feature = "target-esp"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,34 +38,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::path::Path;
 
 #[cfg(not(feature = "target-esp"))]
-use bm_core::budget::{RuntimeBudgetAuthority, RuntimeBudgetReport};
-#[cfg(not(feature = "target-esp"))]
-use bm_core::resource::RuntimeResourceProbe;
-#[cfg(not(feature = "target-esp"))]
-use bm_core::{Error, Result};
+use bm_core::{
+    budget::{RuntimeBudgetAuthority, RuntimeBudgetReport},
+    feature_gate::TargetFeature,
+    resource::RuntimeResourceProbe,
+    Error, Result,
+};
 #[cfg(not(feature = "target-esp"))]
 use serde_json::Value;
 
-#[cfg(not(feature = "target-esp"))]
-use crate::storage::backend::{DomainMaintenanceHook, StorageBackend, StorageSnapshot};
-#[cfg(not(feature = "target-esp"))]
-use crate::storage::config::{
-    open_runtime_budget_authority, resolve_store_capacity, StoreBackendConfig, StoreBackendKind,
-    StoreCapacityBudget,
-};
-#[cfg(not(feature = "target-esp"))]
-use crate::storage::embedded::EmbeddedBackend;
-#[cfg(not(feature = "target-esp"))]
-use crate::storage::error::{
-    SqliteCompactionReport, SqliteRepairOutcome, SqliteVerificationReport, StoreMountMode,
-    StoreOpenReport,
-};
-#[cfg(not(feature = "target-esp"))]
-use crate::storage::in_memory::InMemoryBackend;
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
-use crate::storage::sqlite::SqliteBackend;
+use self::sqlite::SqliteBackend;
 #[cfg(not(feature = "target-esp"))]
-use crate::storage::types::{StoreSnapshot, WriteBatch, WriteCommitReport};
+use self::{
+    backend::{DomainMaintenanceHook, StorageBackend, StorageSnapshot},
+    config::{
+        open_runtime_budget_authority, resolve_store_capacity, StoreBackendConfig,
+        StoreBackendKind, StoreCapacityBudget,
+    },
+    embedded::EmbeddedBackend,
+    error::{
+        SqliteCompactionReport, SqliteRepairOutcome, SqliteVerificationReport, StoreMountMode,
+        StoreOpenReport,
+    },
+    in_memory::InMemoryBackend,
+    types::{StoreSnapshot, WriteBatch, WriteCommitReport},
+};
 
 #[cfg(not(feature = "target-esp"))]
 static NEXT_MOUNTED_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
@@ -99,14 +98,19 @@ impl NonproductionStorePreparation {
                 "capacity_is_below_runtime_store_budget",
             ));
         }
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now_secs = unix_secs_now();
         let cap = StoreCapacityBudget::from_runtime_budget(capacity);
         let mount_mode = resolve_open_mount_mode(&self.config, &self.authority, now_secs);
-        MemoryStorage::build_from_authority(self.config, self.authority, cap, mount_mode)
+        MemoryStorage::build_from_authority(self.config, self.authority, cap, mount_mode, now_secs)
     }
+}
+
+#[cfg(not(feature = "target-esp"))]
+fn unix_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Primary crate-internal storage coordinator over pluggable persistence backends.
@@ -131,10 +135,7 @@ impl MemoryStorage {
     pub(crate) fn prepare_for_nonproduction_harness(
         config: StoreBackendConfig,
     ) -> Result<NonproductionStorePreparation> {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now_secs = unix_secs_now();
         let authority = open_runtime_budget_authority(&config, None, now_secs)?;
         let runtime_budget = authority.current_report(now_secs);
         Ok(NonproductionStorePreparation {
@@ -148,14 +149,11 @@ impl MemoryStorage {
         config: StoreBackendConfig,
         firmware_probe: Option<Arc<dyn RuntimeResourceProbe>>,
     ) -> Result<Self> {
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now_secs = unix_secs_now();
         let authority = open_runtime_budget_authority(&config, firmware_probe, now_secs)?;
         let capacity = resolve_store_capacity(&authority);
         let mount_mode = resolve_open_mount_mode(&config, &authority, now_secs);
-        Self::build_from_authority(config, authority, capacity, mount_mode)
+        Self::build_from_authority(config, authority, capacity, mount_mode, now_secs)
     }
 
     fn build_from_authority(
@@ -163,6 +161,7 @@ impl MemoryStorage {
         authority: RuntimeBudgetAuthority,
         capacity: StoreCapacityBudget,
         mount_mode: StoreMountMode,
+        now_secs: u64,
     ) -> Result<Self> {
         let budget_authority = Arc::new(authority);
         #[cfg(feature = "sqlite-store")]
@@ -170,7 +169,15 @@ impl MemoryStorage {
 
         let backend: Arc<dyn StorageBackend> = match config.backend() {
             StoreBackendKind::InMemory => {
-                Arc::new(InMemoryBackend::open(&config, capacity, mount_mode)?)
+                let report = budget_authority.current_report(now_secs);
+                let cap_ev = config.profile().target() == TargetFeature::Esp
+                    || report
+                        .limited_by
+                        .iter()
+                        .any(|r| r == "nonproduction_store_budget_limit");
+                Arc::new(InMemoryBackend::open(
+                    &config, capacity, mount_mode, cap_ev,
+                )?)
             }
             StoreBackendKind::Embedded => {
                 Arc::new(EmbeddedBackend::open(&config, capacity, mount_mode)?)
@@ -228,11 +235,7 @@ impl MemoryStorage {
         self.mounted_engine_id
     }
 
-    #[cfg(all(
-        test,
-        feature = "sqlite-store",
-        feature = "nonproduction-replay-harness"
-    ))]
+    #[cfg(all(test, feature = "nonproduction-replay-harness"))]
     pub(crate) fn backend(&self) -> Arc<dyn StorageBackend> {
         Arc::clone(&self.backend)
     }

@@ -35,12 +35,12 @@ if ! command -v rg >/dev/null 2>&1; then
 fi
 
 cargo test -p bm-store-contract-tests --features sqlite-store --test mutation_batch_contract
-cargo test -p bm-store-contract-tests --features sqlite-store --test manifest_admission_contract
+cargo test -p bm-store-contract-tests --features sqlite-store --test snapshot_governed_closure_contract
 cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_store_contract
-cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_open_preflight_hardening_contract
+cargo test -p bm-store-contract-tests --features sqlite-store --test corruption_repair
 cargo test --locked -p bm-store-contract-tests --features sqlite-store --test mutation_operation_recovery_contract
-cargo test -p bm-store-contract-tests --features sqlite-store --test store_concurrency_contract
-cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_multiprocess_transaction_contract
+cargo test -p bm-store-contract-tests --features embedded-store,sqlite-store --test runtime_store_budget_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --lib storage::sqlite_tests
 cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test memory_write_transaction_contract
 cargo test -p bm-core --test governed_evidence_document_contract
 cargo test -p bm-core --test evidence_document_budget_contract
@@ -109,7 +109,7 @@ for required in \
   "project_long_term_evidence" \
   "plan_long_term_facet_index_mutations_for_store_mutations" \
   "plan_transcript_factual_source_withdrawal" \
-  "LongTermControlAuthorization" \
+  "LongTermControlRevisionAuthorizer" \
   "LongTermSourceContext" \
   "plan_agent_tool_feedback_application" \
   "plan_long_term_control_mutation" \
@@ -132,30 +132,30 @@ for required in \
   "complete_procedural_feedback_job" \
   "validate_new_applied_post_images" \
   "validate_runtime_skill_promotion_sources" \
-  "validate_procedural_feedback_store_image" \
+  "validate_subject_learning_graph_in_snapshot" \
   "plan_transcript_learning_lifecycle" \
   "ProceduralLearning"; do
-  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_feedback.rs crates/sdk/src/store_internal/procedural_feedback --glob '!**/tests/**' --glob '!*_tests*.rs'; then
+  if ! rg -q "${required}" crates/sdk/src/runtime/procedural_store crates/sdk/src/runtime/procedural --glob '!**/tests/**' --glob '!*_tests*.rs'; then
     echo "check_memory_write_transaction_contract: missing typed procedural transaction owner ${required}" >&2
     exit 1
   fi
 done
 
-for required in "verify_receipt_in_json" "validate_store_image"; do
-  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_selection.rs crates/sdk/src/store_internal/procedural_selection --glob '!**/tests/**' --glob '!*_tests*.rs'; then
+for required in "verify_receipt_in_snapshot" "validate_selection_store_image_in_snapshot"; do
+  if ! rg -q "${required}" crates/sdk/src/runtime/procedural_store --glob '!**/tests/**' --glob '!*_tests*.rs'; then
     echo "check_memory_write_transaction_contract: missing persistent selection authority ${required}" >&2
     exit 1
   fi
 done
 
-for source in crates/core/src/memory/turn_commit.rs crates/sdk/src/store_internal/platform; do
+for source in crates/core/src/memory/turn_commit.rs crates/sdk/src/runtime/scoped_adapters; do
   if ! rg -q "append_canonical_turn_intent" "$source"; then
     echo "check_memory_write_transaction_contract: canonical turn intake must use the atomic Session/Transcript seam in ${source}" >&2
     exit 1
   fi
 done
 
-for source in crates/core/src/memory/transcript crates/sdk/src/store_internal/procedural_selection.rs; do
+for source in crates/core/src/memory/transcript crates/sdk/src/runtime/procedural.rs crates/sdk/src/runtime/transcript_store; do
   if ! rg -q "validate_canonical_intake" "$source"; then
     echo "check_memory_write_transaction_contract: canonical intake digest must be validated at owner/Store post-image in ${source}" >&2
     exit 1
@@ -179,7 +179,7 @@ for required in \
   "cross_transaction_duplicate_source_identity_fails_closed_with_zero_delta" \
   "concurrent_writers_to_same_source_claim_allow_only_one_commit" \
   "independent_sqlite_store_platforms_allow_one_complete_evidence_source_claim_closure" \
-  "sqlite_store_rejects_missing_schema_when_any_persistent_state_exists_without_mutation" \
+  "sqlite_store_rejects_unknown_schema_and_duplicate_events" \
   "source_revision_update_atomically_replaces_the_claim" \
   "delete_atomically_removes_evidence_owner_facet_graph_membership_and_writes_lifecycle" \
   "soul_private_evidence_document_write_fails_closed_with_zero_delta" \
@@ -196,13 +196,11 @@ for required in \
     crates/sdk/src/runtime.rs \
     crates/sdk/src/runtime \
     crates/sdk/src/ops \
-    crates/sdk/src/store_internal/platform.rs \
-    crates/sdk/src/store_internal/platform \
     crates/sdk/tests/governed_evidence_document_runtime_contract.rs \
     crates/sdk/tests/memory_graph_v2_contract.rs \
     crates/sdk/tests/archive_restore_contract.rs \
     crates/core/tests/post_image_closure_contract.rs \
-    crates/store-contract-tests/tests/manifest_admission_contract.rs \
+    crates/store-contract-tests/tests/corruption_repair.rs \
     crates/store-contract-tests/tests/mutation_batch_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing governed evidence transaction marker ${required}" >&2
     exit 1
@@ -216,7 +214,7 @@ for required in \
   "append_graph_owner_cascade_mutations" \
   "MemoryGraphRecallIndexReport" \
   "graph_index_report"; do
-  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/ops crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/storage/schema.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/ops crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing W4 graph index transaction/report marker ${required}" >&2
     exit 1
   fi
@@ -246,9 +244,9 @@ for required in \
   "governed_transaction_rejects_owner_mutation_without_facet_closure" \
   "governed_transaction_rejects_control_mutation_without_audit_closure" \
   "governed_transaction_rejects_mismatched_control_audit_binding" \
-  "with_recall_immutable_read_session" \
+  "with_read_session" \
   "production_recall_has_no_whole_store_snapshot_or_second_platform_path"; do
-  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/mutation_batch_contract.rs crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/runtime/scoped_adapters crates/sdk/src/runtime/recall_store crates/store-contract-tests/tests/mutation_batch_contract.rs crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing governed Store boundary marker ${required}" >&2
     exit 1
   fi
@@ -285,22 +283,13 @@ if rg -n "commit_mutation_batch(_with_preconditions)?" crates --glob '!**/tests/
   exit 1
 fi
 
-if rg -n "commit_governed_(memory|graph_repair)_transaction" crates \
+if rg -n "commit_governed_mutation_plan" crates \
   --glob '!**/tests/**' \
   --glob '!*_tests.rs' \
   --glob '!*_tests_*.rs' \
-  --glob '!crates/sdk/src/store_internal/platform.rs' \
-  --glob '!crates/sdk/src/store_internal/platform/**' \
-  --glob '!crates/sdk/src/store_internal/post_turn_governance.rs' \
-  --glob '!crates/sdk/src/store_internal/post_turn_governance/**' \
-  --glob '!crates/sdk/src/store_internal/procedural_feedback.rs' \
-  --glob '!crates/sdk/src/store_internal/procedural_feedback/**' \
-  --glob '!crates/sdk/src/store_internal/subject_soul.rs' \
-  --glob '!crates/sdk/src/store_internal/subject_soul/**' \
-  --glob '!crates/sdk/src/store_internal/perception/**' \
   --glob '!crates/sdk/src/runtime.rs' \
   --glob '!crates/sdk/src/runtime/**'; then
-  echo "check_memory_write_transaction_contract: only StorePlatform and SDK transactional kernels/runtime may own governed transaction commits" >&2
+  echo "check_memory_write_transaction_contract: only SDK transactional kernels/runtime may own governed transaction commits" >&2
   exit 1
 fi
 

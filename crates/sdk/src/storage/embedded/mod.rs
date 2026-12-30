@@ -543,6 +543,7 @@ mod backend_impl {
                 &deleted_event_ids,
                 new_events.len(),
                 self.capacity,
+                true,
             )?;
 
             let mut applied =

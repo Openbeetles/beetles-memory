@@ -516,10 +516,10 @@ fn memory_write_transaction_gate_runs_durability_and_concurrency_contracts() {
             .expect("memory write transaction gate");
 
     for required in [
-        "--features sqlite-store --test sqlite_open_preflight_hardening_contract",
+        "--features sqlite-store --test corruption_repair",
         "--features sqlite-store --test mutation_operation_recovery_contract",
-        "--test store_concurrency_contract",
-        "--features sqlite-store --test sqlite_multiprocess_transaction_contract",
+        "--features sqlite-store --test snapshot_governed_closure_contract",
+        "--features nonproduction-replay-harness,sqlite-store --lib storage::sqlite_tests",
     ] {
         assert!(
             gate.contains(required),

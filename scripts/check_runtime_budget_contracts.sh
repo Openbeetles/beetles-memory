@@ -41,7 +41,7 @@ if rg -n '\.store\.(backend|data_path|fsync)[[:space:]]*=|StoreBackendConfig[[:s
 fi
 
 if rg -n 'nonproduction_benchmark_store_capacity|with_nonproduction_benchmark_store_capacity' \
-  crates/sdk/src/store_internal/config.rs; then
+  crates/sdk/src/storage/config.rs; then
   fail "StoreBackendConfig must not carry benchmark capacity; use feature-gated store preparation requirements"
 fi
 
@@ -281,7 +281,7 @@ for file in crates/core/src/budget.rs crates/sdk/src/runtime/formatting_helpers.
   fi
 done
 
-if rg -n 'profile.*transcript_page|transcript_page_size|host_refs_per_turn|max_attrs_per_turn|max_attrs_per_message|derived_refs_per_report|repair_issues_per_report' crates/sdk/src/store_internal; then
+if rg -n 'profile.*transcript_page|transcript_page_size|host_refs_per_turn|max_attrs_per_turn|max_attrs_per_message|derived_refs_per_report|repair_issues_per_report' crates/sdk/src/storage crates/sdk/src/runtime/scoped_adapters; then
   fail "StorePlatform must not own transcript governance profile budgets"
 fi
 
@@ -311,20 +311,20 @@ if rg -n 'with_runtime_budget_input|nonproduction_runtime_budget_override' \
 fi
 
 if rg -n '^[[:space:]]*pub[[:space:]]+(backend|profile|memory_system_kind|event_scope|data_path|path_budget|repair_policy|fsync|lock_timeout|schema_id|capacity):' \
-  crates/sdk/src/store_internal/config.rs; then
+  crates/sdk/src/storage/config.rs; then
   fail "StoreBackendConfig authority fields must not be caller-mutable"
 fi
 
 if ! rg -n 'open_runtime_budget_authority' \
-  crates/sdk/src/store_internal/config.rs crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform >/dev/null \
+  crates/sdk/src/storage/config.rs crates/sdk/src/storage/mod.rs >/dev/null \
   || ! rg -n 'prepare_for_nonproduction_harness|NonproductionStorePreparation' \
-    crates/sdk/src/store.rs crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform >/dev/null; then
+    crates/sdk/src/store.rs crates/sdk/src/storage/mod.rs >/dev/null; then
   fail "Store preparation must compile one authority/report before opening production or benchmark capacity"
 fi
 
 for owner in \
   crates/core/src/budget \
-  crates/sdk/src/store_internal/config.rs \
+  crates/sdk/src/storage/config.rs \
   crates/sdk/src/runtime; do
   if ! rg -n '#\[cfg\(feature = "nonproduction-replay-harness"\)\]' "$owner" >/dev/null; then
     fail "nonproduction budget controls must be feature-gated in $owner"
@@ -334,9 +334,9 @@ done
 if ! rg -n 'NonproductionRuntimeBudgetLimits|compile_nonproduction_runtime_budget' \
   crates/core/src/budget.rs crates/core/src/budget crates/sdk/src/runtime.rs crates/sdk/src/runtime >/dev/null \
   || ! rg -n 'try_with_nonproduction_store_budget_limit' \
-    crates/sdk/src/store_internal/config.rs >/dev/null \
+    crates/sdk/src/storage/config.rs >/dev/null \
   || ! rg -n 'open_with_benchmark_store_capacity' \
-    crates/sdk/src/store.rs crates/sdk/src/store_internal/platform.rs >/dev/null; then
+    crates/sdk/src/store.rs crates/sdk/src/storage/mod.rs >/dev/null; then
   fail "nonproduction controls must use typed semantic limits and two-stage store preparation"
 fi
 
@@ -345,6 +345,6 @@ cargo test -p bm-sdk --features nonproduction-replay-harness --lib runtime_budge
 cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_budget_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test memory_write_transaction_contract
 cargo test -p bm-store-contract-tests --features embedded-store,sqlite-store \
-  --test runtime_store_budget_contract --test in_memory_allocation_contract
+  --test runtime_store_budget_contract
 
 echo "check_runtime_budget_contracts: ok"

@@ -70,6 +70,7 @@ impl InMemoryState {
 
 pub(crate) struct InMemoryBackend {
     capacity: StoreCapacityBudget,
+    cap_event_history: bool,
     open_report: StoreOpenReport,
     state: RwLock<InMemoryState>,
 }
@@ -88,6 +89,7 @@ impl InMemoryBackend {
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
         mount_mode: StoreMountMode,
+        cap_event_history: bool,
     ) -> Result<Self> {
         let open_report = StoreOpenReport {
             backend: config.backend().as_str().to_string(),
@@ -100,6 +102,7 @@ impl InMemoryBackend {
         };
         Ok(Self {
             capacity,
+            cap_event_history,
             open_report,
             state: RwLock::new(InMemoryState::default()),
         })
@@ -445,6 +448,7 @@ impl StorageBackend for InMemoryBackend {
             &deleted_event_ids,
             prepared_events.len(),
             self.capacity,
+            self.cap_event_history,
         )?;
 
         // 4. Apply all mutations infallibly.

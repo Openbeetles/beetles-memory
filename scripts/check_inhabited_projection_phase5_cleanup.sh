@@ -67,7 +67,8 @@ with sqlite3.connect(sys.argv[1]) as connection:
 PYTHON
 cp "$foreign" "$tmp_root/foreign-before"
 expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$foreign" --apply --confirm-development-reset
-grep -Fq 'stage: sqlite_store_schema' "$out"
+grep -Fq 'stage: storage_sqlite_open' "$out"
+grep -Fq 'unsupported_store_schema_version' "$out"
 cmp "$foreign" "$tmp_root/foreign-before"
 
 outdated="$tmp_root/outdated.sqlite3"
@@ -76,11 +77,12 @@ python3 - "$outdated" <<'PYTHON'
 import sqlite3
 import sys
 with sqlite3.connect(sys.argv[1]) as connection:
-    connection.execute("UPDATE bm_schema SET schema_version = schema_version - 1")
+    connection.execute("UPDATE bm_meta SET schema_version = schema_version - 1")
 PYTHON
 cp "$outdated" "$tmp_root/outdated-before"
 expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$outdated" --apply --confirm-development-reset
-grep -Fq 'stage: store_rebuild_required' "$out"
+grep -Fq 'stage: storage_sqlite_open' "$out"
+grep -Fq 'unsupported_store_schema_version' "$out"
 cmp "$outdated" "$tmp_root/outdated-before"
 
 expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --apply

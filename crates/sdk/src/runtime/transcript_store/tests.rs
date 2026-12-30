@@ -1102,3 +1102,86 @@ fn first_open_turn_delete_raw_provisions_query_keyring_and_passes_verifiers() {
         "Unexpected findings: {rc_findings:?}"
     );
 }
+
+#[test]
+fn empty_read_queries_do_not_mint_query_keyring() {
+    let store = make_store(false);
+    let key = ConversationKey::new("space-empty", "ch-1", "conv-missing").unwrap();
+    let scope = test_scope("space-empty", "subject-1");
+
+    let (slice, next_cursor, has_more) = store
+        .disclosed_replay_page(
+            &key,
+            &scope,
+            None,
+            8,
+            TranscriptReplayView::HostUi,
+            "host_ui",
+        )
+        .expect("empty disclosed replay page");
+    assert!(slice.turns.is_empty());
+    assert!(next_cursor.is_none());
+    assert!(!has_more);
+
+    let cat = store
+        .catalog_page(
+            "subject-1",
+            &TranscriptCatalogQuery {
+                view: TranscriptReplayView::HostUi,
+                memory_space_id: "space-empty".to_string(),
+                governance_context_digest: gov_digest(),
+                channel_id: Some("ch-1".to_string()),
+                lifecycle: TranscriptCatalogLifecycle::ActiveOnly,
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .expect("empty catalog page");
+    assert!(cat.heads.is_empty());
+    assert!(cat.next_cursor.is_none());
+    assert!(!cat.has_more);
+
+    let tl_err = store
+        .timeline_page(
+            "subject-1",
+            &TranscriptTimelineQuery {
+                view: TranscriptReplayView::HostUi,
+                key: key.clone(),
+                governance_context_digest: gov_digest(),
+                anchor: TranscriptTimelineAnchor::Latest,
+                limit: 4,
+                cursor: None,
+            },
+        )
+        .expect_err("absent conversation timeline must return not_found");
+    assert_eq!(tl_err.stage(), "conversation_transcript_timeline");
+
+    let search = store
+        .indexed_search(
+            "subject-1",
+            &TranscriptSearchQuery {
+                scope: TranscriptSearchScope::ExactConversation { key },
+                governance_context_digest: gov_digest(),
+                query: TranscriptSearchNormalizerV1::normalize("nebula").unwrap(),
+                view: TranscriptReplayView::HostUi,
+                range: None,
+                sort: TranscriptSearchSort::RelevanceThenObservedAt,
+                lifecycle: TranscriptSearchLifecycle::ActiveOnly,
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .expect("empty indexed search");
+    assert!(search.candidates.is_empty());
+    assert!(search.next_cursor.is_none());
+    assert!(!search.has_more);
+
+    let keyrings = store
+        .storage()
+        .with_snapshot(|snap| snap.list_json_prefix(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, ""))
+        .expect("list keyring namespace");
+    assert!(
+        keyrings.is_empty(),
+        "read-only queries on empty transcript scope must not mint query keyring: {keyrings:?}"
+    );
+}

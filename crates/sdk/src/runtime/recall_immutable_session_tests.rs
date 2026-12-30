@@ -484,6 +484,7 @@ pub(super) mod recall_immutable_session_observer_tests {
         .unwrap_or_else(|error| panic!("fixture JSON invalid at {namespace}/{key}: {error}"))
     }
 
+    #[cfg(feature = "sqlite-store")]
     fn add_typed_index_fixture_addresses<T: TypedRecallIndex>(
         docs: &BTreeMap<(String, String), serde_json::Value>,
         root_key: String,
@@ -513,6 +514,7 @@ pub(super) mod recall_immutable_session_observer_tests {
         }
     }
 
+    #[cfg(feature = "sqlite-store")]
     struct FixtureRecallScope<'a> {
         memory_space_id: &'a str,
         mounted_subject_id: &'a str,
@@ -523,11 +525,13 @@ pub(super) mod recall_immutable_session_observer_tests {
         max_facet_owner_docs: usize,
     }
 
+    #[cfg(feature = "sqlite-store")]
     struct FixtureRecallAddresses {
         json: BTreeSet<(String, String)>,
         blobs: BTreeSet<(String, String)>,
     }
 
+    #[cfg(feature = "sqlite-store")]
     fn expected_fixture_recall_addresses(
         snapshot: &StoreSnapshot,
         scope: FixtureRecallScope<'_>,

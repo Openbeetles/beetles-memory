@@ -56,9 +56,9 @@ require_fixed "mutate_memory_governance_policy" crates/sdk/src/runtime.rs crates
 require_fixed "MemoryGovernancePolicyMutation" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/ops crates/sdk/tests/long_term_memory_control_contract.rs
 require_fixed "long_term_control_mutation" crates/sdk/src/capability.rs fixtures/platform/capabilities
 require_fixed "long_term_control_bulk_forget" crates/sdk/src/capability.rs fixtures/platform/capabilities docs/en/profiles.md docs/zh-CN/profiles.md
-require_fixed "LongTermMemoryControlReadStore" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "LongTermMemoryControlReadStore" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
 require_fixed "LongTermMemoryControlStore" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/core/tests/long_term_memory_control_contract.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
-require_fixed "tombstone" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "tombstone" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/storage/schema.rs crates/sdk/src/runtime/scoped_adapters crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "forget_by_query" crates/core/src/memory/long_term_control.rs crates/core/tests/long_term_memory_control_contract.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "suppression policy" docs/en/api.md docs/zh-CN/api.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md
 require_fixed "TranscriptDerivedRef" crates/core/src/memory/long_term_control.rs crates/sdk/tests/long_term_memory_control_contract.rs
@@ -85,7 +85,7 @@ if rg -n "local SQLite memory|fake memory|Agent SQLite|host-owned shadow memory 
 fi
 
 forbidden_control_mutation_surface="fn long_term_memory_control_store\\(|impl LongTermMemoryControlStore for StorePlatform|pub struct ScopedLongTermMemoryControlStore|pub fn scoped_long_term_memory_control_store\\("
-if rg -n "$forbidden_control_mutation_surface" crates/core/src/platform crates/sdk/src/store_internal; then
+if rg -n "$forbidden_control_mutation_surface" crates/core/src/platform crates/sdk/src/storage crates/sdk/src/runtime/scoped_adapters; then
   echo "host/store expose direct long-term control mutation capability" >&2
   exit 1
 fi
