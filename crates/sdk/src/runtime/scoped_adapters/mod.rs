@@ -25,6 +25,8 @@ pub(crate) mod platform_facade;
 pub(crate) mod replay_harness_ops;
 pub(crate) mod retired_bridges;
 pub(crate) mod snapshot_closure;
+pub(crate) mod soul_governed_commit;
+pub(crate) mod soul_snapshot_closure;
 pub(crate) mod task_stores;
 pub(crate) mod transcript_aux_read;
 pub(crate) mod transcript_store_adapter;
@@ -33,6 +35,8 @@ pub(crate) mod transcript_store_adapter;
 mod coordinator_tests;
 #[cfg(test)]
 mod platform_tests;
+#[cfg(test)]
+mod r_batch1_tests;
 #[cfg(test)]
 mod s3a3a_tests;
 #[cfg(test)]

@@ -288,9 +288,7 @@ fn soul_basis_is_authenticated_and_pristine_requires_both_roots_absent() {
             subject_id: "subject-a".into(),
             soul_id: "soul-a".into(),
         },
-        basis: SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        basis: SubjectSoulExpectedStateV1::PristineAbsent,
     });
     authority.sign(&mut receipt).unwrap();
     authority.verify(&receipt).unwrap();

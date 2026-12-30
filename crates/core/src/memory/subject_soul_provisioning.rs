@@ -21,6 +21,12 @@ use super::{
 };
 use crate::util::truncate_content_to_max;
 
+mod key_prefixes;
+pub use key_prefixes::{
+    canonical_relationship_source_revision_ref_v1, hash_soul_key_domain_hex32, hash_soul_key_field,
+    relationship_source_owner_prefix, relationship_source_space_prefix, subject_soul_owner_prefix,
+    subject_soul_subject_prefix,
+};
 mod source_lineage;
 pub use source_lineage::*;
 
@@ -761,9 +767,7 @@ impl SubjectSoulGenerationTombstoneV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubjectSoulExpectedStateV1 {
-    PristineAbsent {
-        closure_certificate_digest: String,
-    },
+    PristineAbsent,
     Exact {
         generation: u64,
         revision: Option<u64>,
@@ -776,9 +780,7 @@ pub enum SubjectSoulExpectedStateV1 {
 impl SubjectSoulExpectedStateV1 {
     pub fn validate_contract(&self) -> SubjectSoulContractResult<()> {
         match self {
-            Self::PristineAbsent {
-                closure_certificate_digest,
-            } => validate_digest(closure_certificate_digest, "closure_certificate_digest"),
+            Self::PristineAbsent => Ok(()),
             Self::Exact {
                 generation,
                 revision,
@@ -1555,9 +1557,7 @@ fn purge_subject_soul_relationship_projections(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "basis", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubjectSoulSelfAuthoredRevisionBasisV1 {
-    ImplicitUnseeded {
-        closure_certificate_digest: String,
-    },
+    ImplicitUnseeded,
     Verified {
         snapshot: Box<SubjectSoulVerifiedSnapshotV1>,
     },
@@ -1840,9 +1840,7 @@ pub enum SubjectSoulGenerationLayerDeltaPlanV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "basis", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubjectSoulGenerationLayerBasisV1 {
-    ImplicitUnseeded {
-        closure_certificate_digest: String,
-    },
+    ImplicitUnseeded,
     Verified {
         snapshot: Box<SubjectSoulVerifiedSnapshotV1>,
     },
@@ -2084,8 +2082,6 @@ use self::autonomous_cycle::autonomous_cycle_from_layer_only_plan;
 use self::autonomous_cycle::autonomous_cycle_from_revision_plan;
 #[allow(unused_imports)]
 use self::autonomous_cycle::autonomous_cycle_input_binding;
-#[allow(unused_imports)]
-pub use self::autonomous_cycle::canonical_relationship_source_revision_ref_v1;
 #[allow(unused_imports)]
 pub use self::autonomous_cycle::plan_relationship_source_control;
 #[allow(unused_imports)]

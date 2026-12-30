@@ -142,9 +142,7 @@ fn active_snapshot() -> SubjectSoulVerifiedSnapshotV1 {
             ),
             source_asserted_at: Some(1),
         },
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulExpectedStateV1::PristineAbsent,
         Some(&SubjectSoulRevisionAddressBindingsV1 {
             material: address("subject_soul_revision_material"),
             core: address("self_authored_core"),
@@ -570,9 +568,7 @@ fn explicitly_unseeded_source_erasure_stays_unseeded_and_does_not_create_persona
     .unwrap();
     let delta = plan_subject_soul_generation_layer_delta_v1(
         &owner(),
-        &SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded,
         &SubjectSoulGenerationLayerIntentV1 {
             operation_id: "unseeded:source".into(),
             authority: SubjectSoulGenerationLayerAuthorityV1::MountedAgentPersona {

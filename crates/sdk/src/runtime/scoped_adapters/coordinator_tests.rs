@@ -1298,13 +1298,10 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
             &budget,
         )
         .unwrap();
-    let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-        closure_certificate_digest,
-        ..
-    } = pristine.outcome
-    else {
-        panic!("expected ImplicitUnseeded Soul");
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let scope_key = subject_soul_scope_key(space, subject, &soul_id).unwrap();
     let mat1_key = subject_soul_revision_material_key(space, subject, &soul_id, 1, 1).unwrap();
     let SubjectSoulProvisionPlanV1::Commit {
@@ -1333,9 +1330,7 @@ fn governed_commit_idempotency_control_plane_evidence_soul_withdrawal_and_guards
             ),
             source_asserted_at: Some(now + 7),
         },
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest,
-        },
+        &SubjectSoulExpectedStateV1::PristineAbsent,
         Some(&SubjectSoulRevisionAddressBindingsV1 {
             material: SubjectSoulManifestAddressV1 {
                 namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.into(),

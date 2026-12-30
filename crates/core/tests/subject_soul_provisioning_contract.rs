@@ -76,10 +76,7 @@ fn founding_planner_closes_revision_one_core_ledger_material_manifest_and_head()
         charter: Box::new(charter),
         source_asserted_at: Some(7),
     };
-    let expected = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest:
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-    };
+    let expected = SubjectSoulExpectedStateV1::PristineAbsent;
     let bindings = SubjectSoulRevisionAddressBindingsV1 {
         material: SubjectSoulManifestAddressV1 {
             namespace: "soul_material".to_string(),
@@ -256,9 +253,7 @@ fn active_founding_snapshot() -> (
             charter: Box::new(charter),
             source_asserted_at: Some(7),
         },
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulExpectedStateV1::PristineAbsent,
         Some(&bindings),
         11,
     )
@@ -387,12 +382,8 @@ fn autonomous_bootstrap_builds_revision_one_from_implicit_unseeded_in_one_post_i
     let addresses = SubjectSoulSelfAuthoredPostImageAddressesV1::Adopt {
         revision: Box::new(autonomous_revision_bindings(1)),
     };
-    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "a".repeat(64),
-    };
-    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "b".repeat(64),
-    };
+    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent;
+    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent;
     assert_eq!(
         subject_soul_self_authored_revision_intent_digest_v1(
             &owner,
@@ -408,13 +399,11 @@ fn autonomous_bootstrap_builds_revision_one_from_implicit_unseeded_in_one_post_i
             &revision_evidence()
         )
         .expect("reopened autonomous bootstrap intent digest"),
-        "ephemeral pristine certificates cannot destabilize autonomous replay"
+        "pristine absent autonomous replay digest must be deterministic"
     );
     let plan = plan_subject_soul_self_authored_revision_v1(
         &owner,
-        &SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded,
         &refresh,
         &revision_evidence(),
         Some(&addresses),
@@ -1147,25 +1136,19 @@ fn first_governed_layer_write_creates_explicit_unseeded_without_a_default_core()
             document: Box::new(document.clone()),
         }],
     );
-    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "a".repeat(64),
-    };
-    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "b".repeat(64),
-    };
+    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent;
+    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent;
     let digest = subject_soul_generation_layer_intent_digest_v1(&owner, &expected_a, &intent)
         .expect("first evidence digest");
     assert_eq!(
         digest,
         subject_soul_generation_layer_intent_digest_v1(&owner, &expected_b, &intent)
             .expect("reopen first evidence digest"),
-        "ephemeral open certificates cannot destabilize durable replay"
+        "pristine absent digest must be deterministic"
     );
     let plan = plan_subject_soul_generation_layer_delta_v1(
         &owner,
-        &SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded,
         &intent,
         10,
     )
@@ -1286,9 +1269,7 @@ fn autonomous_cycle_requires_one_manifest_revision_for_first_evidence_and_bootst
         subject_id: "agent:a".to_string(),
         soul_id: "soul:agent.a".to_string(),
     };
-    let basis = SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-        closure_certificate_digest: "a".repeat(64),
-    };
+    let basis = SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded;
     let document = SubjectSoulOwnedDocumentV1::new(
         &owner,
         1,
@@ -1323,18 +1304,14 @@ fn autonomous_cycle_requires_one_manifest_revision_for_first_evidence_and_bootst
         SubjectSoulRevisionOriginV1::SelfAuthoredBootstrap,
         20,
     );
-    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "a".repeat(64),
-    };
-    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "b".repeat(64),
-    };
+    let expected_a = SubjectSoulExpectedStateV1::PristineAbsent;
+    let expected_b = SubjectSoulExpectedStateV1::PristineAbsent;
     assert_eq!(
         subject_soul_autonomous_cycle_intent_digest_v1(&owner, &expected_a, &intent, &refresh,)
             .expect("autonomous cycle digest"),
         subject_soul_autonomous_cycle_intent_digest_v1(&owner, &expected_b, &intent, &refresh,)
             .expect("reopened autonomous cycle digest"),
-        "Store-open certificate changes cannot destabilize autonomous MOR replay"
+        "pristine absent autonomous MOR replay digest must be deterministic"
     );
     let plan = plan_subject_soul_autonomous_cycle_v1(
         &owner,
@@ -1448,9 +1425,7 @@ fn autonomous_cycle_persists_all_generation_layers_without_inventing_an_unseeded
         })
         .collect::<Vec<_>>();
     let intent = autonomous_cycle_intent("operation:all-generation-layers", mutations);
-    let expected = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "a".repeat(64),
-    };
+    let expected = SubjectSoulExpectedStateV1::PristineAbsent;
     let original_digest = subject_soul_autonomous_cycle_intent_digest_v1(
         &owner,
         &expected,
@@ -1460,9 +1435,7 @@ fn autonomous_cycle_persists_all_generation_layers_without_inventing_an_unseeded
     .expect("all-layer cycle digest");
     let plan = plan_subject_soul_autonomous_cycle_v1(
         &owner,
-        &SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        &SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded,
         &intent,
         &SelfAuthoredCoreRefreshPlanV1::Skipped,
         None,
@@ -2553,10 +2526,7 @@ fn relationship_create_binds_member_authority_and_double_root() {
         relationship_id: source.relationship_id.clone(),
         mounted_subject_id: source.mounted_subject_id.clone(),
         counterparty_subject_ids: source.counterparty_subject_ids.clone(),
-        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent {
-            closure_certificate_digest:
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-        },
+        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent,
         authority: RelationshipSourceControlAuthorityV1::HumanUser {
             actor_subject_id: "human:a".to_string(),
         },
@@ -2569,9 +2539,7 @@ fn relationship_create_binds_member_authority_and_double_root() {
     };
     let first_digest = intent.intent_digest().expect("create intent digest");
     let mut reopened_intent = intent.clone();
-    reopened_intent.expected_state = RelationshipSourceExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: "c".repeat(64),
-    };
+    reopened_intent.expected_state = RelationshipSourceExpectedStateV1::PristineAbsent;
     assert_eq!(
         first_digest,
         reopened_intent
@@ -2649,10 +2617,7 @@ fn relationship_human_cannot_write_another_members_contribution() {
         relationship_id: source.relationship_id.clone(),
         mounted_subject_id: source.mounted_subject_id.clone(),
         counterparty_subject_ids: source.counterparty_subject_ids.clone(),
-        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent {
-            closure_certificate_digest:
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-        },
+        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent,
         authority: RelationshipSourceControlAuthorityV1::HumanUser {
             actor_subject_id: "human:b".to_string(),
         },
@@ -2715,12 +2680,24 @@ fn legal_implicit_unseeded_needs_a_typed_read_outcome_without_forged_roots() {
         "memory_space_id": "space:1",
         "subject_id": "agent:a",
         "soul_id": "soul:agent.a",
-        "generation": 1,
-        "closure_certificate_digest": "a".repeat(64)
+        "generation": 1
     });
     assert!(
         serde_json::from_value::<bm_core::memory::SubjectSoulReadOutcomeV1>(payload).is_ok(),
         "implicit unseeded must not forge head or manifest digests"
+    );
+    let unknown_field_payload = serde_json::json!({
+        "outcome": "implicit_unseeded",
+        "memory_space_id": "space:1",
+        "subject_id": "agent:a",
+        "soul_id": "soul:agent.a",
+        "generation": 1,
+        "unexpected_extra_field": "a".repeat(64)
+    });
+    assert!(
+        serde_json::from_value::<bm_core::memory::SubjectSoulReadOutcomeV1>(unknown_field_payload)
+            .is_err(),
+        "unknown fields on ImplicitUnseeded must be rejected by deny_unknown_fields"
     );
 }
 

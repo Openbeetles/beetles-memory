@@ -95,18 +95,13 @@ fn make_soul_plan(
             &budget,
         )
         .unwrap();
-    let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-        closure_certificate_digest,
-        ..
-    } = pristine.outcome
-    else {
-        panic!("expected ImplicitUnseeded");
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let scope_key = subject_soul_scope_key(&space, &subject, soul_id).unwrap();
     let mat_key = subject_soul_revision_material_key(&space, &subject, soul_id, 1, 1).unwrap();
-    let expected_state = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest,
-    };
+    let expected_state = SubjectSoulExpectedStateV1::PristineAbsent;
     let SubjectSoulProvisionPlanV1::Commit {
         head,
         manifest,

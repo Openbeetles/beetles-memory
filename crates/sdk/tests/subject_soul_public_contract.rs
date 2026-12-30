@@ -519,7 +519,6 @@ fn pristine_single_agent_soul_reads_as_implicit_unseeded_without_a_mutation() {
         subject_id,
         soul_id,
         generation,
-        closure_certificate_digest,
     } = outcome
     else {
         panic!("pristine subject must remain implicit unseeded")
@@ -528,7 +527,6 @@ fn pristine_single_agent_soul_reads_as_implicit_unseeded_without_a_mutation() {
     assert_eq!(subject_id, target_subject_id);
     assert_eq!(generation, 1);
     assert!(!soul_id.is_empty());
-    assert_eq!(closure_certificate_digest.len(), 64);
 
     let exported = runtime
         .export_subject_soul_operator_safe(SubjectSoulReadSelectorV1::Current)

@@ -159,17 +159,6 @@ impl MemoryRuntime {
         )
     }
 
-    pub(super) fn closure_certificate_digest(&self, tag: &str) -> String {
-        bare_hex_sha256(
-            "compact_esp_open_closure_v1",
-            &[
-                self.config.store.store_authority_digest().as_bytes(),
-                self.config.memory_space_id.as_bytes(),
-                tag.as_bytes(),
-            ],
-        )
-    }
-
     pub(super) fn self_governance_capability_digest(&self) -> String {
         bare_hex_sha256(
             "compact_esp_soul_self_gov_v1",
@@ -198,9 +187,7 @@ impl MemoryRuntime {
             return Ok(None);
         };
         let basis = match self.load_soul_const(&owner)? {
-            None => SubjectSoulExpectedStateV1::PristineAbsent {
-                closure_certificate_digest: self.closure_certificate_digest(&owner.soul_id),
-            },
+            None => SubjectSoulExpectedStateV1::PristineAbsent,
             Some(st) => {
                 if !matches!(
                     st.state,
@@ -328,7 +315,6 @@ impl MemoryRuntime {
                 subject_id: owner.subject_id,
                 soul_id: owner.soul_id,
                 generation: 1,
-                closure_certificate_digest: self.closure_certificate_digest("unseeded"),
             });
         };
         Self::build_read_outcome_from_state(st, request, op)
@@ -1240,9 +1226,7 @@ impl MemoryRuntime {
                 disposition: SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
             });
         }
-        Ok(RelationshipSourceExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: self.closure_certificate_digest(rel),
-        })
+        Ok(RelationshipSourceExpectedStateV1::PristineAbsent)
     }
 
     pub fn control_relationship_source(

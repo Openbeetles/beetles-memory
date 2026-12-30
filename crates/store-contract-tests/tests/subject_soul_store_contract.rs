@@ -1100,10 +1100,14 @@ fn sqlite_read_and_maintenance_reject_orphan_subject_soul_address() {
 
     {
         let tamper = support::open_store(config.clone()).expect("open sqlite for tamper");
+        let orphan_key = format!(
+            "{}lay:orphan-self-model",
+            bm_core::memory::subject_soul_owner_prefix(&space, &subject, &soul)
+        );
         tamper
             .tamper_json_document_for_nonproduction_harness(
                 "self_model",
-                "space:test/subject:agent-a/soul:soul-a/generation:1/self-model",
+                &orphan_key,
                 json!({"memory_space_id":space,"subject_id":subject,"soul_id":soul,"generation":1,"body":"orphan Subject Soul material"}),
             )
             .expect("inject orphan through nonproduction tamper helper");

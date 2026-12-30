@@ -243,6 +243,7 @@ class AntiHallucinationGateTests(unittest.TestCase):
             symbols = [
                 "metered_vfs",
                 "StoreOpenClosureCertificate",
+                "closure_certificate_digest",
                 "MemoryMutationAuditRecord",
                 "MEMORY_MUTATION_AUDIT_NAMESPACE",
                 "validate_pair_with_audit",
@@ -270,6 +271,35 @@ class AntiHallucinationGateTests(unittest.TestCase):
             self.assertEqual(len(errs), len(symbols))
             for sym in symbols:
                 self.assertTrue(any(sym in e for e in errs), f"missing regression catch for {sym}")
+
+    def test_no_unbounded_hotpath_namespace_scans_catches_empty_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_repo(root)
+            target = root / "crates/sdk/src/runtime/soul_store/read_snapshot.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text(
+                'pub fn clean(snap: &S, p: &str) { let _ = snap.list_json_prefix("ns", p); }\n'
+                '#[cfg(test)]\n'
+                'mod tests {\n'
+                '    fn ok_in_test(snap: &S) { let _ = snap.list_json_prefix("ns", ""); }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(gate.check_no_unbounded_hotpath_namespace_scans(root), [])
+            target.write_text(
+                'pub fn bad(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
+            pristine = root / "crates/sdk/src/runtime/soul_store/pristine_verify.rs"
+            pristine.write_text(
+                'pub fn bad2(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
+            errs = gate.check_no_unbounded_hotpath_namespace_scans(root)
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("read_snapshot.rs:1" in e for e in errs))
+            self.assertTrue(any("pristine_verify.rs:1" in e for e in errs))
 
 
 class CargoTestNonemptyTests(unittest.TestCase):

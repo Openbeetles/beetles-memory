@@ -25,13 +25,8 @@ impl MemoryRuntime {
         let current = &base.verified;
         let _immutable_read_digest = &current.snapshot_state_digest;
         let (basis, snapshot) = match &current.outcome {
-            SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-                closure_certificate_digest,
-                ..
-            } => (
-                SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-                    closure_certificate_digest: closure_certificate_digest.clone(),
-                },
+            SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. } => (
+                SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded,
                 None,
             ),
             SubjectSoulReadOutcomeV1::Verified { view }
@@ -939,19 +934,11 @@ impl MemoryRuntime {
             ));
         }
         let store = &self.config.store_platform;
-        let closure_certificate_digest = store
+        store
             .soul_store()
             .verify_pristine_absent_relationship(&self.config.memory_space_id, relationship_id)
-            .map_err(|_| {
-                relationship_source_sdk_error(
-                    operation,
-                    RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                    SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                )
-            })?;
-        Ok(RelationshipSourceExpectedStateV1::PristineAbsent {
-            closure_certificate_digest,
-        })
+            .map_err(|error| map_relationship_source_store_failure(operation, error))?;
+        Ok(RelationshipSourceExpectedStateV1::PristineAbsent)
     }
 
     /// Applies one typed relationship-source mutation through Core planning and

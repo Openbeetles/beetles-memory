@@ -2,13 +2,14 @@
 //! operation result contracts for Subject Soul & Relationship Source governance on `MemoryStorage`.
 
 use bm_core::memory::{
-    canonical_relationship_source_revision_ref_v1, normalize_private_garden_doc_path,
-    scoped_governed_evidence_document_key, ConversationKey, MemoryMutationBusinessResult,
-    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    PerceptionSourceKey, RelationshipSourceControlOutcomeV1, RelationshipSourceControlReportV1,
-    SubjectSoulLifecycleStateV1, SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1,
-    SubjectSoulOwnedDocumentV1, SubjectSoulOwnerV1, SubjectSoulSourceRefV1, TranscriptTurnHeader,
-    SUBJECT_SOUL_SCHEMA_VERSION,
+    canonical_relationship_source_revision_ref_v1, hash_soul_key_domain_hex32,
+    normalize_private_garden_doc_path, relationship_source_owner_prefix,
+    relationship_source_space_prefix, scoped_governed_evidence_document_key,
+    subject_soul_owner_prefix, subject_soul_subject_prefix, ConversationKey,
+    MemoryMutationBusinessResult, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
+    MemoryMutationReceipt, PerceptionSourceKey, SubjectSoulLifecycleStateV1,
+    SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1, SubjectSoulOwnedDocumentV1,
+    SubjectSoulOwnerV1, SubjectSoulSourceRefV1, TranscriptTurnHeader, SUBJECT_SOUL_SCHEMA_VERSION,
 };
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -81,12 +82,39 @@ pub(crate) fn canonical_scoped_store_key(domain: &str, components: &[&str]) -> R
     Ok(format!("scope:sha256:{:x}", hasher.finalize()))
 }
 
+fn soul_subkey(
+    domain: &[u8],
+    space: &str,
+    subject: &str,
+    soul: &str,
+    kind: &str,
+    extra: &[&[u8]],
+    stage: &'static str,
+) -> Result<String> {
+    let (space, subject, soul) = (
+        require_nonempty_component(space, stage)?,
+        require_nonempty_component(subject, stage)?,
+        require_nonempty_component(soul, stage)?,
+    );
+    let mut parts: Vec<&[u8]> = vec![space.as_bytes(), subject.as_bytes(), soul.as_bytes()];
+    parts.extend_from_slice(extra);
+    let prefix = subject_soul_owner_prefix(space, subject, soul);
+    let tag = hash_soul_key_domain_hex32(domain, &parts);
+    Ok(format!("{prefix}{kind}:{tag}"))
+}
+
 pub(crate) fn subject_soul_scope_key(
     memory_space_id: &str,
     subject_id: &str,
     soul_id: &str,
 ) -> Result<String> {
-    canonical_scoped_store_key("subject-soul", &[memory_space_id, subject_id, soul_id])
+    let space = require_nonempty_component(memory_space_id, "subject_soul_scope_key")?;
+    let subject = require_nonempty_component(subject_id, "subject_soul_scope_key")?;
+    let soul = require_nonempty_component(soul_id, "subject_soul_scope_key")?;
+    Ok(format!(
+        "{}root",
+        subject_soul_owner_prefix(space, subject, soul)
+    ))
 }
 
 pub(crate) fn subject_soul_revision_material_key(
@@ -102,15 +130,15 @@ pub(crate) fn subject_soul_revision_material_key(
             "generation and revision must be >= 1",
         ));
     }
-    canonical_scoped_store_key(
-        "subject-soul-material",
-        &[
-            memory_space_id,
-            subject_id,
-            soul_id,
-            &generation.to_string(),
-            &revision.to_string(),
-        ],
+    let (gen_text, rev_text) = (generation.to_string(), revision.to_string());
+    soul_subkey(
+        b"subject-soul-material",
+        memory_space_id,
+        subject_id,
+        soul_id,
+        "mat",
+        &[gen_text.as_bytes(), rev_text.as_bytes()],
+        "subject_soul_revision_material_key",
     )
 }
 
@@ -126,14 +154,15 @@ pub(crate) fn subject_soul_generation_tombstone_key(
             "generation must be >= 1",
         ));
     }
-    canonical_scoped_store_key(
-        "subject-soul-tombstone",
-        &[
-            memory_space_id,
-            subject_id,
-            soul_id,
-            &generation.to_string(),
-        ],
+    let gen_text = generation.to_string();
+    soul_subkey(
+        b"subject-soul-tombstone",
+        memory_space_id,
+        subject_id,
+        soul_id,
+        "tomb",
+        &[gen_text.as_bytes()],
+        "subject_soul_generation_tombstone_key",
     )
 }
 
@@ -150,23 +179,62 @@ pub(crate) fn subject_soul_relationship_projection_key(
             "generation must be >= 1",
         ));
     }
-    canonical_scoped_store_key(
-        "subject-soul-relationship-projection",
-        &[
-            memory_space_id,
-            subject_id,
-            soul_id,
-            relationship_id,
-            &generation.to_string(),
-        ],
+    let rel =
+        require_nonempty_component(relationship_id, "subject_soul_relationship_projection_key")?;
+    let gen_text = generation.to_string();
+    soul_subkey(
+        b"subject-soul-relationship-projection",
+        memory_space_id,
+        subject_id,
+        soul_id,
+        "rel",
+        &[rel.as_bytes(), gen_text.as_bytes()],
+        "subject_soul_relationship_projection_key",
     )
+}
+
+pub(crate) fn subject_soul_operation_result_key(
+    identity: &MemoryMutationOperationIdentity,
+) -> Result<String> {
+    let space = require_nonempty_component(
+        identity.memory_space_id(),
+        "subject_soul_operation_result_key",
+    )?;
+    let subject = require_nonempty_component(
+        identity.mounted_subject_id(),
+        "subject_soul_operation_result_key",
+    )?;
+    Ok(format!(
+        "{}op:{}",
+        subject_soul_subject_prefix(space, subject),
+        identity.storage_key()
+    ))
 }
 
 pub(crate) fn relationship_source_scope_key(
     memory_space_id: &str,
     relationship_id: &str,
 ) -> Result<String> {
-    canonical_scoped_store_key("relationship-source", &[memory_space_id, relationship_id])
+    let space = require_nonempty_component(memory_space_id, "relationship_source_scope_key")?;
+    let rel = require_nonempty_component(relationship_id, "relationship_source_scope_key")?;
+    Ok(format!(
+        "{}root",
+        relationship_source_owner_prefix(space, rel)
+    ))
+}
+
+pub(crate) fn relationship_source_operation_result_key(
+    identity: &MemoryMutationOperationIdentity,
+) -> Result<String> {
+    let space = require_nonempty_component(
+        identity.memory_space_id(),
+        "relationship_source_operation_result_key",
+    )?;
+    Ok(format!(
+        "{}op:{}",
+        relationship_source_space_prefix(space),
+        identity.storage_key()
+    ))
 }
 
 pub(crate) fn relationship_source_revision_key(
@@ -185,9 +253,23 @@ fn layer_address(
     ns: &str,
     locator: &str,
 ) -> Result<String> {
-    let scope =
-        canonical_scoped_store_key("subject-soul-layer", &[space, subject, soul, ns, locator])?;
-    Ok(format!("{scope}:{locator}"))
+    let space = require_nonempty_component(space, "subject_soul_layer_key")?;
+    let subject = require_nonempty_component(subject, "subject_soul_layer_key")?;
+    let soul = require_nonempty_component(soul, "subject_soul_layer_key")?;
+    let ns = require_nonempty_component(ns, "subject_soul_layer_key")?;
+    let locator = require_nonempty_component(locator, "subject_soul_layer_key")?;
+    let owner_prefix = subject_soul_owner_prefix(space, subject, soul);
+    let tag = hash_soul_key_domain_hex32(
+        b"subject-soul-layer",
+        &[
+            space.as_bytes(),
+            subject.as_bytes(),
+            soul.as_bytes(),
+            ns.as_bytes(),
+            locator.as_bytes(),
+        ],
+    );
+    Ok(format!("{owner_prefix}lay:{tag}:{locator}"))
 }
 
 /// Opaque hashed physical key for any non-Core/non-Ledger `SubjectGlobalSoul` layer document.
@@ -569,71 +651,7 @@ impl SubjectSoulDurableOperationResultV1 {
     }
 }
 
-/// Durable operation result persisted in `relationship_source_operation_results`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RelationshipSourceDurableOperationResultV1 {
-    pub(crate) schema_version: u32,
-    pub(crate) identity: MemoryMutationOperationIdentity,
-    pub(crate) relationship_id: String,
-    pub(crate) committed_report: RelationshipSourceControlReportV1,
-    pub(crate) content_digest: String,
-}
-
-impl RelationshipSourceDurableOperationResultV1 {
-    pub(crate) fn new(
-        identity: MemoryMutationOperationIdentity,
-        relationship_id: impl Into<String>,
-        committed_report: RelationshipSourceControlReportV1,
-    ) -> Result<Self> {
-        let mut result = Self {
-            schema_version: SUBJECT_SOUL_SCHEMA_VERSION,
-            identity,
-            relationship_id: relationship_id.into(),
-            committed_report,
-            content_digest: String::new(),
-        };
-        result.content_digest = result.canonical_content_digest()?;
-        result.validate_contract()?;
-        Ok(result)
-    }
-
-    pub(crate) fn validate_contract(&self) -> Result<()> {
-        self.identity.validate_contract()?;
-        self.committed_report.validate_contract().map_err(|error| {
-            Error::config("relationship_source_operation_result", error.to_string())
-        })?;
-        if self.schema_version != SUBJECT_SOUL_SCHEMA_VERSION
-            || self.relationship_id.trim().is_empty()
-            || self.identity.operation_kind() != MemoryMutationOperationKind::RelationshipControl
-            || self.committed_report.outcome != RelationshipSourceControlOutcomeV1::Committed
-            || self.committed_report.replayed
-            || !is_lower_hex_64(&self.content_digest)
-            || self.canonical_content_digest()? != self.content_digest
-        {
-            return Err(Error::config(
-                "relationship_source_operation_result",
-                "durable relationship operation result is non-canonical",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn canonical_content_digest(&self) -> Result<String> {
-        let mut canonical = self.clone();
-        canonical.content_digest.clear();
-        let encoded = bm_core::compact_runtime::json::to_vec(&canonical).map_err(|error| {
-            Error::config("relationship_source_operation_result", error.to_string())
-        })?;
-        let mut hasher = Sha256::new();
-        hash_field(
-            &mut hasher,
-            b"relationship_source_durable_operation_result_v1",
-        );
-        hash_field(&mut hasher, &encoded);
-        Ok(format!("{:x}", hasher.finalize()))
-    }
-}
+pub(crate) use crate::runtime::soul_store::relationship_write::RelationshipSourceDurableOperationResultV1;
 
 /// Opaque visual withdrawal effect digest concealing private Soul addresses on replay.
 pub(crate) fn visual_owner_effect_digest(

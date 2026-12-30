@@ -34,19 +34,14 @@ pub fn plan_subject_soul_generation_layer_delta_v1(
         ));
     }
     let (expected_state, mut post_head, mut post_manifest, next_manifest_revision) = match basis {
-        SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded {
-            closure_certificate_digest,
-        } => {
-            validate_digest(closure_certificate_digest, "closure_certificate_digest")?;
+        SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded => {
             source_lineage::validate_layer_review_admission(
                 owner,
                 &SubjectSoulSourceReviewStateV1::empty(),
                 intent,
             )?;
             (
-                SubjectSoulExpectedStateV1::PristineAbsent {
-                    closure_certificate_digest: closure_certificate_digest.clone(),
-                },
+                SubjectSoulExpectedStateV1::PristineAbsent,
                 SubjectSoulLifecycleHeadV1 {
                     schema_version: SUBJECT_SOUL_SCHEMA_VERSION,
                     memory_space_id: owner.memory_space_id.clone(),
@@ -309,11 +304,9 @@ pub(super) fn subject_soul_generation_basis_from_autonomous_basis(
     basis: &SubjectSoulSelfAuthoredRevisionBasisV1,
 ) -> SubjectSoulGenerationLayerBasisV1 {
     match basis {
-        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-            closure_certificate_digest,
-        } => SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded {
-            closure_certificate_digest: closure_certificate_digest.clone(),
-        },
+        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded => {
+            SubjectSoulGenerationLayerBasisV1::ImplicitUnseeded
+        }
         SubjectSoulSelfAuthoredRevisionBasisV1::Verified { snapshot } => {
             SubjectSoulGenerationLayerBasisV1::Verified {
                 snapshot: snapshot.clone(),
@@ -881,7 +874,6 @@ pub enum SubjectSoulReadOutcomeV1 {
         subject_id: String,
         soul_id: String,
         generation: u64,
-        closure_certificate_digest: String,
     },
     Verified {
         view: Box<VerifiedSubjectSoulReadViewV1>,
@@ -902,7 +894,6 @@ impl SubjectSoulReadOutcomeV1 {
                 subject_id,
                 soul_id,
                 generation,
-                closure_certificate_digest,
             } => {
                 validate_component(memory_space_id, "memory_space_id")?;
                 validate_component(subject_id, "subject_id")?;
@@ -912,7 +903,7 @@ impl SubjectSoulReadOutcomeV1 {
                         "implicit unseeded is exactly generation one",
                     ));
                 }
-                validate_digest(closure_certificate_digest, "closure_certificate_digest")
+                Ok(())
             }
             Self::Verified { view } => view.validate_contract(),
             Self::TerminatedGeneration {
@@ -1567,27 +1558,6 @@ impl RelationshipSourceScopeManifestV1 {
     }
 }
 
-pub fn canonical_relationship_source_revision_ref_v1(
-    memory_space_id: &str,
-    relationship_id: &str,
-    revision: u64,
-) -> RelationshipSourceControlResultV1<String> {
-    relationship_component(memory_space_id, "memory_space_id")?;
-    relationship_component(relationship_id, "relationship_id")?;
-    if revision == 0 {
-        return Err(RelationshipSourceControlContractErrorV1::new(
-            RelationshipSourceControlErrorKeyV1::RevisionConflict,
-            "relationship source revision reference must be positive",
-        ));
-    }
-    let mut hasher = Sha256::new();
-    hash_relationship_ref_field(&mut hasher, b"relationship-source-revision");
-    hash_relationship_ref_field(&mut hasher, memory_space_id.as_bytes());
-    hash_relationship_ref_field(&mut hasher, relationship_id.as_bytes());
-    hash_relationship_ref_field(&mut hasher, revision.to_string().as_bytes());
-    Ok(format!("scope:sha256:{:x}", hasher.finalize()))
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationshipSourceControlErrorKeyV1 {
@@ -1684,9 +1654,7 @@ impl RelationshipSourceControlAuthorityV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "expected", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RelationshipSourceExpectedStateV1 {
-    PristineAbsent {
-        closure_certificate_digest: String,
-    },
+    PristineAbsent,
     Exact {
         revision: u64,
         state: RelationshipSourceStateV1,
@@ -1698,9 +1666,7 @@ pub enum RelationshipSourceExpectedStateV1 {
 impl RelationshipSourceExpectedStateV1 {
     pub fn validate_contract(&self) -> RelationshipSourceControlResultV1<()> {
         match self {
-            Self::PristineAbsent {
-                closure_certificate_digest,
-            } => relationship_digest(closure_certificate_digest, "closure_certificate_digest"),
+            Self::PristineAbsent => Ok(()),
             Self::Exact {
                 revision,
                 source_digest,

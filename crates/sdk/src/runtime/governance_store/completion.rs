@@ -254,11 +254,14 @@ impl GovernanceStore {
         stage: &'static str,
     ) -> Result<SubjectSoulStoreMutationOutcome> {
         let receipt_key = soul_plan.identity.storage_key();
+        let op_result_key = crate::runtime::soul_store::keys::subject_soul_operation_result_key(
+            &soul_plan.identity,
+        )?;
         let canonical_tx_id = canonical_sha256_tx_id(tx_id);
         let (receipt_val, result_val) = self.storage().with_snapshot(|snap| {
             Ok((
                 snap.get_json(MEMORY_MUTATION_RECEIPT_NAMESPACE, &receipt_key)?,
-                snap.get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &receipt_key)?,
+                snap.get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &op_result_key)?,
             ))
         })?;
         let receipt: MemoryMutationReceipt = bm_core::compact_runtime::json::from_value(

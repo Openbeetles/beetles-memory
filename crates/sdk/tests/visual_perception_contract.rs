@@ -2801,11 +2801,19 @@ fn withdraw_persona_source(forbid: bool) {
         .unwrap()
         .json
         .contains_key("soul_turn_persona_evidence"));
+    let op_result_key = format!(
+        "{}op:{}",
+        bm_core::memory::subject_soul_subject_prefix(
+            first.receipt.identity.memory_space_id(),
+            first.receipt.identity.mounted_subject_id(),
+        ),
+        first.receipt.audit_record_id,
+    );
     store
         .replay_harness()
         .delete_json_document_for_nonproduction_harness(
             "subject_soul_operation_results",
-            &first.receipt.audit_record_id,
+            &op_result_key,
         )
         .unwrap();
     assert_eq!(

@@ -30,9 +30,7 @@ fn fixture_for(
             subject_id: "agent-a".into(),
             soul_id: "soul-a".into(),
         },
-        basis: SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: "a".repeat(64),
-        },
+        basis: SubjectSoulExpectedStateV1::PristineAbsent,
     };
     let delta = CanonicalTurnDelta {
         turn_id: turn_id.into(),

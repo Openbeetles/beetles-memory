@@ -55,29 +55,14 @@ impl MemoryRuntime {
         }
 
         let previous = match &intent.expected_state {
-            RelationshipSourceExpectedStateV1::PristineAbsent {
-                closure_certificate_digest,
-            } => {
-                let current_digest = store
+            RelationshipSourceExpectedStateV1::PristineAbsent => {
+                store
                     .soul_store()
                     .verify_pristine_absent_relationship(
                         &intent.memory_space_id,
                         &intent.relationship_id,
                     )
-                    .map_err(|_| {
-                        relationship_source_sdk_error(
-                            operation,
-                            RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                            SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                        )
-                    })?;
-                if closure_certificate_digest != &current_digest {
-                    return Err(relationship_source_sdk_error(
-                        operation,
-                        RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                        SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                    ));
-                }
+                    .map_err(|error| map_relationship_source_store_failure(operation, error))?;
                 None
             }
             RelationshipSourceExpectedStateV1::Exact {

@@ -116,7 +116,6 @@ impl SdkTranscriptLifecycleHooks {
                 soul_id,
             };
             let current = read_subject_soul_in_snapshot(
-                &self.storage,
                 snap,
                 &owner.memory_space_id,
                 &owner.soul_id,

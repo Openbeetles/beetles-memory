@@ -32,7 +32,6 @@ use super::{current_unix_secs, RecallReadMetrics, LONG_TERM_VERSION_SCOPE_MANIFE
 pub(crate) type RecallJsonRead = ((String, String), Option<serde_json::Value>);
 
 pub(crate) struct RecallReadContext<'a> {
-    storage: &'a MemoryStorage,
     pub(super) snap: &'a dyn StorageSnapshot,
     capacity: StoreCapacityBudget,
     finalized: bool,
@@ -69,12 +68,11 @@ pub(crate) struct RecallReadContext<'a> {
 
 impl<'a> RecallReadContext<'a> {
     pub(crate) fn new(
-        storage: &'a MemoryStorage,
+        _storage: &'a MemoryStorage,
         snap: &'a dyn StorageSnapshot,
         capacity: StoreCapacityBudget,
     ) -> Self {
         Self {
-            storage,
             snap,
             capacity,
             finalized: false,
@@ -494,7 +492,6 @@ impl<'a> RecallReadContext<'a> {
             .validate_for_admission(current_unix_secs())
             .map_err(SubjectSoulStoreFailure::from_store)?;
         read_subject_soul_in_snapshot(
-            self.storage,
             self.snap,
             memory_space_id,
             soul_id,

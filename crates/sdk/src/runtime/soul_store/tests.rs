@@ -154,13 +154,10 @@ fn run_full_soul_parity(storage: MemoryStorage) {
             &budget,
         )
         .unwrap();
-    let cert_digest = match &pristine.outcome {
-        SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-            closure_certificate_digest,
-            ..
-        } => closure_certificate_digest.clone(),
-        other => panic!("expected ImplicitUnseeded, got {other:?}"),
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let adm = pristine.turn_source_admission().unwrap().unwrap();
     assert_eq!(
         adm.purpose,
@@ -168,9 +165,7 @@ fn run_full_soul_parity(storage: MemoryStorage) {
     );
 
     // 2. Provision Founding under WritePrivilege::SoulGovernance.
-    let expected_pristine = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: cert_digest.clone(),
-    };
+    let expected_pristine = SubjectSoulExpectedStateV1::PristineAbsent;
     let mat1_key = subject_soul_revision_material_key(
         &owner.memory_space_id,
         &owner.subject_id,
@@ -463,9 +458,7 @@ fn run_full_soul_parity(storage: MemoryStorage) {
         relationship_id: rel_id.to_string(),
         mounted_subject_id: owner.subject_id.clone(),
         counterparty_subject_ids: vec!["subject:human:owner".to_string()],
-        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: cert_digest.clone(),
-        },
+        expected_state: RelationshipSourceExpectedStateV1::PristineAbsent,
         authority: RelationshipSourceControlAuthorityV1::HumanUser {
             actor_subject_id: "subject:human:owner".to_string(),
         },

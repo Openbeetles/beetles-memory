@@ -2204,13 +2204,10 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
             &budget,
         )
         .unwrap();
-    let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-        closure_certificate_digest,
-        ..
-    } = pristine.outcome
-    else {
-        panic!("expected ImplicitUnseeded");
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let sel_auth = ProceduralSelectionAuthority::fresh(space, now + 2).unwrap();
     p.storage()
         .commit(
@@ -2256,9 +2253,7 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
         soul_source_admission: Some(SoulTurnSourceAdmissionV1 {
             purpose: SoulTurnSourcePurposeV1::Growth,
             owner: owner.clone(),
-            basis: SubjectSoulExpectedStateV1::PristineAbsent {
-                closure_certificate_digest: closure_certificate_digest.clone(),
-            },
+            basis: SubjectSoulExpectedStateV1::PristineAbsent,
         }),
         schema_version: PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
         receipt_ref: String::new(),
@@ -2335,9 +2330,7 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
         soul_source_admission: Some(SoulTurnSourceAdmissionV1 {
             purpose: SoulTurnSourcePurposeV1::Growth,
             owner: owner.clone(),
-            basis: SubjectSoulExpectedStateV1::PristineAbsent {
-                closure_certificate_digest: closure_certificate_digest.clone(),
-            },
+            basis: SubjectSoulExpectedStateV1::PristineAbsent,
         }),
         schema_version: PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
         receipt_ref: String::new(),
@@ -2466,14 +2459,8 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
     let merged_vis =
         merge_subject_soul_source_lineage_v1(&owner, [&[tx2_src, vis_src][..]]).unwrap();
 
-    let (primary_mat2_key, primary_manifest_before) = seed_soul_with_visual_revision(
-        &p,
-        &owner,
-        &closure_certificate_digest,
-        &merged_vis,
-        Some(&tx1_src),
-        now + 4,
-    );
+    let (primary_mat2_key, primary_manifest_before) =
+        seed_soul_with_visual_revision(&p, &owner, &merged_vis, Some(&tx1_src), now + 4);
     let sibling_owner = SubjectSoulOwnerV1 {
         memory_space_id: space.into(),
         subject_id: subject.into(),
@@ -2492,16 +2479,13 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
             &budget,
         )
         .unwrap();
-    let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-        closure_certificate_digest: sib_cert,
-        ..
-    } = sib_pristine.outcome
-    else {
-        panic!("expected sibling ImplicitUnseeded");
-    };
+    assert!(matches!(
+        sib_pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let sib_scope_key = subject_soul_scope_key(space, subject, &sibling_owner.soul_id).unwrap();
     let (sib_mat2_key, sib_manifest_before) =
-        seed_soul_with_visual_revision(&p, &sibling_owner, &sib_cert, &merged_vis, None, now + 4);
+        seed_soul_with_visual_revision(&p, &sibling_owner, &merged_vis, None, now + 4);
 
     // Explicitly verify BOTH Souls have live SoulRevision + SoulRoot edges BEFORE withdrawal.
     let root_before: bm_core::memory::PerceptionSourceDependentsRootV1 = serde_json::from_value(
@@ -2621,7 +2605,6 @@ fn transcript_withdrawal_updating_soul_with_visual_perception_keeps_perception_g
 fn seed_soul_with_visual_revision(
     p: &ScopedStoragePlatform,
     owner: &bm_core::memory::SubjectSoulOwnerV1,
-    closure_certificate_digest: &str,
     visual_lineage: &[bm_core::memory::SubjectSoulSourceRefV1],
     layer_tx_source: Option<&bm_core::memory::SubjectSoulSourceRefV1>,
     ts: u64,
@@ -2693,9 +2676,7 @@ fn seed_soul_with_visual_revision(
             ),
             source_asserted_at: Some(ts),
         },
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: closure_certificate_digest.into(),
-        },
+        &SubjectSoulExpectedStateV1::PristineAbsent,
         Some(&SubjectSoulRevisionAddressBindingsV1 {
             material: SubjectSoulManifestAddressV1 {
                 namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.into(),
@@ -3697,9 +3678,19 @@ fn s4c2a_red_team_regressions_blob_keys_soul_orphans_and_sqlite_lease() {
 
     // 2. Orphan doc in one of the 6 newly covered SubjectGlobalSoul namespaces (`private_garden`)
     //    must fail closed on BOTH read_verified_subject_soul AND SdkDomainMaintenanceHook::verify_domain.
+    let orphan_pg_key = crate::runtime::soul_store::keys::soul_layer_key(
+        &bm_core::memory::SubjectSoulOwnerV1 {
+            memory_space_id: "space:pg".into(),
+            subject_id: "u1".into(),
+            soul_id: "soul:u1".into(),
+        },
+        "private_garden",
+        "notes/orphan.md",
+    )
+    .unwrap();
     p.tamper_json_document_for_nonproduction_harness(
         "private_garden",
-        "space:pg/subject:u1/soul:soul:u1/orphan",
+        &orphan_pg_key,
         json!({
             "memory_space_id": "space:pg",
             "subject_id": "u1",

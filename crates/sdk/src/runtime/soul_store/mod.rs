@@ -4,9 +4,11 @@
 //! storage primitives and privilege enforcement.
 
 pub(crate) mod keys;
+pub(crate) mod pristine_verify;
 pub(crate) mod read;
 pub(crate) mod read_snapshot;
 pub(crate) mod read_verify;
+pub(crate) mod relationship_write;
 pub(crate) mod withdrawal;
 pub(crate) mod write;
 pub(crate) mod write_validate;
@@ -167,64 +169,50 @@ impl SoulStore {
         &self.storage
     }
 
-    /// Verifies in a single snapshot that no head, manifest, or tombstone exists for `soul_id`,
-    /// returning a deterministic pristine-absent basis digest.
+    /// Verifies in a single snapshot that no head, manifest, layer, material, tombstone,
+    /// projection, or operation result exists for `soul_id`.
     pub(crate) fn verify_pristine_absent_soul(
         &self,
         memory_space_id: &str,
         subject_id: &str,
         soul_id: &str,
-    ) -> bm_core::Result<String> {
-        let root_key = keys::subject_soul_scope_key(memory_space_id, subject_id, soul_id)?;
-        self.storage.with_snapshot(|snap| {
-            for ns in [
-                keys::SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-                keys::SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
-                keys::SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
-            ] {
-                if snap.get_json(ns, &root_key)?.is_some() {
-                    return Err(Error::conflict(
-                        "soul_pristine_absent",
-                        format!("existing subject soul state found in {ns} for {soul_id}"),
-                    ));
-                }
-            }
-            Ok(deterministic_closure_certificate_digest(
-                &self.storage,
-                memory_space_id,
-                subject_id,
-                soul_id,
-            ))
-        })
+    ) -> std::result::Result<(), SubjectSoulStoreFailure> {
+        let mut out: Option<std::result::Result<(), SubjectSoulStoreFailure>> = None;
+        self.storage
+            .with_snapshot(|snap| {
+                out = Some(pristine_verify::verify_pristine_absent_soul_in_snapshot(
+                    snap,
+                    memory_space_id,
+                    subject_id,
+                    soul_id,
+                ));
+                Ok(())
+            })
+            .map_err(SubjectSoulStoreFailure::from_store)?;
+        out.expect("snapshot closure evaluated pristine soul verification")
     }
 
-    /// Verifies in a single snapshot that no relationship source manifest exists for `relationship_id`.
+    /// Verifies in a single snapshot that no relationship source root, revision, or operation
+    /// result exists for `relationship_id`.
     pub(crate) fn verify_pristine_absent_relationship(
         &self,
         memory_space_id: &str,
         relationship_id: &str,
-    ) -> bm_core::Result<String> {
-        let scope_key = keys::relationship_source_scope_key(memory_space_id, relationship_id)?;
-        self.storage.with_snapshot(|snap| {
-            if snap
-                .get_json(
-                    keys::RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
-                    &scope_key,
-                )?
-                .is_some()
-            {
-                return Err(Error::conflict(
-                    "relationship_pristine_absent",
-                    format!("existing relationship source manifest found for {relationship_id}"),
-                ));
-            }
-            Ok(deterministic_closure_certificate_digest(
-                &self.storage,
-                memory_space_id,
-                "relationship",
-                relationship_id,
-            ))
-        })
+    ) -> std::result::Result<(), SubjectSoulStoreFailure> {
+        let mut out: Option<std::result::Result<(), SubjectSoulStoreFailure>> = None;
+        self.storage
+            .with_snapshot(|snap| {
+                out = Some(
+                    pristine_verify::verify_pristine_absent_relationship_in_snapshot(
+                        snap,
+                        memory_space_id,
+                        relationship_id,
+                    ),
+                );
+                Ok(())
+            })
+            .map_err(SubjectSoulStoreFailure::from_store)?;
+        out.expect("snapshot closure evaluated pristine relationship verification")
     }
 }
 
@@ -233,27 +221,6 @@ pub(crate) fn current_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-/// Deterministic 64-hex digest identifying a pristine-absent read basis (actual absence is
-/// enforced via `Precondition::JsonAbsent` at commit time).
-pub(crate) fn deterministic_closure_certificate_digest(
-    storage: &MemoryStorage,
-    memory_space_id: &str,
-    subject_id: &str,
-    soul_id: &str,
-) -> String {
-    let mut hasher = Sha256::new();
-    keys::hash_field(&mut hasher, b"bm.soul.pristine_basis.v1");
-    if let Some(store_id) = storage.open_report().physical_store_id() {
-        keys::hash_field(&mut hasher, &store_id);
-    } else {
-        keys::hash_field(&mut hasher, storage.open_report().backend.as_bytes());
-    }
-    keys::hash_field(&mut hasher, memory_space_id.as_bytes());
-    keys::hash_field(&mut hasher, subject_id.as_bytes());
-    keys::hash_field(&mut hasher, soul_id.as_bytes());
-    format!("{:x}", hasher.finalize())
 }
 
 /// Lightweight 64-hex state digest computed from snapshot generation and read documents.

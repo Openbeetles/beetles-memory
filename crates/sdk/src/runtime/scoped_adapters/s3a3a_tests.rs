@@ -265,18 +265,13 @@ fn gap1_commit_subject_soul_mutation_governed_routes_cross_plane_and_replays() {
             &budget,
         )
         .unwrap();
-    let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-        closure_certificate_digest,
-        ..
-    } = pristine.outcome
-    else {
-        panic!("expected ImplicitUnseeded");
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let scope_key = subject_soul_scope_key(&space, &subject, soul_id).unwrap();
     let mat_key = subject_soul_revision_material_key(&space, &subject, soul_id, 1, 1).unwrap();
-    let expected_state = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest,
-    };
+    let expected_state = SubjectSoulExpectedStateV1::PristineAbsent;
     let SubjectSoulProvisionPlanV1::Commit {
         head,
         manifest,
@@ -1341,11 +1336,11 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
             ),
             source_asserted_at: Some(now),
         },
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: p
-                .soul_store()
+        &{
+            p.soul_store()
                 .verify_pristine_absent_soul(&space, &subject, "soul-r3")
-                .unwrap(),
+                .unwrap();
+            SubjectSoulExpectedStateV1::PristineAbsent
         },
         Some(&SubjectSoulRevisionAddressBindingsV1 {
             material: SubjectSoulManifestAddressV1 {

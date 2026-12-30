@@ -21,6 +21,7 @@ use crate::runtime::soul_store::keys::{
     SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE, SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
     SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE, TURN_PERSONA_EVIDENCE_NAMESPACE,
 };
+use crate::runtime::soul_store::pristine_verify::verify_unseeded_soul_has_no_orphans_in_snapshot;
 use crate::runtime::soul_store::read::{
     decode_value, hydrate_relationship, SubjectSoulVerifiedStoreRead,
 };
@@ -28,18 +29,13 @@ use crate::runtime::soul_store::read_verify::{
     validate_perception_soul_transcript_binding, verify_live_source, verify_manifest_entry,
     verify_turn_persona_evidence,
 };
-use crate::runtime::soul_store::{
-    compute_snapshot_state_digest, deterministic_closure_certificate_digest,
-    SubjectSoulStoreFailure,
-};
+use crate::runtime::soul_store::{compute_snapshot_state_digest, SubjectSoulStoreFailure};
 use crate::storage::backend::StorageSnapshot;
 use crate::storage::schema::{
     CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
 };
-use crate::storage::MemoryStorage;
 
 pub(crate) fn read_subject_soul_in_snapshot(
-    storage: &MemoryStorage,
     snap: &dyn StorageSnapshot,
     memory_space_id: &str,
     soul_id: &str,
@@ -69,29 +65,12 @@ pub(crate) fn read_subject_soul_in_snapshot(
                     "exact Soul selector cannot read pristine absent Soul",
                 ));
             }
-            let extra = [
-                SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
-                SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
-                SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
-            ];
-            let str_eq = |v: &Value, f, e| v.get(f).and_then(Value::as_str) == Some(e);
-            for ns in
-                crate::runtime::soul_store::keys::subject_global_soul_namespaces().chain(extra)
-            {
-                let rows = snap
-                    .list_json_prefix(ns, "")
-                    .map_err(SubjectSoulStoreFailure::from_store)?;
-                if rows.iter().any(|(k, v)| {
-                    k.starts_with(&scope_key)
-                        || (str_eq(v, "memory_space_id", memory_space_id)
-                            && str_eq(v, "subject_id", &request.target_subject_id)
-                            && str_eq(v, "soul_id", soul_id))
-                }) {
-                    return Err(SubjectSoulStoreFailure::repair(
-                        "orphan subject soul document detected for unseeded owner",
-                    ));
-                }
-            }
+            verify_unseeded_soul_has_no_orphans_in_snapshot(
+                snap,
+                memory_space_id,
+                &request.target_subject_id,
+                soul_id,
+            )?;
             if let Some(rid) = relationship_id {
                 hydrate_relationship(
                     snap,
@@ -104,12 +83,6 @@ pub(crate) fn read_subject_soul_in_snapshot(
                     &mut rel_manifests,
                 )?;
             }
-            let cert = deterministic_closure_certificate_digest(
-                storage,
-                memory_space_id,
-                &request.target_subject_id,
-                soul_id,
-            );
             let digest = compute_snapshot_state_digest(gen, &closure_map);
             Ok(SubjectSoulVerifiedStoreRead {
                 outcome: SubjectSoulReadOutcomeV1::ImplicitUnseeded {
@@ -117,7 +90,6 @@ pub(crate) fn read_subject_soul_in_snapshot(
                     subject_id: request.target_subject_id.clone(),
                     soul_id: soul_id.to_string(),
                     generation: 1,
-                    closure_certificate_digest: cert,
                 },
                 head: None,
                 manifest: None,

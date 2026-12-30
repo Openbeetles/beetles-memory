@@ -1020,19 +1020,11 @@ impl MemoryRuntime {
                 Some((identity, intent_digest, runtime_budget))
             }
         };
-        let closure_certificate_digest = store
+        store
             .soul_store()
             .verify_pristine_absent_soul(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)
-            .map_err(|_| {
-                subject_soul_sdk_error(
-                    operation,
-                    SubjectSoulLifecycleErrorKey::AlreadyInitialized,
-                    SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                )
-            })?;
-        let expected_state = SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest,
-        };
+            .map_err(|error| map_subject_soul_store_failure(operation, error))?;
+        let expected_state = SubjectSoulExpectedStateV1::PristineAbsent;
         let revision_addresses = match &intent {
             SubjectSoulProvisionIntentV1::Unseeded => None,
             SubjectSoulProvisionIntentV1::Founding { .. } => {

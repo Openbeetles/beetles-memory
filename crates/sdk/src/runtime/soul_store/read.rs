@@ -75,7 +75,6 @@ impl SubjectSoulVerifiedStoreRead {
                 memory_space_id,
                 subject_id,
                 soul_id,
-                closure_certificate_digest,
                 ..
             } => {
                 if self.head.is_some() || self.manifest.is_some() {
@@ -90,9 +89,7 @@ impl SubjectSoulVerifiedStoreRead {
                         subject_id: subject_id.clone(),
                         soul_id: soul_id.clone(),
                     },
-                    basis: SubjectSoulExpectedStateV1::PristineAbsent {
-                        closure_certificate_digest: closure_certificate_digest.clone(),
-                    },
+                    basis: SubjectSoulExpectedStateV1::PristineAbsent,
                 }
             }
             SubjectSoulReadOutcomeV1::Verified { view }
@@ -473,7 +470,6 @@ impl SoulStore {
         self.storage
             .with_snapshot(|snap| {
                 out = Some(read_subject_soul_in_snapshot(
-                    &self.storage,
                     snap,
                     memory_space_id,
                     soul_id,

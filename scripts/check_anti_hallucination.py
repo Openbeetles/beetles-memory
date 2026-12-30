@@ -36,6 +36,7 @@ LEGACY_STORE_RE = re.compile(
     r"\b(?:"
     r"metered_vfs|"
     r"StoreOpenClosureCertificate|"
+    r"closure_certificate_digest|"
     r"MemoryMutationAuditRecord|"
     r"MEMORY_MUTATION_AUDIT_NAMESPACE|"
     r"validate_pair_with_audit|"
@@ -48,6 +49,11 @@ LEGACY_STORE_RE = re.compile(
     r"reclaim_retired_archive_batch"
     r")\b"
 )
+HOTPATH_UNBOUNDED_SCAN_FILES: tuple[str, ...] = (
+    "crates/sdk/src/runtime/soul_store/read_snapshot.rs",
+    "crates/sdk/src/runtime/soul_store/pristine_verify.rs",
+)
+HOTPATH_EMPTY_PREFIX_SCAN_RE = re.compile(r'\blist_json_prefix\s*\([^)]*,\s*""\s*\)')
 
 
 def _walk_pruned(base_dir: Path, skip_dirs: frozenset[str], suffix: str | None = None) -> list[Path]:
@@ -335,6 +341,23 @@ def check_no_legacy_store_regression(root: Path) -> list[str]:
     return errors
 
 
+def check_no_unbounded_hotpath_namespace_scans(root: Path) -> list[str]:
+    errors: list[str] = []
+    for rel in HOTPATH_UNBOUNDED_SCAN_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+        stripped = strip_rust_lexical(raw, keep_strings=True)
+        prod_only = strip_cfg_test_items(stripped)
+        for m in HOTPATH_EMPTY_PREFIX_SCAN_RE.finditer(prod_only):
+            lineno = prod_only.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"[unbounded-hotpath-scan] {rel}:{lineno} performs full-namespace empty-prefix list_json_prefix(..., \"\")"
+            )
+    return errors
+
+
 ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("workspace_crate_coverage", check_workspace_crate_coverage),
     ("no_prod_placeholders", check_no_prod_placeholders),
@@ -347,6 +370,7 @@ ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("storage_no_reverse_deps", check_storage_no_reverse_deps),
     ("storage_line_budget", check_storage_line_budget),
     ("no_legacy_store_regression", check_no_legacy_store_regression),
+    ("no_unbounded_hotpath_namespace_scans", check_no_unbounded_hotpath_namespace_scans),
 ]
 
 

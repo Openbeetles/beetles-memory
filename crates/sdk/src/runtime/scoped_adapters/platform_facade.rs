@@ -21,39 +21,21 @@ use crate::runtime::governance_store::binding_and_index::completed_job_if_same_r
 use crate::runtime::governance_store::completion::{plan_completion_in_snapshot, CompletionPlan};
 use crate::runtime::metric_events::StoreMetricEventSourceRead;
 use crate::runtime::perception_store::compaction_visual_authority_in_snapshot;
-use crate::runtime::soul_store::keys::{
-    SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
-    SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE, SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
-};
-use crate::runtime::soul_store::write::{
-    SubjectSoulStoreMutationOutcome, SubjectSoulStoreMutationPlan,
-};
-use crate::runtime::soul_store::write_validate::validate_commit_soul_receipt;
-use crate::runtime::soul_store::SubjectSoulStoreFailure;
 use crate::runtime::transcript_store::compaction::{
     compaction_subject_generation_with_reader, visible_compaction_with_reader, StoredCheckpoint,
 };
 use crate::storage::config::{StoreBackendConfig, StoreBackendKind, StoreCapacityBudget};
 use crate::storage::error::{SqliteCompactionReport, SqliteRepairOutcome};
-use crate::storage::schema::{
-    is_relationship_protected_namespace, is_soul_protected_namespace,
-    is_subject_authority_namespace, lookup_json_namespace, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
-};
+use crate::storage::schema::{lookup_json_namespace, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
 use crate::storage::types::{Mutation, Precondition, StoreSnapshot};
 use crate::storage::MemoryStorage;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::storage::NonproductionStorePreparation;
 use sha2::{Digest, Sha256};
 
-use super::governed_commit::{GovernedCommitOutcome, GovernedMutationPlan, GovernedOperationSpec};
+use super::governed_commit::GovernedMutationPlan;
 use super::maintenance_hook::SdkDomainMaintenanceHook;
 use super::{current_unix_secs, ScopedStoragePlatform};
-
-fn is_pure_soul_namespace(ns: &str) -> bool {
-    is_soul_protected_namespace(ns)
-        || ns == bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE
-        || ns == SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE
-}
 
 pub(crate) fn format_learning_store_authority_digest(
     backend: StoreBackendKind,
@@ -565,143 +547,6 @@ impl ScopedStoragePlatform {
         })
     }
 
-    /// Critical Gap #1 closure: commits a composite `SubjectSoulStoreMutationPlan` through
-    /// `GovernedCommitCoordinator`'s closure & post-image validator pipeline whenever it touches
-    /// any non-Soul namespace.
-    pub(crate) fn commit_subject_soul_mutation_governed(
-        &self,
-        mut plan: SubjectSoulStoreMutationPlan,
-        runtime_budget: &RuntimeBudgetReport,
-    ) -> std::result::Result<SubjectSoulStoreMutationOutcome, SubjectSoulStoreFailure> {
-        let has_cross_plane = plan.batch.mutations.iter().any(|m| {
-            let ns = match m {
-                Mutation::PutJson { namespace, .. }
-                | Mutation::DeleteJson { namespace, .. }
-                | Mutation::DeleteJsonIfPresent { namespace, .. }
-                | Mutation::PutBlob { namespace, .. }
-                | Mutation::DeleteBlob { namespace, .. }
-                | Mutation::DeleteBlobIfPresent { namespace, .. } => namespace.as_str(),
-                Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => return false,
-            };
-            !is_pure_soul_namespace(ns)
-                && !is_relationship_protected_namespace(ns)
-                && !is_subject_authority_namespace(ns)
-        });
-        let touches_soul_perception_surface = plan.batch.mutations.iter().any(|m| {
-            matches!(
-                m,
-                Mutation::PutJson { namespace, .. }
-                    | Mutation::DeleteJson { namespace, .. }
-                    | Mutation::DeleteJsonIfPresent { namespace, .. }
-                    if matches!(
-                        namespace.as_str(),
-                        SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE
-                            | SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE
-                            | SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE
-                    )
-            )
-        });
-        if !has_cross_plane {
-            if touches_soul_perception_surface {
-                let now = current_unix_secs().max(1);
-                runtime_budget
-                    .validate_for_admission(now)
-                    .map_err(SubjectSoulStoreFailure::from_store)?;
-                let validated_gen = self
-                    .storage()
-                    .with_snapshot(|snap| {
-                        let gen = snap.generation()?;
-                        super::extended_validators::validate_extended_governed_post_image_in_snapshot(
-                            snap,
-                            self.event_scope(),
-                            &mut plan.batch,
-                            runtime_budget,
-                            None,
-                        )?;
-                        Ok(gen)
-                    })
-                    .map_err(SubjectSoulStoreFailure::from_store)?;
-                if let Some(existing) = plan.batch.expected_generation {
-                    if existing != validated_gen {
-                        return Err(SubjectSoulStoreFailure::from_store(Error::conflict_code(
-                            "subject_soul_store",
-                            "stale_generation",
-                        )));
-                    }
-                } else {
-                    plan.batch.expected_generation = Some(validated_gen);
-                }
-            }
-            return self
-                .soul_store()
-                .commit_subject_soul_mutation(plan, runtime_budget);
-        }
-        let now = current_unix_secs().max(1);
-        runtime_budget
-            .validate_for_admission(now)
-            .map_err(SubjectSoulStoreFailure::from_store)?;
-        validate_commit_soul_receipt(&plan.receipt, &plan.durable_result)?;
-        let quota = runtime_budget
-            .retention_quota_report()
-            .mutation_operation_receipts;
-        if let Some(idem) = plan.batch.idempotency.as_mut() {
-            idem.quota = Some(quota.clone());
-        }
-        let mut gplan = GovernedMutationPlan::new(
-            plan.batch.transaction_id.clone(),
-            plan.identity.operation_kind().canonical_key(),
-            self.event_scope().clone(),
-        );
-        gplan.preconditions = plan.batch.preconditions.clone();
-        gplan.mutations = plan.batch.mutations.clone();
-        gplan.privilege = plan.batch.privilege;
-        gplan.runtime_budget = Some(runtime_budget.clone());
-        gplan.timestamp_unix_secs = Some(plan.receipt.committed_at_unix_secs);
-        gplan.idempotency_operation = Some(GovernedOperationSpec {
-            identity: plan.identity.clone(),
-            intent_digest: plan.receipt.intent_digest.clone(),
-            effect_plan_digest: Some(plan.receipt.effect_plan_digest.clone()),
-            transaction_id: plan.receipt.transaction_id.clone(),
-            effect: plan.receipt.effect,
-            committed_at_unix_secs: plan.receipt.committed_at_unix_secs,
-            business_result: plan.receipt.business_result.clone(),
-            quota: Some(quota),
-            max_receipts: None,
-            changed_count_override: Some(plan.receipt.changed_count as u64),
-        });
-        let outcome = self
-            .commit_governed_mutation_plan(gplan)
-            .map_err(SubjectSoulStoreFailure::from_store)?;
-        let (final_receipt, commit_report, learning_enqueued) = match outcome {
-            GovernedCommitOutcome::Committed {
-                receipt,
-                report,
-                batch_report,
-            } => (
-                receipt.unwrap_or_else(|| plan.receipt.clone()),
-                report,
-                batch_report.learning_work_enqueued,
-            ),
-            GovernedCommitOutcome::Replayed { receipt } => {
-                let replay_report = crate::storage::types::WriteCommitReport {
-                    transaction_id: receipt.transaction_id.clone(),
-                    applied_mutations: 0,
-                    generation: 0,
-                    replayed_receipt: Some(receipt),
-                    budget: crate::storage::error::StoreMutationBudgetReport::default(),
-                };
-                (plan.receipt.clone(), replay_report, false)
-            }
-        };
-        self.soul_store().finalize_soul_commit_outcome(
-            &plan.identity,
-            &plan.durable_result,
-            &final_receipt,
-            commit_report,
-            learning_enqueued,
-        )
-    }
-
     /// Critical Gap #3 closure: completes a `PostTurnGovernanceJob` with a memory plan by
     /// routing `pending.batch` through `GovernedCommitCoordinator` so recall bindings,
     /// control-plane manifests, facet/graph post-image validators, and write events execute.
@@ -757,36 +602,5 @@ impl ScopedStoragePlatform {
             }
             Err(err) => Err(err),
         }
-    }
-
-    /// Composite Post-Turn Governance + Subject Soul governed completion: merges governance
-    /// completion + Soul plan + extra cross-plane mutations/preconditions (including blobs)
-    /// and commits atomically via `commit_subject_soul_mutation_governed`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn complete_governance_job_with_subject_soul_plan_governed(
-        &self,
-        runtime_budget: &RuntimeBudgetReport,
-        job_id: &str,
-        lease_owner: &str,
-        lease_epoch: u64,
-        decision_summary: bm_core::memory::PostTurnGovernanceDecisionSummaryV1,
-        soul_plan: SubjectSoulStoreMutationPlan,
-        additional_mutations: Vec<Mutation>,
-        additional_preconditions: Vec<Precondition>,
-        now_secs: u64,
-    ) -> Result<crate::runtime::governance_store::SubjectSoulGovernanceCompletionOutcome> {
-        self.governance_store()
-            .complete_governance_job_with_subject_soul_plan_with(
-                runtime_budget,
-                job_id,
-                lease_owner,
-                lease_epoch,
-                decision_summary,
-                soul_plan,
-                additional_mutations,
-                additional_preconditions,
-                now_secs,
-                |plan, budget| self.commit_subject_soul_mutation_governed(plan, budget),
-            )
     }
 }

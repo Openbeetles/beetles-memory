@@ -34,7 +34,6 @@ use crate::storage::types::{
     MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
     WritePrivilege,
 };
-use crate::storage::MemoryStorage;
 
 const WITHDRAWAL_STAGE: &str = "subject_soul_source_withdrawal";
 
@@ -375,7 +374,6 @@ impl SoulStore {
         let actor = actor_subject_id.into();
         self.storage.with_snapshot(|snap| {
             append_evidence_withdrawal_in_snapshot(
-                &self.storage,
                 snap,
                 owner,
                 op_id.as_str(),
@@ -390,7 +388,6 @@ impl SoulStore {
 /// Snapshot-native single-source evidence withdrawal hook shared by `SoulStore` and
 /// `GovernedCommitCoordinator` so Soul head CAS and withdrawal run inside ONE snapshot.
 pub(crate) fn append_evidence_withdrawal_in_snapshot(
-    storage: &MemoryStorage,
     snap: &dyn StorageSnapshot,
     owner: &SubjectSoulOwnerV1,
     operation_id: impl Into<String>,
@@ -477,7 +474,6 @@ pub(crate) fn append_evidence_withdrawal_in_snapshot(
         view: SubjectSoulReadViewV1::OperatorSafe,
     };
     let current = read_subject_soul_in_snapshot(
-        storage,
         snap,
         &owner.memory_space_id,
         &owner.soul_id,

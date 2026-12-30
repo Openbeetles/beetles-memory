@@ -45,21 +45,21 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
     const GOLDEN_AUTHORITY_KEY: &str =
         "scope:sha256:5a5eb0307789b7d10b32f2ae62c2ea2fa98405603744e595253e68607e98344e";
     const GOLDEN_SOUL_SCOPE_KEY: &str =
-        "scope:sha256:03f54dad4e1017f098b2d7f3e091dfdceff3d1bed2e852590c388567ae653f2c";
+        "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:root";
     const GOLDEN_REL_SCOPE_KEY: &str =
-        "scope:sha256:3bdd684d0f09968d071dc5aaff04b651a160b597153c6c6b0b1822b8121688b7";
+        "r:a4d2e2fd8ebbaf572df7c9e54df5859a:10280c51a28b597c5afec662e5a65d50:root";
     const GOLDEN_PERCEPTION_KEY: &str =
         "episode:sha256:c9c265a7bfc3027300cdc6285aa081d48022bdf87ffcc5fd1777f2503057d800";
     const GOLDEN_SOUL_MAT_KEY: &str =
-        "scope:sha256:6977eaf24ec1fff1ceb0ecef64fd81a575cfb23ced462884c9142c73d4b58547";
+        "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:mat:6977eaf24ec1fff1ceb0ecef64fd81a5";
     const GOLDEN_SOUL_TOMB_KEY: &str =
-        "scope:sha256:63a831bdfe25a0ceef3118be79a9aa72a6d5cb43125f9de7312a140456875aa2";
+        "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:tomb:63a831bdfe25a0ceef3118be79a9aa72";
     const GOLDEN_SOUL_REL_PROJ_KEY: &str =
-        "scope:sha256:d92d1fb906ea14234c06a295b82b2ac96c7803cbcfac6e003687d8267f9f81cb";
+        "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:rel:d92d1fb906ea14234c06a295b82b2ac9";
     const GOLDEN_REL_REV_KEY: &str =
-        "scope:sha256:2e01c353b72175aacbaf5c8238eef2c49735b279fcd4d13762c3c6c9dd9a5e71";
+        "r:a4d2e2fd8ebbaf572df7c9e54df5859a:10280c51a28b597c5afec662e5a65d50:rev:2e01c353b72175aacbaf5c8238eef2c4";
     const GOLDEN_PG_KEY: &str =
-        "scope:sha256:7d4d25a4e3d81c297635aef63e5d154ea64c44af6d0c91223ea7281b74acae22:cefddcaaa584e51edc70f3044ff9d1d72bb00c206ef8d5a6b9d27eaad3bb7c38";
+        "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:lay:7d4d25a4e3d81c297635aef63e5d154e:cefddcaaa584e51edc70f3044ff9d1d72bb00c206ef8d5a6b9d27eaad3bb7c38";
 
     let auth_k = subject_authority_key("space-s2a").unwrap();
     assert_eq!(auth_k, GOLDEN_AUTHORITY_KEY);
@@ -464,13 +464,10 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
             &budget,
         )
         .unwrap();
-    let cert_digest = match pristine.outcome {
-        bm_core::memory::SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-            closure_certificate_digest,
-            ..
-        } => closure_certificate_digest,
-        other => panic!("expected ImplicitUnseeded, got {other:?}"),
-    };
+    assert!(matches!(
+        pristine.outcome,
+        bm_core::memory::SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
     let mat1_key = subject_soul_revision_material_key(
         &owner.memory_space_id,
         &owner.subject_id,
@@ -499,9 +496,7 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
     } = plan_subject_soul_provision_v1(
         &owner,
         &prov_intent,
-        &SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: cert_digest,
-        },
+        &SubjectSoulExpectedStateV1::PristineAbsent,
         Some(&SubjectSoulRevisionAddressBindingsV1 {
             material: SubjectSoulManifestAddressV1 {
                 namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.to_string(),
@@ -702,6 +697,8 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
 
     // H2/H4 regression: corrupt stored receipt fails closed as `RepairRequired` (NOT `OperationConflict`).
     let corrupt_key = h3_id.storage_key();
+    let corrupt_op_key =
+        crate::runtime::soul_store::keys::subject_soul_operation_result_key(&h3_id).unwrap();
     let mut corrupt_receipt = serde_json::to_value(&valid_plan.receipt).unwrap();
     corrupt_receipt["committed_at_unix_secs"] = json!(0);
     storage
@@ -710,14 +707,14 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
                 .with_privilege(WritePrivilege::SoulGovernance)
                 .with_mutation(Mutation::PutJson {
                     namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
-                    key: corrupt_key.clone(),
+                    key: corrupt_key,
                     value: corrupt_receipt,
                 })
                 .with_mutation(Mutation::PutJson {
                     namespace:
                         crate::runtime::soul_store::keys::SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE
                             .to_string(),
-                    key: corrupt_key,
+                    key: corrupt_op_key,
                     value: serde_json::to_value(&valid_plan.durable_result).unwrap(),
                 }),
         )

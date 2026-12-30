@@ -3,14 +3,12 @@
 //!
 //! Zero legacy store imports and zero retired audit/certificate/receipt sidecars.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use bm_core::budget::{MutationOperationReceiptQuota, RuntimeBudgetReport};
 use bm_core::memory::{
-    GovernedEvidenceDocument, MemoryMutationBusinessResult, MemoryMutationEffect,
-    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    SubjectSoulLifecycleHeadV1, SubjectSoulLifecycleStateV1, SubjectSoulOwnerV1,
-    MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    MemoryMutationBusinessResult, MemoryMutationEffect, MemoryMutationOperationIdentity,
+    MemoryMutationOperationKind, MemoryMutationReceipt, MEMORY_MUTATION_RECEIPT_NAMESPACE,
 };
 use bm_core::{Error, ErrorClass, Result};
 use serde_json::Value;
@@ -26,17 +24,7 @@ use crate::runtime::recall_store::evidence_and_bindings::{
 };
 use crate::runtime::recall_store::facet_post_image::validate_governed_owner_facet_closure_in_batch;
 use crate::runtime::recall_store::graph_facet::validate_graph_manifest_closure_with_repair_in_batch;
-use crate::runtime::recall_store::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
-use crate::runtime::soul_store::keys::{
-    subject_soul_scope_key, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-};
-use crate::runtime::soul_store::withdrawal::{
-    append_evidence_withdrawal_in_snapshot, merge_json_preconditions,
-};
-use crate::runtime::subject_authority_store::{read_root_in_snapshot, subject_authority_key};
-use crate::storage::backend::StorageSnapshot;
 use crate::storage::config::StoreCapacityBudget;
-use crate::storage::schema::SUBJECT_AUTHORITY_NAMESPACE;
 use crate::storage::types::{
     IdempotencySpec, MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition,
     StoreEventScope, WriteBatch, WriteCommitReport, WritePrivilege,
@@ -84,6 +72,7 @@ pub(crate) struct GovernedMutationPlan {
     pub(crate) preconditions: Vec<Precondition>,
     pub(crate) mutations: Vec<Mutation>,
     pub(crate) privilege: WritePrivilege,
+    pub(crate) expected_generation: Option<u64>,
     pub(crate) idempotency_operation: Option<GovernedOperationSpec>,
     pub(crate) runtime_budget: Option<RuntimeBudgetReport>,
     pub(crate) timestamp_unix_secs: Option<u64>,
@@ -108,6 +97,7 @@ impl GovernedMutationPlan {
             preconditions: Vec::new(),
             mutations: Vec::new(),
             privilege: WritePrivilege::Standard,
+            expected_generation: None,
             idempotency_operation: None,
             runtime_budget: None,
             timestamp_unix_secs: None,
@@ -261,12 +251,13 @@ impl ScopedStoragePlatform {
                 | MemoryMutationOperationKind::RetiredSubjectResidueErase
         ) {
             use crate::runtime::soul_store::keys::{
-                validate_composite_result, SubjectSoulDurableOperationResultV1,
-                SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+                subject_soul_operation_result_key, validate_composite_result,
+                SubjectSoulDurableOperationResultV1, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
             };
+            let op_result_key = subject_soul_operation_result_key(identity)?;
             let soul_result = self
                 .storage
-                .get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &key)?
+                .get_json(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, &op_result_key)?
                 .map(|val| {
                     bm_core::compact_runtime::json::from_value::<
                             SubjectSoulDurableOperationResultV1,
@@ -284,177 +275,6 @@ impl ScopedStoragePlatform {
         Ok(Some(receipt))
     }
 
-    fn append_governed_evidence_soul_withdrawal_in_snapshot(
-        &self,
-        snap: &dyn StorageSnapshot,
-        scope: &StoreEventScope,
-        operation: Option<&GovernedOperationSpec>,
-        timestamp_unix_secs: u64,
-        batch: &mut WriteBatch,
-    ) -> Result<()> {
-        let mut changed: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
-        for m in &batch.mutations {
-            match m {
-                Mutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                    changed.insert(key.as_str(), Some(value));
-                }
-                Mutation::DeleteJson { namespace, key }
-                | Mutation::DeleteJsonIfPresent { namespace, key }
-                    if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
-                {
-                    changed.insert(key.as_str(), None);
-                }
-                _ => {}
-            }
-        }
-        if changed.is_empty() {
-            return Ok(());
-        }
-
-        let mut cognitive_incarnation: Option<u64> = None;
-        for (&key, &after) in &changed {
-            let Some(expected) = snap.get_json(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, key)? else {
-                continue;
-            };
-            if after == Some(&expected) {
-                continue;
-            }
-            let doc: GovernedEvidenceDocument =
-                bm_core::compact_runtime::json::from_value_ref(&expected)
-                    .map_err(|e| Error::config("subject_soul_source_withdrawal", e.to_string()))?;
-            if !doc.permits_subject_cognition() {
-                continue;
-            }
-            if cognitive_incarnation
-                .replace(doc.owner_incarnation)
-                .is_some_and(|prev| prev != doc.owner_incarnation)
-            {
-                return Err(Error::config(
-                    "subject_soul_source_withdrawal",
-                    "evidence owners have different incarnations",
-                ));
-            }
-        }
-        let Some(incarnation) = cognitive_incarnation else {
-            return Ok(());
-        };
-
-        // Fence SubjectAuthorityRoot in batch.preconditions before reading or branching on
-        // soul_id so a concurrent SubjectAuthority update binding a new Soul cannot race past.
-        let auth_key = subject_authority_key(&scope.memory_space_id)?;
-        let auth_fence = match snap.get_json(SUBJECT_AUTHORITY_NAMESPACE, &auth_key)? {
-            Some(expected) => Precondition::JsonExact {
-                namespace: SUBJECT_AUTHORITY_NAMESPACE.to_string(),
-                key: auth_key,
-                expected,
-            },
-            None => Precondition::JsonAbsent {
-                namespace: SUBJECT_AUTHORITY_NAMESPACE.to_string(),
-                key: auth_key,
-            },
-        };
-        merge_json_preconditions(&mut batch.preconditions, [auth_fence])?;
-
-        let authority = match read_root_in_snapshot(snap, &scope.memory_space_id)? {
-            Some(stored) => stored,
-            None => self
-                .subject_authority()
-                .map(|mounted| (**mounted).clone())
-                .ok_or_else(|| {
-                    Error::config(
-                        "subject_soul_source_withdrawal",
-                        "subject authority root is required to withdraw cognitive evidence",
-                    )
-                })?,
-        };
-        let registry = &authority.registry;
-        let identity = registry.instance_by_owner_component(&scope.subject_id, incarnation)?;
-        let soul_id = if registry.retired_through(&identity.subject_id) >= incarnation {
-            registry.retired_soul_id(&identity)?
-        } else {
-            registry
-                .subject(&identity.subject_id)
-                .and_then(|s| s.soul_binding.as_ref())
-                .map(|b| b.soul_id.as_str())
-        };
-        let Some(soul_id) = soul_id else {
-            return Ok(());
-        };
-        let owner = SubjectSoulOwnerV1 {
-            memory_space_id: scope.memory_space_id.clone(),
-            subject_id: scope.subject_id.clone(),
-            soul_id: soul_id.to_owned(),
-        };
-
-        // Terminal RetiredSubjectResidueErase already writes Deleted Soul head atomically.
-        if let Some(op) = operation.filter(|op| {
-            op.identity.operation_kind() == MemoryMutationOperationKind::RetiredSubjectResidueErase
-                && batch.privilege.allows_soul_protected()
-        }) {
-            let head_key =
-                subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)?;
-            let post_val = batch
-                .mutations
-                .iter()
-                .find_map(|m| match m {
-                    Mutation::PutJson {
-                        namespace,
-                        key,
-                        value,
-                    } if namespace == SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE && key == &head_key => {
-                        Some(value)
-                    }
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    Error::config(
-                        "subject_soul_source_withdrawal",
-                        "terminal residue erase lacks Deleted Soul head mutation",
-                    )
-                })?;
-            let post: SubjectSoulLifecycleHeadV1 =
-                bm_core::compact_runtime::json::from_value_ref(post_val)
-                    .map_err(|e| Error::config("subject_soul_source_withdrawal", e.to_string()))?;
-            if op.identity.mounted_subject_id() != owner.subject_id
-                || op.identity.mounted_incarnation() != incarnation
-                || post.state != SubjectSoulLifecycleStateV1::Deleted
-                || post.soul_id != owner.soul_id
-            {
-                return Err(Error::config(
-                    "subject_soul_source_withdrawal",
-                    "terminal plan does not cover evidence dependencies",
-                ));
-            }
-            return Ok(());
-        }
-
-        let op_id = operation
-            .map(|op| {
-                format!(
-                    "soul-evidence-withdrawal:{}",
-                    op.identity.operation_id_digest()
-                )
-            })
-            .unwrap_or_else(|| format!("soul-evidence-withdrawal:{}", batch.transaction_id));
-        append_evidence_withdrawal_in_snapshot(
-            &self.storage,
-            snap,
-            &owner,
-            op_id,
-            scope.subject_id.clone(),
-            batch,
-            timestamp_unix_secs,
-        )?;
-        Ok(())
-    }
-
-    /// Executes a governed memory transaction over `MemoryStorage`:
-    /// 1. Validates runtime budget freshness & idempotency contract/preflight.
-    /// 2. Inside ONE consistent `StorageSnapshot`, appends all cross-domain closures
     /// Commits a governed graph-repair mutation plan (`graph_repair_authorized = true`),
     /// permitting `allow_missing_before_owners` in `validate_memory_graph_post_image`.
     pub(crate) fn commit_governed_graph_repair_plan(
@@ -542,8 +362,16 @@ impl ScopedStoragePlatform {
         ) = self.storage.with_snapshot(|snap| {
             let mut batch =
                 WriteBatch::new(plan.transaction_id.clone()).with_privilege(plan.privilege);
+            batch.expected_generation = plan.expected_generation;
             batch.preconditions = plan.preconditions.clone();
             batch.mutations = plan.mutations.clone();
+            let op_identity = plan.idempotency_operation.as_ref().map(|op| &op.identity);
+            let pristine_soul_create =
+                super::soul_governed_commit::verify_pristine_soul_roots_if_creating(
+                    snap,
+                    op_identity,
+                    &batch,
+                )?;
             verify_preconditions_in_snapshot(snap, &batch.preconditions)?;
 
             // 1. Cross-domain closure pipeline inside ONE consistent snapshot.
@@ -581,7 +409,6 @@ impl ScopedStoragePlatform {
                 &mut batch.mutations,
                 &mut batch.preconditions,
             )?;
-            let op_identity = plan.idempotency_operation.as_ref().map(|op| &op.identity);
             append_source_dependents_in_snapshot(
                 snap,
                 &plan.scope,
@@ -606,6 +433,12 @@ impl ScopedStoragePlatform {
                 &plan.reconciliation_owned_skill_keys,
                 timestamp,
                 operation_capacity,
+            )?;
+            super::soul_governed_commit::verify_and_pin_soul_live_sources_in_snapshot(
+                snap,
+                op_identity,
+                &mut batch,
+                pristine_soul_create,
             )?;
 
             // 2. Single-record idempotency receipt construction (before post-image verification

@@ -11,10 +11,11 @@ use std::time::Instant;
 
 use bm_core::budget::{GovernedStateRuntimeBudget, RuntimeBudgetReport};
 use bm_core::memory::{
-    RelationshipSourceConstitutionV1, RelationshipSourceScopeManifestV1,
-    SubjectSoulGenerationTombstoneV1, SubjectSoulLifecycleHeadV1, SubjectSoulReadRequestV1,
-    SubjectSoulReadSelectorV1, SubjectSoulReadViewV1, SubjectSoulRelationshipProjectionV1,
-    SubjectSoulRevisionMaterialV1,
+    MemoryMutationOperationKind, MemoryMutationReceipt, RelationshipSourceConstitutionV1,
+    RelationshipSourceScopeManifestV1, SubjectSoulGenerationTombstoneV1,
+    SubjectSoulLifecycleHeadV1, SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1,
+    SubjectSoulReadViewV1, SubjectSoulRelationshipProjectionV1, SubjectSoulRevisionMaterialV1,
+    MEMORY_MUTATION_RECEIPT_NAMESPACE,
 };
 use bm_core::{Error, Result};
 
@@ -22,10 +23,11 @@ use crate::runtime::perception_store::archive_and_verify::PerceptionDomainVerifi
 use crate::runtime::procedural_store::verify::ProceduralDomainVerifier;
 use crate::runtime::recall_store::verify::RecallDomainVerifier;
 use crate::runtime::soul_store::keys::{
-    relationship_source_revision_key, relationship_source_scope_key,
-    subject_global_soul_namespaces, subject_soul_generation_tombstone_key,
+    relationship_source_operation_result_key, relationship_source_revision_key,
+    relationship_source_scope_key, subject_global_soul_namespaces,
+    subject_soul_generation_tombstone_key, subject_soul_operation_result_key,
     subject_soul_relationship_projection_key, subject_soul_revision_material_key,
-    subject_soul_scope_key, RelationshipSourceDurableOperationResultV1,
+    subject_soul_scope_key, validate_composite_result, RelationshipSourceDurableOperationResultV1,
     SubjectSoulDurableOperationResultV1, RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE,
     RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE, RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
     SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
@@ -82,7 +84,7 @@ fn push_soul_finding(
     });
 }
 
-fn verify_subject_soul_domain_in_snapshot(
+pub(crate) fn verify_subject_soul_domain_in_snapshot(
     snap: &dyn StorageSnapshot,
 ) -> Result<Vec<SqliteVerificationFinding>> {
     let mut findings = Vec::new();
@@ -391,15 +393,18 @@ fn verify_subject_soul_domain_in_snapshot(
         )
         .ok();
         let current_ok = cur_key.as_ref().is_some_and(|ck| {
-            manifest.retained_revision_refs.contains(ck)
-                && actual_rel_revs
-                    .get(ck)
-                    .is_some_and(|rev| rev.content_digest == manifest.current_digest)
+            !manifest.retained_revision_refs.contains(ck)
+                && actual_rel_revs.get(ck).is_some_and(|rev| {
+                    bm_core::memory::validate_relationship_source_post_image(rev, &manifest).is_ok()
+                })
         });
-        let all_retained_present = manifest
-            .retained_revision_refs
-            .iter()
-            .all(|rk| actual_rel_revs.contains_key(rk));
+        let all_retained_present = manifest.retained_revision_refs.iter().all(|rk| {
+            actual_rel_revs.get(rk).is_some_and(|rev| {
+                rev.memory_space_id == manifest.memory_space_id
+                    && rev.relationship_id == manifest.relationship_id
+                    && rev.revision < manifest.current_revision
+            })
+        });
         if manifest.validate_contract().is_err() || !key_ok || !current_ok || !all_retained_present
         {
             push_soul_finding(
@@ -408,6 +413,9 @@ fn verify_subject_soul_domain_in_snapshot(
                 RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
             );
             continue;
+        }
+        if let Some(ck) = cur_key {
+            declared_rel_revs.insert(ck);
         }
         declared_rel_revs.extend(manifest.retained_revision_refs);
     }
@@ -422,14 +430,44 @@ fn verify_subject_soul_domain_in_snapshot(
         );
     }
 
-    // Verify durable operation result namespaces for Soul & Relationship control.
+    // Verify durable operation result namespaces for Soul & Relationship control, including
+    // exact parity with `memory_mutation_receipts`.
     for (op_key, raw) in snap.list_json_prefix(SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE, "")? {
-        let valid =
+        let doc =
             bm_core::compact_runtime::json::from_value::<SubjectSoulDurableOperationResultV1>(raw)
-                .ok()
-                .is_some_and(|doc| {
-                    doc.validate_contract().is_ok() && doc.identity.storage_key() == op_key
-                });
+                .ok();
+        let valid = match doc {
+            Some(doc)
+                if doc.validate_contract().is_ok()
+                    && subject_soul_operation_result_key(&doc.identity)
+                        .ok()
+                        .as_deref()
+                        == Some(op_key.as_str()) =>
+            {
+                let receipt_raw = snap.get_json(
+                    MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                    &doc.identity.storage_key(),
+                )?;
+                receipt_raw
+                    .and_then(|v| {
+                        bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(v).ok()
+                    })
+                    .is_some_and(|receipt| {
+                        receipt.validate_contract().is_ok()
+                            && receipt.identity == doc.identity
+                            && doc.committed_report.transaction_id.as_deref()
+                                == Some(receipt.transaction_id.as_str())
+                            && doc.committed_report.durable_receipt_ref.as_deref()
+                                == Some(receipt.audit_record_id.as_str())
+                            && (!matches!(
+                                doc.identity.operation_kind(),
+                                MemoryMutationOperationKind::VisualMemoryWithdrawal
+                                    | MemoryMutationOperationKind::RetiredSubjectResidueErase
+                            ) || validate_composite_result(&receipt, Some(&doc)).is_ok())
+                    })
+            }
+            _ => false,
+        };
         if !valid {
             push_soul_finding(
                 &mut findings,
@@ -441,11 +479,35 @@ fn verify_subject_soul_domain_in_snapshot(
     for (op_key, raw) in
         snap.list_json_prefix(RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE, "")?
     {
-        let valid = bm_core::compact_runtime::json::from_value::<
+        let doc = bm_core::compact_runtime::json::from_value::<
             RelationshipSourceDurableOperationResultV1,
         >(raw)
-        .ok()
-        .is_some_and(|doc| doc.validate_contract().is_ok() && doc.identity.storage_key() == op_key);
+        .ok();
+        let valid = match doc {
+            Some(doc)
+                if doc.validate_contract().is_ok()
+                    && relationship_source_operation_result_key(&doc.identity)
+                        .ok()
+                        .as_deref()
+                        == Some(op_key.as_str()) =>
+            {
+                let receipt_raw = snap.get_json(
+                    MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                    &doc.identity.storage_key(),
+                )?;
+                receipt_raw
+                    .and_then(|v| {
+                        bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(v).ok()
+                    })
+                    .is_some_and(|receipt| {
+                        receipt.validate_contract().is_ok()
+                            && receipt.identity == doc.identity
+                            && doc.committed_report.transaction_id == receipt.transaction_id
+                            && doc.committed_report.durable_receipt_ref == receipt.audit_record_id
+                    })
+            }
+            _ => false,
+        };
         if !valid {
             push_soul_finding(
                 &mut findings,

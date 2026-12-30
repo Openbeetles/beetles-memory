@@ -435,7 +435,7 @@ impl SubjectSoulRelationshipProjectionV1 {
         Ok(())
     }
 
-    pub(super) fn validate_self_contained_contract(&self) -> SubjectSoulContractResult<()> {
+    pub fn validate_self_contained_contract(&self) -> SubjectSoulContractResult<()> {
         validate_owner(
             self.schema_version,
             &self.memory_space_id,
@@ -1427,9 +1427,7 @@ pub(super) fn validate_self_authored_revision_basis(
     basis: &SubjectSoulSelfAuthoredRevisionBasisV1,
 ) -> SubjectSoulContractResult<()> {
     match basis {
-        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-            closure_certificate_digest,
-        } => validate_digest(closure_certificate_digest, "closure_certificate_digest"),
+        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded => Ok(()),
         SubjectSoulSelfAuthoredRevisionBasisV1::Verified { snapshot } => {
             snapshot.validate_contract()?;
             validate_subject_soul_snapshot_owner(owner, snapshot)?;
@@ -1454,11 +1452,9 @@ pub(super) fn self_authored_basis_expected_state(
     basis: &SubjectSoulSelfAuthoredRevisionBasisV1,
 ) -> SubjectSoulExpectedStateV1 {
     match basis {
-        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded {
-            closure_certificate_digest,
-        } => SubjectSoulExpectedStateV1::PristineAbsent {
-            closure_certificate_digest: closure_certificate_digest.clone(),
-        },
+        SubjectSoulSelfAuthoredRevisionBasisV1::ImplicitUnseeded => {
+            SubjectSoulExpectedStateV1::PristineAbsent
+        }
         SubjectSoulSelfAuthoredRevisionBasisV1::Verified { snapshot } => {
             SubjectSoulExpectedStateV1::Exact {
                 generation: snapshot.head.generation,

@@ -215,6 +215,11 @@ pub(crate) fn admit_store_json_document(
             }
         }
         _ => {
+            if super::soul_snapshot_closure::admit_protected_soul_or_relationship_json(
+                namespace, key, value, stage,
+            )? {
+                return Ok(());
+            }
             if !value.is_object() {
                 return Err(Error::config(
                     stage,
@@ -285,6 +290,7 @@ pub(crate) fn validate_store_snapshot_closure(
     super::snapshot_closure::validate_typed_scope_roots_snapshot_closure(
         snapshot, capacity, stage,
     )?;
+    super::soul_snapshot_closure::validate_subject_soul_snapshot_closure(snapshot, stage)?;
     Ok(())
 }
 

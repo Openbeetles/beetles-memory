@@ -80,16 +80,11 @@ fn build_founding_plan(
             &budget,
         )
         .unwrap();
-    let cert_digest = match &pristine.outcome {
-        SubjectSoulReadOutcomeV1::ImplicitUnseeded {
-            closure_certificate_digest,
-            ..
-        } => closure_certificate_digest.clone(),
-        other => panic!("expected ImplicitUnseeded, got {other:?}"),
-    };
-    let expected_pristine = SubjectSoulExpectedStateV1::PristineAbsent {
-        closure_certificate_digest: cert_digest,
-    };
+    assert!(matches!(
+        pristine.outcome,
+        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. }
+    ));
+    let expected_pristine = SubjectSoulExpectedStateV1::PristineAbsent;
     let mat1_key = subject_soul_revision_material_key(
         &owner.memory_space_id,
         &owner.subject_id,
