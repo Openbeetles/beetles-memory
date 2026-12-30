@@ -32,8 +32,8 @@ use super::write_turn::{
     DurableOp,
 };
 use super::{
-    count_batch_changes, decode_json_value, to_json_value, TranscriptBatchCommitReport,
-    TranscriptDurableExecution, TranscriptFinishTurnReport, TranscriptStore, OPS_STAGE,
+    decode_json_value, to_json_value, TranscriptBatchCommitReport, TranscriptDurableExecution,
+    TranscriptFinishTurnReport, TranscriptStore, OPS_STAGE,
 };
 
 /// Callback invoked under the write serialization lock to admit `PostTurnLearningEvidenceV3`,
@@ -385,13 +385,9 @@ impl TranscriptStore {
                 mut report,
                 staged_receipt,
             } => {
-                let mut_count = batch.mutations.len();
-                let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
-                let commit_rep = self.storage().commit(batch)?;
-                let receipt = commit_rep.replayed_receipt.clone().or(staged_receipt);
-                report.mutation_report = TranscriptBatchCommitReport::from_commit(
-                    commit_rep, mut_count, ev, json, blobs, ev_ids,
-                );
+                let (commit_rep, batch_rep) = self.commit_batch_with_report(batch)?;
+                let receipt = commit_rep.replayed_receipt.or(staged_receipt);
+                report.mutation_report = batch_rep;
                 Ok((Some(report), receipt, false))
             }
         }
@@ -788,12 +784,7 @@ impl TranscriptStore {
             Ok((batch, report, auto_interrupted))
         })?;
 
-        let mut_count = batch.mutations.len();
-        let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
-        let commit_rep = self.storage().commit(batch)?;
-        report.mutation_report = TranscriptBatchCommitReport::from_commit(
-            commit_rep, mut_count, ev, json, blobs, ev_ids,
-        );
+        report.mutation_report = self.commit_transcript_batch(batch)?;
         Ok((report, auto_interrupted))
     }
 }

@@ -319,7 +319,7 @@ pub(crate) fn assert_selection_authority_immutable_in_batch(
     Ok(())
 }
 
-fn validate_turn_selection_evidence_with_overlay(
+pub(crate) fn validate_turn_selection_evidence_with_overlay(
     snap: &dyn StorageSnapshot,
     overlay: &BTreeMap<(String, String), Option<Value>>,
     header: &TranscriptTurnHeader,

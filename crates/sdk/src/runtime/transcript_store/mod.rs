@@ -10,6 +10,8 @@ pub(crate) mod catalog_state;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod compaction;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) mod item_delete_fence;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod keyring;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod keyring_and_pages;
@@ -148,6 +150,68 @@ mod facade {
                 .lock()
                 .map_err(|_| Error::config_code(OPS_STAGE, "transcript_write_lock_poisoned"))
         }
+
+        pub(crate) fn commit_batch_with_report(
+            &self,
+            batch: crate::storage::types::WriteBatch,
+        ) -> Result<(
+            crate::storage::types::WriteCommitReport,
+            TranscriptBatchCommitReport,
+        )> {
+            let mut_count = batch.mutations.len();
+            let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
+            let enqueued = batch_enqueues_learning_work(&batch.mutations);
+            let commit_rep = self.storage().commit(batch)?;
+            let mut rep = TranscriptBatchCommitReport::from_commit(
+                commit_rep.clone(),
+                mut_count,
+                ev,
+                json,
+                blobs,
+                ev_ids,
+            );
+            rep.learning_work_enqueued = commit_rep.replayed_receipt.is_none() && enqueued;
+            Ok((commit_rep, rep))
+        }
+
+        pub(crate) fn commit_transcript_batch(
+            &self,
+            batch: crate::storage::types::WriteBatch,
+        ) -> Result<TranscriptBatchCommitReport> {
+            self.commit_batch_with_report(batch).map(|(_, rep)| rep)
+        }
+    }
+
+    pub(crate) fn batch_enqueues_learning_work(
+        mutations: &[crate::storage::types::Mutation],
+    ) -> bool {
+        use crate::runtime::procedural_store::{
+            PROCEDURAL_FEEDBACK_JOB_NAMESPACE, PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+        };
+        use crate::storage::types::Mutation;
+        use bm_core::memory::{
+            PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2, ProceduralFeedbackJobStatusV1,
+            ProceduralFeedbackJobV2, POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+        };
+
+        mutations.iter().any(|m| match m {
+            Mutation::PutJson {
+                namespace, value, ..
+            } => {
+                if namespace == PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE {
+                    true
+                } else if namespace == POST_TURN_GOVERNANCE_JOB_NAMESPACE {
+                    bm_core::compact_runtime::json::from_value_ref::<PostTurnGovernanceJob>(value)
+                        .is_ok_and(|job| job.status == PostTurnGovernanceJobStatusV2::Pending)
+                } else if namespace == PROCEDURAL_FEEDBACK_JOB_NAMESPACE {
+                    bm_core::compact_runtime::json::from_value_ref::<ProceduralFeedbackJobV2>(value)
+                        .is_ok_and(|job| job.status == ProceduralFeedbackJobStatusV1::Pending)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        })
     }
 
     pub(crate) fn current_unix_secs() -> u64 {

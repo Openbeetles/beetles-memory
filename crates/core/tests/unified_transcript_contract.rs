@@ -1395,6 +1395,99 @@ fn canonical_commitment_matches_bit_for_bit_between_header_and_projected_record(
 }
 
 #[test]
+fn tool_only_delivered_turn_remains_valid_across_single_item_and_whole_turn_delete_raw() {
+    use bm_core::memory::{
+        post_turn_governance_transcript_digest, post_turn_governance_turn_header_digest,
+        project_settled_turn_record, CanonicalTurnCommitmentV1,
+    };
+
+    let budget = profile_budget(ProfileId::DesktopMacosEmbeddedSdk);
+    let mut header = sample_open_header("turn-tool-only-del", 1);
+    let admitted = admit_turn_items_batch(
+        &mut header,
+        &[
+            TranscriptItemInput::UserMessage {
+                text: "Run tool only".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 10,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+            TranscriptItemInput::ToolResult {
+                call_id: "call-only".into(),
+                tool_name: "read".into(),
+                outcome: bm_core::memory::ToolResultOutcome::Succeeded,
+                summary: "ok".into(),
+                output: "payload".into(),
+                exit_code: Some(0),
+                duration_ms: None,
+                external_content: false,
+                external_spill_hint: None,
+                observed_at: 11,
+                reply_to_item_id: None,
+                actor: None,
+            },
+        ],
+        1,
+        &[],
+        &[],
+        &budget,
+        1_700_000_015,
+    )
+    .unwrap();
+    let actor = header.actor.clone();
+    settle_turn_header(
+        &mut header,
+        &admitted.items,
+        TurnTerminalStatus::Completed,
+        1_700_000_020,
+        &actor,
+    )
+    .unwrap();
+    assert_eq!(
+        header.settled_summary.as_ref().unwrap().delivery_status,
+        bm_core::memory::MemoryTurnDeliveryStatus::Delivered
+    );
+
+    let mut single_hdr = header.clone();
+    let mut single_items = admitted.items.clone();
+    single_items[1].redact_raw_tombstone();
+    assert!(single_hdr.mark_single_item_raw_deleted(&single_items[1].item_id, 1_700_000_030));
+    assert_eq!(
+        single_hdr.settled_summary.as_ref().unwrap().delivery_status,
+        bm_core::memory::MemoryTurnDeliveryStatus::UserOnly
+    );
+    let single_rec = project_settled_turn_record(&single_hdr, &single_items, |_| Ok(None)).unwrap();
+    assert_eq!(
+        CanonicalTurnCommitmentV1::from_turn_header(&single_hdr).unwrap(),
+        CanonicalTurnCommitmentV1::from_turn_record(&single_rec).unwrap()
+    );
+    assert_eq!(
+        post_turn_governance_turn_header_digest(&single_hdr).unwrap(),
+        post_turn_governance_transcript_digest(&single_rec).unwrap()
+    );
+
+    let mut full_hdr = header.clone();
+    let mut full_items = admitted.items.clone();
+    for item in &mut full_items {
+        item.redact_raw_tombstone();
+    }
+    full_hdr.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, 1_700_000_040);
+    full_hdr.validate_header().unwrap();
+    let full_rec = project_settled_turn_record(&full_hdr, &full_items, |_| Ok(None)).unwrap();
+    assert_eq!(
+        CanonicalTurnCommitmentV1::from_turn_header(&full_hdr).unwrap(),
+        CanonicalTurnCommitmentV1::from_turn_record(&full_rec).unwrap()
+    );
+    assert_eq!(
+        post_turn_governance_turn_header_digest(&full_hdr).unwrap(),
+        post_turn_governance_transcript_digest(&full_rec).unwrap()
+    );
+}
+
+#[test]
 fn settled_summary_prioritizes_tool_result_over_tool_call_and_preserves_external_taint() {
     let budget = profile_budget(ProfileId::DesktopMacosEmbeddedSdk);
     let mut header = sample_open_header("turn-bug-b", 1);

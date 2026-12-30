@@ -1416,7 +1416,8 @@ impl TranscriptTurnRecord {
         if !super::turn_commit::assistant_settlements_valid_with_tools(
             self.delivery_status,
             &settlements,
-            !self.tool_observations.is_empty(),
+            !self.tool_observations.is_empty()
+                || self.redaction_state == TranscriptRedactionState::RawDeleted,
         ) || self.actor.subject_id.as_deref() != Some(self.subject.as_str())
             || self.assistant_messages.iter().any(|item| {
                 !item.message.role.eq_ignore_ascii_case("assistant")

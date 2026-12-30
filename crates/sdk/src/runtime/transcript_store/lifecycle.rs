@@ -23,8 +23,8 @@ use super::keys::catalog_head_key;
 use super::message_index::{portable_message_index_budget, MessageIndexRow};
 use super::settlement::merge_preconditions;
 use super::{
-    count_batch_changes, decode_json_value, to_json_value, TranscriptBatchCommitReport,
-    TranscriptStore, TranscriptTransitionLifecycleReport, OPS_STAGE,
+    decode_json_value, to_json_value, TranscriptBatchCommitReport, TranscriptStore,
+    TranscriptTransitionLifecycleReport, OPS_STAGE,
 };
 
 pub(super) const LIFECYCLE_STAGE: &str = "transcript_lifecycle";
@@ -40,12 +40,14 @@ pub(crate) struct LifecycleCascadeDelta {
 
 /// Optional cross-domain hook for turn/conversation lifecycle withdrawal cascades.
 pub(crate) trait TranscriptLifecycleHooks {
+    #[allow(clippy::too_many_arguments)]
     fn plan_cross_plane_withdrawal(
         &self,
         snap: &dyn StorageSnapshot,
         request: &TranscriptLifecycleRequest,
         mounted_subject_id: &str,
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+        changed_headers: &[(TranscriptTurnHeader, TranscriptTurnHeader)],
         operation: &MemoryMutationOperationIdentity,
         batch: &mut WriteBatch,
     ) -> Result<()> {
@@ -54,6 +56,7 @@ pub(crate) trait TranscriptLifecycleHooks {
             request,
             mounted_subject_id,
             changed_records,
+            changed_headers,
             operation,
             batch,
         );
@@ -291,15 +294,11 @@ impl TranscriptStore {
             )?;
             Ok(b)
         })?;
-        let mut_count = batch.mutations.len();
-        let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
-        let commit_rep = self.storage().commit(batch)?;
+        let mutation_report = self.commit_transcript_batch(batch)?;
         Ok(TranscriptTransitionLifecycleReport {
             affected_turns: 0,
             affected_items: 1,
-            mutation_report: TranscriptBatchCommitReport::from_commit(
-                commit_rep, mut_count, ev, json, blobs, ev_ids,
-            ),
+            mutation_report,
         })
     }
 }

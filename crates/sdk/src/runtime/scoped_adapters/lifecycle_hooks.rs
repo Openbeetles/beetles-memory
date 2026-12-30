@@ -8,7 +8,7 @@ use bm_core::memory::{
     merge_subject_soul_source_lineage_v1, MemoryMutationOperationIdentity, SubjectSoulOwnerV1,
     SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
     SubjectSoulSourceRefV1, SubjectSoulSourceWithdrawalIntentV1, TranscriptLifecycleRequest,
-    TranscriptLifecycleTransition, TranscriptTurnRecord,
+    TranscriptLifecycleTransition, TranscriptTurnHeader, TranscriptTurnRecord,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -33,7 +33,7 @@ use crate::storage::types::{
 };
 use crate::storage::MemoryStorage;
 
-use super::graph_factual_planner::plan_transcript_factual_source_withdrawal_in_snapshot;
+use super::graph_factual_planner::plan_transcript_factual_source_withdrawal_with_headers_in_snapshot;
 
 pub(crate) struct SdkTranscriptLifecycleHooks {
     storage: MemoryStorage,
@@ -185,10 +185,11 @@ impl TranscriptLifecycleHooks for SdkTranscriptLifecycleHooks {
         request: &TranscriptLifecycleRequest,
         mounted_subject_id: &str,
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+        changed_headers: &[(TranscriptTurnHeader, TranscriptTurnHeader)],
         operation: &MemoryMutationOperationIdentity,
         batch: &mut WriteBatch,
     ) -> Result<()> {
-        if changed_records.is_empty() {
+        if changed_records.is_empty() && changed_headers.is_empty() {
             return Ok(());
         }
         let now_secs = request.requested_at.max(1);
@@ -207,10 +208,11 @@ impl TranscriptLifecycleHooks for SdkTranscriptLifecycleHooks {
         scope.conversation_id = Some(request.key.conversation_id.clone());
 
         // 1. Long-Term factual facet & Memory Graph withdrawal closure (atomic with transcript).
-        let factual_plan = plan_transcript_factual_source_withdrawal_in_snapshot(
+        let factual_plan = plan_transcript_factual_source_withdrawal_with_headers_in_snapshot(
             snap,
             &request.key.memory_space_id,
             changed_records,
+            changed_headers,
             &self.runtime_budget,
             &BTreeSet::new(),
         )?;
@@ -223,36 +225,44 @@ impl TranscriptLifecycleHooks for SdkTranscriptLifecycleHooks {
         merge_json_preconditions(&mut batch.preconditions, perc_pres)?;
         batch.mutations.extend(perc_muts);
 
-        // 3. Procedural learning lifecycle withdrawal (working continuity, jobs, skills, experiences).
-        let proc_delta = plan_transcript_learning_lifecycle_in_snapshot(
-            snap,
-            &scope,
-            &self.runtime_budget,
-            changed_records,
-            request.transition,
-            now_secs,
-        )?;
-        merge_json_preconditions(&mut batch.preconditions, proc_delta.preconditions)?;
-        batch.mutations.extend(proc_delta.mutations);
-        if proc_delta.privilege != WritePrivilege::Standard {
-            batch.privilege = proc_delta.privilege;
-        }
-
-        // 4. Procedural transcript control invalidation (validity root + reconciliation work).
-        if matches!(
-            request.transition,
-            TranscriptLifecycleTransition::Mask | TranscriptLifecycleTransition::DeleteRaw
-        ) {
-            let capacity =
-                StoreCapacityBudget::from_runtime_budget(self.runtime_budget.store_budget);
-            plan_transcript_control_in_snapshot(
+        // 3 & 4. Procedural learning withdrawal & transcript control invalidation ONLY for turns
+        // that lost post-turn learning permission (single-item DeleteRaw on plain messages keeps
+        // `permits_post_turn_learning() == true` and must not revoke valid Skills/Experiences).
+        let proc_records: Vec<(TranscriptTurnRecord, TranscriptTurnRecord)> = changed_records
+            .iter()
+            .filter(|(_, after)| !after.permits_post_turn_learning())
+            .cloned()
+            .collect();
+        if !proc_records.is_empty() {
+            let proc_delta = plan_transcript_learning_lifecycle_in_snapshot(
                 snap,
                 &scope,
-                batch,
-                Some(operation),
+                &self.runtime_budget,
+                &proc_records,
+                request.transition,
                 now_secs,
-                capacity,
             )?;
+            merge_json_preconditions(&mut batch.preconditions, proc_delta.preconditions)?;
+            batch.mutations.extend(proc_delta.mutations);
+            if proc_delta.privilege != WritePrivilege::Standard {
+                batch.privilege = proc_delta.privilege;
+            }
+
+            if matches!(
+                request.transition,
+                TranscriptLifecycleTransition::Mask | TranscriptLifecycleTransition::DeleteRaw
+            ) {
+                let capacity =
+                    StoreCapacityBudget::from_runtime_budget(self.runtime_budget.store_budget);
+                plan_transcript_control_in_snapshot(
+                    snap,
+                    &scope,
+                    batch,
+                    Some(operation),
+                    now_secs,
+                    capacity,
+                )?;
+            }
         }
 
         // 5. Subject Soul transcript source withdrawal closure.

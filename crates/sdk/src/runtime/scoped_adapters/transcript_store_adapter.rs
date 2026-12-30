@@ -590,13 +590,68 @@ impl ConversationTranscriptStore for ScopedStoragePlatform {
             self.event_scope().clone(),
             runtime_budget.clone(),
         );
-        let (report, _, _, _) = self.transcript_store().apply_scoped_transcript_lifecycle(
+        let (report, _, _, batch_rep) = self.transcript_store().apply_scoped_transcript_lifecycle(
             mounted_subject_id,
             request,
             &runtime_budget.transcript_governance_budget,
             None,
             &hooks,
         )?;
+        if batch_rep
+            .as_ref()
+            .is_some_and(|batch| batch.learning_work_enqueued)
+        {
+            self.notify_learning_wake_for_conversation(&request.key, mounted_subject_id);
+        }
         Ok(report)
+    }
+}
+
+impl ScopedStoragePlatform {
+    pub(crate) fn notify_learning_wake_for_conversation(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+    ) {
+        self.learning_wake_registry.notify(|| {
+            let root = match self.subject_authority() {
+                Some(arc) => (**arc).clone(),
+                None => self
+                    .subject_authority_store()
+                    .read_root(&key.memory_space_id)?
+                    .ok_or_else(|| {
+                        Error::config("learning_wake", "missing subject authority root")
+                    })?,
+            };
+            let registry_digest = format!("sha256:{}", root.read_stamp().authority_digest);
+            let meta_key =
+                bm_core::memory::ConversationMeta::storage_key_for(key, mounted_subject_id);
+            let chat_id = self
+                .storage()
+                .get_json(
+                    crate::storage::schema::CONVERSATION_META_NAMESPACE,
+                    &meta_key,
+                )
+                .ok()
+                .flatten()
+                .and_then(|raw| {
+                    bm_core::compact_runtime::json::from_value::<bm_core::memory::ConversationMeta>(
+                        raw,
+                    )
+                    .ok()
+                })
+                .filter(|meta| meta.mounted_subject_id == mounted_subject_id && &meta.key == key)
+                .and_then(|meta| meta.external_thread_id)
+                .filter(|ext| !ext.trim().is_empty())
+                .unwrap_or_else(|| key.conversation_id.clone());
+            Ok(crate::MemoryLearningAttachmentIdentity::new(
+                self.learning_store_authority_digest(),
+                registry_digest,
+                key.memory_space_id.clone(),
+                mounted_subject_id.to_string(),
+                key.channel_id.clone(),
+                chat_id,
+            ))
+        });
     }
 }

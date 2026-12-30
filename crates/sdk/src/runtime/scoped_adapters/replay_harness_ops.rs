@@ -301,7 +301,7 @@ impl ScopedStoragePlatform {
             self.event_scope().clone(),
             rt_budget,
         );
-        self.transcript_store().delete_raw_in_scope(
+        let report = self.transcript_store().delete_raw_in_scope(
             subject_id,
             key,
             granularity,
@@ -309,7 +309,11 @@ impl ScopedStoragePlatform {
             &budget,
             None,
             &hooks,
-        )
+        )?;
+        if report.mutation_report.learning_work_enqueued {
+            self.notify_learning_wake_for_conversation(key, subject_id);
+        }
+        Ok(report)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -339,7 +343,7 @@ impl ScopedStoragePlatform {
             self.event_scope().clone(),
             rt_budget,
         );
-        self.transcript_store().transition_in_scope(
+        let report = self.transcript_store().transition_in_scope(
             subject_id,
             key,
             granularity,
@@ -348,7 +352,11 @@ impl ScopedStoragePlatform {
             budget,
             None,
             &hooks,
-        )
+        )?;
+        if report.mutation_report.learning_work_enqueued {
+            self.notify_learning_wake_for_conversation(key, subject_id);
+        }
+        Ok(report)
     }
     /// Overwrites a raw JSON document for fault-injection and corruption-detection tests.
     pub fn tamper_json_document_for_nonproduction_harness(

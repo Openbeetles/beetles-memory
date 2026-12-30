@@ -69,6 +69,7 @@ pub(crate) struct TranscriptLifecyclePlannedOwner {
     pub(crate) request: TranscriptLifecycleRequest,
     pub(crate) catalog_head: ConversationCatalogHead,
     pub(crate) changed_records: Vec<(TranscriptTurnRecord, TranscriptTurnRecord)>,
+    pub(crate) changed_headers: Vec<(TranscriptTurnHeader, TranscriptTurnHeader)>,
     pub(crate) mutations: Vec<Mutation>,
     pub(crate) preconditions: Vec<Precondition>,
 }
@@ -166,6 +167,7 @@ pub(crate) fn plan_transcript_lifecycle_in_snapshot(
     let mut affected_items = 0usize;
     let mut affected_run_ids = BTreeSet::new();
     let mut changed_records = Vec::new();
+    let mut changed_headers = Vec::new();
     let mut min_affected_turn_seq = u64::MAX;
 
     let (_, manifest_opt, manifest_before) =
@@ -516,8 +518,9 @@ pub(crate) fn plan_transcript_lifecycle_in_snapshot(
         affected_host_refs.extend(header.host_refs.iter().cloned());
         if let Some(before_rec) = before_settled_rec {
             let mut after_rec = before_rec.clone();
-            after_rec.apply_lifecycle_transition(request.transition, request.requested_at);
+            after_rec.apply_lifecycle_transition(request.transition, header.updated_at);
             changed_records.push((before_rec, after_rec));
+            changed_headers.push((before_header, header.clone()));
         }
         updated_headers.push(header);
     }
@@ -754,6 +757,7 @@ pub(crate) fn plan_transcript_lifecycle_in_snapshot(
             request: request.clone(),
             catalog_head,
             changed_records,
+            changed_headers,
             mutations,
             preconditions,
         }),

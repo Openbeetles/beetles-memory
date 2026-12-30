@@ -17,8 +17,8 @@ use crate::storage::types::{Mutation, Precondition, WriteBatch};
 
 use super::write_turn::{build_idempotency_spec, check_durable_receipt_in_snapshot, DurableOp};
 use super::{
-    count_batch_changes, decode_json_value, to_json_value, TranscriptAppendTurnItemsReport,
-    TranscriptBatchCommitReport, TranscriptDurableExecution, TranscriptStore, OPS_STAGE,
+    decode_json_value, to_json_value, TranscriptAppendTurnItemsReport, TranscriptDurableExecution,
+    TranscriptStore, OPS_STAGE,
 };
 
 impl TranscriptStore {
@@ -310,13 +310,9 @@ impl TranscriptStore {
                 mut report,
                 staged_receipt,
             } => {
-                let mut_count = batch.mutations.len();
-                let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
-                let commit_rep = self.storage().commit(batch)?;
-                let receipt = commit_rep.replayed_receipt.clone().or(staged_receipt);
-                report.mutation_report = Some(TranscriptBatchCommitReport::from_commit(
-                    commit_rep, mut_count, ev, json, blobs, ev_ids,
-                ));
+                let (commit_rep, batch_rep) = self.commit_batch_with_report(batch)?;
+                let receipt = commit_rep.replayed_receipt.or(staged_receipt);
+                report.mutation_report = Some(batch_rep);
                 Ok((Some(report), receipt, false))
             }
         }

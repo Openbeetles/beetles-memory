@@ -29,11 +29,12 @@ use super::keyring_and_pages::{
     load_catalog_head_exact_in_snapshot, load_turn_items_in_snapshot,
     load_validated_page_records_in_snapshot, verify_loaded_item,
 };
-use super::keys::{
-    encode_labeled, transcript_attr_storage_key_prefix, transcript_derived_ref_storage_key_prefix,
-    GatewayResponseTurnMapRecord,
-};
+use super::keys::{encode_labeled, GatewayResponseTurnMapRecord};
 use super::message_index::MESSAGE_INDEX_STAGE;
+use super::withdrawal_and_counts::{
+    load_validated_target_turns_in_snapshot, read_derived_memory_refs_for_turns_in_snapshot,
+    read_transcript_attrs_for_turns_in_snapshot,
+};
 use super::write_turn::check_metadata_access_in_snapshot;
 use super::{decode_json_value, TranscriptStore, OPS_STAGE};
 
@@ -171,24 +172,6 @@ pub(super) fn hydrate_blob_text_for_search_in_snapshot(
         return Ok(None);
     }
     Ok(None)
-}
-
-pub(super) fn list_transcript_attrs_in_snapshot(
-    snap: &dyn StorageSnapshot,
-    key: &ConversationKey,
-    subject_id: &str,
-    turn_id: Option<&str>,
-) -> Result<Vec<TranscriptAttrEnvelope>> {
-    let prefix = transcript_attr_storage_key_prefix(key, subject_id);
-    let mut attrs = Vec::new();
-    for (_, raw) in snap.list_json_prefix("conversation_transcript_attr", &prefix)? {
-        let env: TranscriptAttrEnvelope = decode_json_value(raw)?;
-        if &env.target.key == key && turn_id.is_none_or(|t| env.target.turn_id == t) {
-            attrs.push(env);
-        }
-    }
-    attrs.sort_by(|a, b| a.attr_id.cmp(&b.attr_id));
-    Ok(attrs)
 }
 
 pub(super) fn load_visible_timeline_backward_in_snapshot(
@@ -688,16 +671,9 @@ impl TranscriptStore {
         subject_id: &str,
         turn_id: Option<&str>,
     ) -> Result<Vec<DerivedMemoryRef>> {
-        let prefix = transcript_derived_ref_storage_key_prefix(key, subject_id);
         self.storage().with_snapshot(|snap| {
-            let mut refs = Vec::new();
-            for (_, raw) in snap.list_json_prefix("conversation_transcript_derived_ref", &prefix)? {
-                let derived: DerivedMemoryRef = decode_json_value(raw)?;
-                if turn_id.is_none_or(|t| derived.source.turn_id == t) {
-                    refs.push(derived);
-                }
-            }
-            Ok(refs)
+            let turns = load_validated_target_turns_in_snapshot(snap, key, subject_id, turn_id)?;
+            read_derived_memory_refs_for_turns_in_snapshot(snap, key, subject_id, &turns)
         })
     }
 
@@ -707,7 +683,9 @@ impl TranscriptStore {
         subject_id: &str,
         turn_id: Option<&str>,
     ) -> Result<Vec<TranscriptAttrEnvelope>> {
-        self.storage()
-            .with_snapshot(|snap| list_transcript_attrs_in_snapshot(snap, key, subject_id, turn_id))
+        self.storage().with_snapshot(|snap| {
+            let turns = load_validated_target_turns_in_snapshot(snap, key, subject_id, turn_id)?;
+            read_transcript_attrs_for_turns_in_snapshot(snap, key, subject_id, &turns)
+        })
     }
 }

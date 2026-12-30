@@ -404,6 +404,10 @@ impl TranscriptLifecycleHooks for ProceduralLifecycleTestHooks {
         request: &TranscriptLifecycleRequest,
         _mounted_subject_id: &str,
         changed_records: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+        _changed_headers: &[(
+            bm_core::memory::TranscriptTurnHeader,
+            bm_core::memory::TranscriptTurnHeader,
+        )],
         _operation: &bm_core::memory::MemoryMutationOperationIdentity,
         batch: &mut crate::storage::types::WriteBatch,
     ) -> Result<()> {

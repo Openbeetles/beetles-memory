@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::budget::TranscriptGovernanceBudget;
 use bm_core::memory::{
-    ConversationKey, PrivateFactScope, TranscriptAttrEnvelope, TranscriptItemPayload,
+    ConversationKey, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
+    PrivateFactScope, TranscriptAttrEnvelope, TranscriptItemPayload,
     TranscriptLifecycleGranularity, TranscriptLifecycleRequest, TranscriptLifecycleState,
     TranscriptLifecycleTransition, TranscriptLocator, TranscriptRedactionState,
     TranscriptTurnHeader,
 };
 use bm_core::{Error, Result};
+use sha2::{Digest, Sha256};
 
 use crate::runtime::recall_store::index::{
     next_entry_revision, remove_recall_index_address, replace_recall_index_address,
@@ -39,8 +41,8 @@ use super::settlement::{
     append_planned_index_updates, merge_preconditions, transcript_catalog_head_from_headers,
 };
 use super::{
-    count_batch_changes, decode_json_value, to_json_value, TranscriptBatchCommitReport,
-    TranscriptDeleteRawReport, TranscriptStore, OPS_STAGE,
+    decode_json_value, to_json_value, TranscriptBatchCommitReport, TranscriptDeleteRawReport,
+    TranscriptStore, OPS_STAGE,
 };
 
 impl TranscriptStore {
@@ -92,22 +94,32 @@ impl TranscriptStore {
             if access.is_some_and(|scope| !scope.permits_turn_header(&header)) {
                 return Err(Error::not_found(OPS_STAGE, "turn not found"));
             }
-            let items = load_turn_items_in_snapshot(snap, subject_id, &header)?;
-            let mut item = items
-                .into_iter()
-                .find(|c| &c.item_id == item_id)
+            let before_header = header.clone();
+            let mut items = load_turn_items_in_snapshot(snap, subject_id, &header)?;
+            let target_idx = items
+                .iter()
+                .position(|c| &c.item_id == item_id)
                 .ok_or_else(|| Error::config_code(OPS_STAGE, "transcript_item_not_found"))?;
-            if item.lifecycle_state == TranscriptLifecycleState::RawDeleted {
+            if items[target_idx].lifecycle_state == TranscriptLifecycleState::RawDeleted {
                 return Ok(None);
             }
+            let before_settled_rec = if !before_header.turn_phase.is_open() {
+                Some(bm_core::memory::project_settled_turn_record(
+                    &before_header,
+                    &items,
+                    |blob_key| snap.get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key),
+                )?)
+            } else {
+                None
+            };
             let mut affected_run_ids = BTreeSet::new();
-            if let TranscriptItemPayload::WorkMilestone(body) = &item.payload {
+            if let TranscriptItemPayload::WorkMilestone(body) = &items[target_idx].payload {
                 affected_run_ids.insert(body.run_id.clone());
             }
-            let item_key = item.storage_key();
-            let raw_item = to_json_value(&item)?;
-            let min_affected_item_seq = item.item_seq;
-            let min_affected_turn_seq = item.turn_seq;
+            let item_key = items[target_idx].storage_key();
+            let raw_item = to_json_value(&items[target_idx])?;
+            let min_affected_item_seq = items[target_idx].item_seq;
+            let min_affected_turn_seq = items[target_idx].turn_seq;
 
             let mut preconditions = vec![
                 Precondition::JsonExact {
@@ -122,8 +134,9 @@ impl TranscriptStore {
                 },
             ];
             let mut mutations = Vec::new();
-            let blobs = item.redact_raw_tombstone();
+            let blobs = items[target_idx].redact_raw_tombstone();
             let deleted_blobs = blobs.len();
+            let deleted_blob_set: BTreeSet<String> = blobs.iter().cloned().collect();
             for blob_key in blobs {
                 mutations.push(Mutation::DeleteBlobIfPresent {
                     namespace: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(),
@@ -132,20 +145,32 @@ impl TranscriptStore {
             }
             clear_item_message_index_row_in_snapshot(
                 snap,
-                &item,
+                &items[target_idx],
                 &mut preconditions,
                 &mut mutations,
             )?;
-            item.validate_item()?;
+            items[target_idx].validate_item()?;
             mutations.push(Mutation::PutJson {
                 namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
                 key: item_key,
-                value: to_json_value(&item)?,
+                value: to_json_value(&items[target_idx])?,
             });
 
-            if !header.turn_phase.is_open()
-                && header.mark_single_item_raw_deleted(item_id, now_secs)
-            {
+            let header_changed = if !header.turn_phase.is_open() {
+                let changed = header.mark_single_item_raw_deleted(item_id, now_secs);
+                super::item_delete_fence::plan_single_item_delete_raw_procedural_fence_in_snapshot(
+                    snap,
+                    &before_header,
+                    &header,
+                    now_secs,
+                    &mut preconditions,
+                    &mut mutations,
+                )?;
+                changed
+            } else {
+                false
+            };
+            if header_changed {
                 header.validate_header()?;
                 let header_value = to_json_value(&header)?;
                 mutations.push(Mutation::PutJson {
@@ -307,6 +332,62 @@ impl TranscriptStore {
                 WriteBatch::new(format!("v32-delete-raw:{}:{now_secs}", key.conversation_id));
             batch.preconditions = preconditions;
             batch.mutations = mutations;
+            if let Some(before_rec) = before_settled_rec {
+                let after_rec = bm_core::memory::project_settled_turn_record(
+                    &header,
+                    &items,
+                    |blob_key| {
+                        if deleted_blob_set.contains(blob_key) {
+                            Ok(None)
+                        } else {
+                            snap.get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key)
+                        }
+                    },
+                )?;
+                let requested_by = access
+                    .map_or(subject_id, |s| s.actor().subject_id.as_str())
+                    .to_string();
+                let req = TranscriptLifecycleRequest {
+                    key: key.clone(),
+                    turn_id: Some(turn_id.clone()),
+                    transition: TranscriptLifecycleTransition::DeleteRaw,
+                    reason: "delete_raw_item".into(),
+                    requested_by: requested_by.clone(),
+                    requested_at: now_secs,
+                };
+                let intent_bytes = bm_core::compact_runtime::json::to_vec(&(
+                    &req,
+                    item_id,
+                    now_secs,
+                ))
+                .map_err(|e| Error::config(OPS_STAGE, e.to_string()))?;
+                let intent_digest = format!("sha256:{:x}", Sha256::digest(&intent_bytes));
+                let op_id = format!("transcript-item-delete-raw-{intent_digest}");
+                let identity = match access {
+                    Some(src) => MemoryMutationOperationIdentity::for_subjects(
+                        op_id,
+                        src.mounted(),
+                        src.actor(),
+                        MemoryMutationOperationKind::ProceduralLifecycle,
+                    )?,
+                    None => MemoryMutationOperationIdentity::new(
+                        op_id,
+                        &key.memory_space_id,
+                        subject_id,
+                        &requested_by,
+                        MemoryMutationOperationKind::ProceduralLifecycle,
+                    )?,
+                };
+                hooks.plan_cross_plane_withdrawal(
+                    snap,
+                    &req,
+                    subject_id,
+                    &[(before_rec, after_rec)],
+                    &[(before_header, header)],
+                    &identity,
+                    &mut batch,
+                )?;
+            }
             crate::runtime::recall_store::evidence_and_bindings::append_recall_owner_scope_binding_closure(
                 snap,
                 &key.memory_space_id,
@@ -333,17 +414,13 @@ impl TranscriptStore {
                 mutation_report: TranscriptBatchCommitReport::empty(),
             });
         };
-        let mut_count = batch.mutations.len();
-        let (ev, json, blobs, ev_ids) = count_batch_changes(&batch.mutations);
-        let commit_rep = self.storage().commit(batch)?;
+        let mutation_report = self.commit_transcript_batch(batch)?;
         Ok(TranscriptDeleteRawReport {
             deleted_blobs,
             affected_items: 1,
             affected_turns: 0,
             invalidated_compaction_checkpoint: invalidated,
-            mutation_report: TranscriptBatchCommitReport::from_commit(
-                commit_rep, mut_count, ev, json, blobs, ev_ids,
-            ),
+            mutation_report,
         })
     }
 

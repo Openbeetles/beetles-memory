@@ -28,9 +28,9 @@ use super::keys::{digest, term_digest};
 use super::message_index::{recent_session_slice, MESSAGE_INDEX_STAGE};
 use super::query_ops::{
     hydrate_blob_text_for_search_in_snapshot, indexed_turn_in_snapshot,
-    list_transcript_attrs_in_snapshot, scan_message_rows_in_snapshot, search_position,
-    serialized_len, STALE_CURSOR_STAGE,
+    scan_message_rows_in_snapshot, search_position, serialized_len, STALE_CURSOR_STAGE,
 };
+use super::withdrawal_and_counts::read_transcript_attrs_for_turns_in_snapshot;
 use super::{current_unix_secs, TranscriptStore};
 
 impl TranscriptStore {
@@ -543,7 +543,6 @@ impl TranscriptStore {
                 .saturating_add(limit.max(1) as u64)
                 .min(claims.snapshot_upper_bound);
             let mut turns = Vec::new();
-            let mut attrs = Vec::new();
             if start <= end {
                 let pages =
                     conversation_page_for_sequence(start)?..=conversation_page_for_sequence(end)?;
@@ -552,17 +551,12 @@ impl TranscriptStore {
                         snap, key, subject, &manifest, page,
                     )? {
                         if (start..=end).contains(&turn.sequence) && scope.permits_turn(&turn) {
-                            attrs.extend(list_transcript_attrs_in_snapshot(
-                                snap,
-                                key,
-                                subject,
-                                Some(&turn.turn_id),
-                            )?);
                             turns.push(turn);
                         }
                     }
                 }
             }
+            let attrs = read_transcript_attrs_for_turns_in_snapshot(snap, key, subject, &turns)?;
             let more = end < claims.snapshot_upper_bound;
             let next = if more {
                 claims.position = end;

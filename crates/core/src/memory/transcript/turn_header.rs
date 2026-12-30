@@ -396,6 +396,12 @@ impl TranscriptTurnHeader {
             }
         }
         if touched {
+            if summary.delivery_status == MemoryTurnDeliveryStatus::Delivered
+                && summary.tool_observations.is_empty()
+                && !summary.message_refs.iter().any(|m| m.settlement.is_some())
+            {
+                summary.delivery_status = MemoryTurnDeliveryStatus::UserOnly;
+            }
             summary.refresh_host_ui_stats(self.lifecycle_state, self.redaction_state);
             self.updated_at = self.updated_at.max(updated_at);
         }

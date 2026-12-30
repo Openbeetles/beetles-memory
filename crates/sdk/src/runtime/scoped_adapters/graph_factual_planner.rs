@@ -38,6 +38,15 @@ pub(crate) fn project_long_term_evidence_in_snapshot(
     entry: &LongTermMemoryEntry,
     changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
 ) -> Result<LongTermMemoryEntry> {
+    project_long_term_evidence_with_headers_in_snapshot(snap, entry, changed, &[])
+}
+
+pub(crate) fn project_long_term_evidence_with_headers_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    entry: &LongTermMemoryEntry,
+    changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+    changed_headers: &[(TranscriptTurnHeader, TranscriptTurnHeader)],
+) -> Result<LongTermMemoryEntry> {
     let mut available = BTreeSet::new();
     for source in &entry.transcript_sources {
         let Some(subject) = source.subject_id.as_deref() else {
@@ -49,24 +58,38 @@ pub(crate) fn project_long_term_evidence_in_snapshot(
             &source.conversation_id,
         )?;
         let physical_key = TranscriptTurnHeader::storage_key_for(&key, subject, &source.turn_id);
-        let overlay = changed.iter().find(|(_, after)| {
-            after.key == key && after.subject == subject && after.turn_id == source.turn_id
+        let header_overlay = changed_headers.iter().find(|(_, after)| {
+            after.key == key
+                && after.mounted_subject_id == subject
+                && after.turn_id == source.turn_id
         });
-        let is_available = match overlay {
-            Some((_, after)) => {
-                source.is_available_for_fact(after, entry.subject_visibility.private_scope())
+        let is_available = match header_overlay {
+            Some((_, after_header)) => source.is_available_for_fact_header(
+                after_header,
+                entry.subject_visibility.private_scope(),
+            ),
+            None => {
+                let record_overlay = changed.iter().find(|(_, after)| {
+                    after.key == key && after.subject == subject && after.turn_id == source.turn_id
+                });
+                match record_overlay {
+                    Some((_, after)) => source
+                        .is_available_for_fact(after, entry.subject_visibility.private_scope()),
+                    None => snap
+                        .get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &physical_key)?
+                        .map(bm_core::compact_runtime::json::from_value::<TranscriptTurnHeader>)
+                        .transpose()
+                        .map_err(|error| {
+                            Error::config("long_term_source_evidence", error.to_string())
+                        })?
+                        .is_some_and(|header| {
+                            source.is_available_for_fact_header(
+                                &header,
+                                entry.subject_visibility.private_scope(),
+                            )
+                        }),
+                }
             }
-            None => snap
-                .get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &physical_key)?
-                .map(bm_core::compact_runtime::json::from_value::<TranscriptTurnHeader>)
-                .transpose()
-                .map_err(|error| Error::config("long_term_source_evidence", error.to_string()))?
-                .is_some_and(|header| {
-                    source.is_available_for_fact_header(
-                        &header,
-                        entry.subject_visibility.private_scope(),
-                    )
-                }),
         };
         if is_available {
             available.insert(source.display_citation());
@@ -110,16 +133,76 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_in_snapshot(
     budget: &RuntimeBudgetReport,
     purged_owner_ids: &BTreeSet<String>,
 ) -> Result<ScopedOwnerMutationPlan> {
-    let withdrawn: BTreeSet<String> = changed
-        .iter()
-        .filter(|(before, after)| {
-            before.redaction_state == TranscriptRedactionState::RawAvailable
-                && after.redaction_state != TranscriptRedactionState::RawAvailable
+    plan_transcript_factual_source_withdrawal_with_headers_in_snapshot(
+        snap,
+        space,
+        changed,
+        &[],
+        budget,
+        purged_owner_ids,
+    )
+}
+
+fn header_withdrew_factual_source(
+    before: &TranscriptTurnHeader,
+    after: &TranscriptTurnHeader,
+) -> bool {
+    if before.redaction_state == TranscriptRedactionState::RawAvailable
+        && after.redaction_state != TranscriptRedactionState::RawAvailable
+    {
+        return true;
+    }
+    before
+        .settled_summary
+        .as_ref()
+        .zip(after.settled_summary.as_ref())
+        .is_some_and(|(b_sum, a_sum)| {
+            a_sum.message_refs.iter().any(|a_msg| {
+                a_msg.raw_deleted
+                    && b_sum
+                        .message_refs
+                        .iter()
+                        .any(|b_msg| b_msg.message_id == a_msg.message_id && !b_msg.raw_deleted)
+            })
         })
+}
+
+pub(crate) fn plan_transcript_factual_source_withdrawal_with_headers_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    space: &str,
+    changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
+    changed_headers: &[(TranscriptTurnHeader, TranscriptTurnHeader)],
+    budget: &RuntimeBudgetReport,
+    purged_owner_ids: &BTreeSet<String>,
+) -> Result<ScopedOwnerMutationPlan> {
+    let mut withdrawn: BTreeSet<String> = changed_headers
+        .iter()
+        .filter(|(before, after)| header_withdrew_factual_source(before, after))
         .map(|(before, _)| {
-            TranscriptTurnHeader::storage_key_for(&before.key, &before.subject, &before.turn_id)
+            TranscriptTurnHeader::storage_key_for(
+                &before.key,
+                &before.mounted_subject_id,
+                &before.turn_id,
+            )
         })
         .collect();
+    if changed_headers.is_empty() {
+        withdrawn.extend(
+            changed
+                .iter()
+                .filter(|(before, after)| {
+                    before.redaction_state == TranscriptRedactionState::RawAvailable
+                        && after.redaction_state != TranscriptRedactionState::RawAvailable
+                })
+                .map(|(before, _)| {
+                    TranscriptTurnHeader::storage_key_for(
+                        &before.key,
+                        &before.subject,
+                        &before.turn_id,
+                    )
+                }),
+        );
+    }
     if withdrawn.is_empty() {
         return Ok(ScopedOwnerMutationPlan::default());
     }
@@ -135,7 +218,12 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_in_snapshot(
     let mut changes = BTreeMap::new();
     let mut rejected_by_owner = BTreeMap::new();
     for entry in entries {
-        let projected = project_long_term_evidence_in_snapshot(snap, &entry, changed)?;
+        let projected = project_long_term_evidence_with_headers_in_snapshot(
+            snap,
+            &entry,
+            changed,
+            changed_headers,
+        )?;
         let rejected = entry
             .transcript_sources
             .iter()
