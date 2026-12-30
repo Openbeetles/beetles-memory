@@ -1138,7 +1138,7 @@ impl MemoryRuntime {
     }
 
     fn mark_esp_gov_job_cancelled(job: &mut PostTurnGovernanceJob, now: u64) -> Result<()> {
-        *job = job.cancel("source_withdrawn", now)?;
+        job.apply_cancel("source_withdrawn", now)?;
         Ok(())
     }
 
