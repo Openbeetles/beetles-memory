@@ -704,7 +704,7 @@ fn run_authority_and_security_regressions(storage: MemoryStorage) {
     storage
         .commit(
             WriteBatch::new("tx-seed-corrupt-receipt")
-                .with_privilege(WritePrivilege::SoulGovernance)
+                .with_privilege(WritePrivilege::NonproductionTamper)
                 .with_mutation(Mutation::PutJson {
                     namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
                     key: corrupt_key,

@@ -77,6 +77,7 @@ fn seed_stream_source(
         .storage()
         .commit(
             WriteBatch::new("seed-stream-extra")
+                .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper)
                 .with_mutation(Mutation::PutJson {
                     namespace: bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
                     key: pub_rcpt.identity.storage_key(),

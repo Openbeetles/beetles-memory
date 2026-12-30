@@ -193,7 +193,45 @@ pub(crate) fn validate_write_batch(
 
     for mutation in &batch.mutations {
         match mutation {
-            Mutation::PutJson { namespace, key, .. } => {
+            Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } => {
+                if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE
+                    && !batch.privilege.bypasses_mor_contract_for_tamper_test()
+                {
+                    if !batch.privilege.allows_mor_replace_or_delete() {
+                        let has_absent_fence = batch.preconditions.iter().any(|pre| {
+                            matches!(
+                                pre,
+                                Precondition::JsonAbsent {
+                                    namespace: ns,
+                                    key: k
+                                } if ns == MEMORY_MUTATION_RECEIPT_NAMESPACE && k == key
+                            )
+                        });
+                        if !has_absent_fence {
+                            return Err(Error::config_code(
+                                STORAGE_TX_STAGE,
+                                "raw_mutation_receipt_namespace_forbidden",
+                            ));
+                        }
+                    }
+                    let receipt: MemoryMutationReceipt = serde_json::from_value(value.clone())
+                        .map_err(|_| {
+                            Error::config_code(
+                                STORAGE_TX_STAGE,
+                                "invalid_mutation_receipt_contract",
+                            )
+                        })?;
+                    receipt.validate_contract().map_err(|_| {
+                        Error::config_code(STORAGE_TX_STAGE, "invalid_mutation_receipt_contract")
+                    })?;
+                    receipt.business_result_digest().map_err(|_| {
+                        Error::config_code(STORAGE_TX_STAGE, "invalid_mutation_receipt_contract")
+                    })?;
+                }
                 require_registered_json_namespace(namespace)?;
                 enforce_logical_key_budget(capacity, namespace, key, "mutation_json")?;
                 enforce_namespace_privilege(namespace, batch.privilege, false)?;
@@ -206,6 +244,14 @@ pub(crate) fn validate_write_batch(
             }
             Mutation::DeleteJson { namespace, key }
             | Mutation::DeleteJsonIfPresent { namespace, key } => {
+                if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE
+                    && !batch.privilege.allows_mor_replace_or_delete()
+                {
+                    return Err(Error::config_code(
+                        STORAGE_TX_STAGE,
+                        "raw_mutation_receipt_namespace_forbidden",
+                    ));
+                }
                 require_registered_json_namespace(namespace)?;
                 enforce_logical_key_budget(capacity, namespace, key, "mutation_json")?;
                 enforce_namespace_privilege(namespace, batch.privilege, true)?;

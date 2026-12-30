@@ -385,7 +385,8 @@ fn make_runtime_skill(
 }
 
 fn commit_raw_puts(storage: &MemoryStorage, tx_id: &str, puts: Vec<(&str, String, Value)>) {
-    let mut batch = WriteBatch::new(tx_id);
+    let mut batch = WriteBatch::new(tx_id)
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     for (ns, key, value) in puts {
         batch.mutations.push(put_json(ns, &key, value));
     }
@@ -2306,7 +2307,8 @@ fn procedural_domain_verifier_healthy_full_store_and_fault_injection_matrix() {
     {
         let storage = open_in_memory();
         let (budget, _, binding, _, _, _, _, _, _) = seed_healthy_procedural_store(&storage, now);
-        let mut del = WriteBatch::new("fault-1-del-prod-receipt");
+        let mut del = WriteBatch::new("fault-1-del-prod-receipt")
+            .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
         del.mutations.push(Mutation::DeleteJson {
             namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
             key: binding.operation_identity.storage_key(),

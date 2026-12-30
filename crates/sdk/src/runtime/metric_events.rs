@@ -77,9 +77,7 @@ pub(crate) fn read_storage_metric_events(
 
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 mod sqlite_reader {
-    use std::fs::{self, File};
-    use std::io::Read;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
     use bm_core::{Error, Result};
@@ -88,144 +86,20 @@ mod sqlite_reader {
     use crate::storage::config::StoreCapacityBudget;
     use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
     use crate::storage::sqlite::ddl::SQLITE_APPLICATION_ID;
+    use crate::storage::sqlite::preflight::{
+        preflight_sqlite_existing, verify_unchanged_identity, SqlitePreflightMode,
+    };
     use crate::storage::types::MemoryStoreEvent;
 
     use super::StoreMetricEventSourceRead;
 
     const STAGE: &str = "runtime_metrics_event_store";
-    const PREFLIGHT_STAGE: &str = "sqlite_store_open_preflight";
-    const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
-
-    struct VerifiedSqliteFile {
-        canonical_path: PathBuf,
-        #[cfg(unix)]
-        dev: u64,
-        #[cfg(unix)]
-        ino: u64,
-    }
-
-    fn verify_path_and_header(path: &Path) -> Result<VerifiedSqliteFile> {
-        let meta = match fs::symlink_metadata(path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::config(
-                    "runtime_metrics_event_store_root",
-                    "SQLite metric source is missing",
-                ));
-            }
-            Err(err) => return Err(Error::storage(PREFLIGHT_STAGE, err)),
-        };
-        if meta.file_type().is_symlink() {
-            return Err(Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite database path must not be a symbolic link",
-            ));
-        }
-        if !meta.file_type().is_file() {
-            return Err(Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite database path must be a regular file",
-            ));
-        }
-        let raw_parent = path.parent().ok_or_else(|| {
-            Error::config(PREFLIGHT_STAGE, "SQLite database path must have a parent")
-        })?;
-        let parent = if raw_parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            raw_parent
-        };
-        let file_name = path.file_name().ok_or_else(|| {
-            Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite database path must have a file name",
-            )
-        })?;
-        let canonical_parent =
-            fs::canonicalize(parent).map_err(|err| Error::storage(PREFLIGHT_STAGE, err))?;
-        let canonical_path = canonical_parent.join(file_name);
-
-        let mut file =
-            File::open(&canonical_path).map_err(|err| Error::storage(PREFLIGHT_STAGE, err))?;
-        #[cfg(unix)]
-        let (dev, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            let open_meta = file
-                .metadata()
-                .map_err(|err| Error::storage(PREFLIGHT_STAGE, err))?;
-            if open_meta.dev() != meta.dev() || open_meta.ino() != meta.ino() {
-                return Err(Error::config(
-                    PREFLIGHT_STAGE,
-                    "SQLite database file changed during preflight",
-                ));
-            }
-            (meta.dev(), meta.ino())
-        };
-
-        // Inspect 100-byte SQLite header before opening rusqlite so unrelated WAL DBs are
-        // rejected without creating -shm/-wal sidecar files on disk.
-        let mut header = [0u8; 100];
-        file.read_exact(&mut header).map_err(|_| {
-            Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite metric source is shorter than a valid SQLite header",
-            )
-        })?;
-        if &header[0..16] != SQLITE_MAGIC {
-            return Err(Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite metric source header magic is invalid",
-            ));
-        }
-        let user_version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
-        let app_id = i32::from_be_bytes([header[68], header[69], header[70], header[71]]);
-        if app_id != SQLITE_APPLICATION_ID || user_version != STORE_SCHEMA_VERSION {
-            return Err(Error::config(
-                PREFLIGHT_STAGE,
-                format!(
-                    "unsupported SQLite application_id/user_version ({app_id:#x}, v{user_version})"
-                ),
-            ));
-        }
-
-        Ok(VerifiedSqliteFile {
-            canonical_path,
-            #[cfg(unix)]
-            dev,
-            #[cfg(unix)]
-            ino,
-        })
-    }
-
-    fn verify_unchanged_identity(path: &Path, expected: &VerifiedSqliteFile) -> Result<()> {
-        let meta =
-            fs::symlink_metadata(path).map_err(|err| Error::storage(PREFLIGHT_STAGE, err))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(Error::config(
-                PREFLIGHT_STAGE,
-                "SQLite database path changed to non-regular file during read",
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.dev() != expected.dev || meta.ino() != expected.ino {
-                return Err(Error::config(
-                    PREFLIGHT_STAGE,
-                    "SQLite database identity changed during read",
-                ));
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = expected;
-        Ok(())
-    }
 
     pub(crate) fn read_sqlite_metric_events(
         path: &Path,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
-        let verified = verify_path_and_header(path)?;
+        let verified = preflight_sqlite_existing(path, SqlitePreflightMode::MetricSource)?;
         let mut conn = Connection::open_with_flags(
             &verified.canonical_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,

@@ -155,7 +155,6 @@ mod backend_impl {
                 schema_id: STORE_SCHEMA_ID.to_string(),
                 schema_version: STORE_SCHEMA_VERSION,
                 mount_mode,
-                open_event_id: None,
                 repair,
                 sqlite: None,
             };

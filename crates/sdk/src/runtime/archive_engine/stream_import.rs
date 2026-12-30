@@ -426,7 +426,8 @@ pub(crate) fn import_memory_space_stream_with_guard(
     let mut delete_blobs = Vec::<(String, String)>::new();
     let mut delete_event_ids = Vec::<String>::new();
     let mut extra_derived_json = Vec::<(String, String, Value)>::new();
-    let mut staged_rewrite = WriteBatch::new("staged_reconcile_rewrite");
+    let mut staged_rewrite =
+        WriteBatch::new("staged_reconcile_rewrite").with_privilege(WritePrivilege::ArchiveImport);
     let mut live_disclosure = super::disclosure::ArchiveEventDisclosure::default();
 
     staged.with_snapshot(|staged_snap| {

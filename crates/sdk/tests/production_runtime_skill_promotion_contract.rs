@@ -3792,7 +3792,6 @@ fn successive_source_deletion_accepts_a_proven_already_erased_promotion() {
     drop(memory);
     drop(store);
     let reopened = support::open_memory_store(config).unwrap();
-    assert!(reopened.open_report().open_event_id.is_none());
     assert_eq!(
         reopened.export_replay_snapshot().unwrap(),
         final_state,

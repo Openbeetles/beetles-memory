@@ -133,6 +133,16 @@ impl ScopedStoragePlatform {
             ));
         }
         let _maint_guard = super::maintenance_hook::acquire_sqlite_maintenance_guard(config)?;
+        #[cfg(feature = "sqlite-store")]
+        {
+            let path = config
+                .data_path()
+                .ok_or_else(|| Error::config_code("storage_maintenance", "sqlite_path_missing"))?;
+            crate::storage::sqlite::preflight::preflight_sqlite_existing(
+                path,
+                crate::storage::sqlite::preflight::SqlitePreflightMode::OfflineMaintenance,
+            )?;
+        }
         let storage = MemoryStorage::open(config.clone())?;
         let budget = storage.runtime_budget(current_unix_secs().max(1));
         let hook = SdkDomainMaintenanceHook::from_runtime_budget(&budget);
@@ -149,6 +159,16 @@ impl ScopedStoragePlatform {
             ));
         }
         let _maint_guard = super::maintenance_hook::acquire_sqlite_maintenance_guard(config)?;
+        #[cfg(feature = "sqlite-store")]
+        {
+            let path = config
+                .data_path()
+                .ok_or_else(|| Error::config_code("storage_maintenance", "sqlite_path_missing"))?;
+            crate::storage::sqlite::preflight::preflight_sqlite_existing(
+                path,
+                crate::storage::sqlite::preflight::SqlitePreflightMode::OfflineMaintenance,
+            )?;
+        }
         let storage = MemoryStorage::open(config.clone())?;
         let budget = storage.runtime_budget(current_unix_secs().max(1));
         let hook = SdkDomainMaintenanceHook::from_runtime_budget(&budget);

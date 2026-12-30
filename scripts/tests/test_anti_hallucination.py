@@ -211,7 +211,7 @@ class AntiHallucinationGateTests(unittest.TestCase):
             errs = gate.check_storage_no_reverse_deps(root)
             self.assertEqual(len(errs), 4)
 
-    def test_storage_line_budget_catches_oversized_file_and_total(self) -> None:
+    def test_storage_line_budget_enforces_per_file_prod_limit_without_total_cap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _make_clean_repo(root)
@@ -222,11 +222,19 @@ class AntiHallucinationGateTests(unittest.TestCase):
             self.assertEqual(len(errs), 1)
             self.assertIn("huge.rs", errs[0])
             (storage / "huge.rs").unlink()
+            # Inline #[cfg(test)] lines must be excluded from the 800-line prod limit.
+            (storage / "with_tests.rs").write_text(
+                ("pub fn a() {}\n" * 750)
+                + "#[cfg(test)]\nmod tests {\n"
+                + ("    fn t() {}\n" * 100)
+                + "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(gate.check_storage_line_budget(root), [])
+            # More than 9,500 total lines across modular <=800-line files is allowed.
             for i in range(13):
                 (storage / f"m{i}.rs").write_text("pub fn a() {}\n" * 750, encoding="utf-8")
-            errs_total = gate.check_storage_line_budget(root)
-            self.assertEqual(len(errs_total), 1)
-            self.assertIn("total prod lines", errs_total[0])
+            self.assertEqual(gate.check_storage_line_budget(root), [])
 
     def test_no_legacy_store_regression_catches_dir_and_symbols(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -244,6 +252,7 @@ class AntiHallucinationGateTests(unittest.TestCase):
                 "metered_vfs",
                 "StoreOpenClosureCertificate",
                 "closure_certificate_digest",
+                "open_event_id",
                 "MemoryMutationAuditRecord",
                 "MEMORY_MUTATION_AUDIT_NAMESPACE",
                 "validate_pair_with_audit",
@@ -300,6 +309,63 @@ class AntiHallucinationGateTests(unittest.TestCase):
             self.assertEqual(len(errs), 2)
             self.assertTrue(any("read_snapshot.rs:1" in e for e in errs))
             self.assertTrue(any("pristine_verify.rs:1" in e for e in errs))
+
+    def test_no_raw_mor_namespace_bypass_catches_missing_guard_and_store_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_repo(root)
+            backend = root / "crates/sdk/src/storage/backend.rs"
+            backend.parent.mkdir(parents=True)
+            backend.write_text(
+                'pub fn validate_write_batch() {\n'
+                '    let _ = (MEMORY_MUTATION_RECEIPT_NAMESPACE, "raw_mutation_receipt_namespace_forbidden");\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(gate.check_no_raw_mor_namespace_bypass(root), [])
+            backend.write_text("pub fn validate_write_batch() {}\n", encoding="utf-8")
+            esp = root / "crates/sdk/src/runtime/esp_compact/store.rs"
+            esp.parent.mkdir(parents=True)
+            esp.write_text('pub fn open() { let _ = "store-open-1"; }\n', encoding="utf-8")
+            errs = gate.check_no_raw_mor_namespace_bypass(root)
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("validate_write_batch" in e for e in errs))
+            self.assertTrue(any("store-open-" in e for e in errs))
+
+    def test_sqlite_open_nofollow_and_ddl_idempotence_catches_missing_clauses(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_repo(root)
+            sqlite_dir = root / "crates/sdk/src/storage/sqlite"
+            sqlite_dir.mkdir(parents=True)
+            (sqlite_dir / "mod.rs").write_text(
+                "fn ok() { Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW); }\n",
+                encoding="utf-8",
+            )
+            (sqlite_dir / "ddl.rs").write_text(
+                'pub(crate) const INDEXES_AND_VIEWS_DDL: &str = r#"\n'
+                'CREATE INDEX IF NOT EXISTS i1 ON bm_kv(key);\n'
+                'CREATE TRIGGER IF NOT EXISTS t1 AFTER INSERT ON bm_kv BEGIN SELECT 1; END;\n'
+                '"#;\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(gate.check_sqlite_open_nofollow_and_ddl_idempotence(root), [])
+            (sqlite_dir / "mod.rs").write_text(
+                "fn bad() { Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY); }\n",
+                encoding="utf-8",
+            )
+            (sqlite_dir / "ddl.rs").write_text(
+                'pub(crate) const INDEXES_AND_VIEWS_DDL: &str = r#"\n'
+                'CREATE INDEX i1 ON bm_kv(key);\n'
+                'CREATE TABLE bm_t (a INT);\n'
+                '"#;\n',
+                encoding="utf-8",
+            )
+            errs = gate.check_sqlite_open_nofollow_and_ddl_idempotence(root)
+            self.assertEqual(len(errs), 3)
+            self.assertTrue(any("SQLITE_OPEN_NOFOLLOW" in e for e in errs))
+            self.assertTrue(any("CREATE INDEX" in e for e in errs))
+            self.assertTrue(any("CREATE TABLE" in e for e in errs))
 
 
 class CargoTestNonemptyTests(unittest.TestCase):

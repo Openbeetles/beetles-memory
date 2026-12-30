@@ -22,6 +22,10 @@ pub(crate) mod types;
 #[cfg(all(test, not(feature = "target-esp")))]
 mod offline_tests;
 #[cfg(all(test, feature = "sqlite-store", not(feature = "target-esp")))]
+mod r_batch3_sqlite_tests;
+#[cfg(all(test, not(feature = "target-esp")))]
+mod r_batch3_tests;
+#[cfg(all(test, feature = "sqlite-store", not(feature = "target-esp")))]
 mod sqlite_tests;
 #[cfg(all(test, not(feature = "target-esp")))]
 mod tests;
@@ -176,7 +180,11 @@ impl MemoryStorage {
                         .iter()
                         .any(|r| r == "nonproduction_store_budget_limit");
                 Arc::new(InMemoryBackend::open(
-                    &config, capacity, mount_mode, cap_ev,
+                    &config,
+                    capacity,
+                    mount_mode,
+                    cap_ev,
+                    Arc::clone(&budget_authority),
                 )?)
             }
             StoreBackendKind::Embedded => {
@@ -404,6 +412,13 @@ impl MemoryStorage {
                     "sqlite_store_required",
                 ));
             }
+            let path = config
+                .data_path()
+                .ok_or_else(|| Error::config_code("storage_maintenance", "sqlite_path_missing"))?;
+            crate::storage::sqlite::preflight::preflight_sqlite_existing(
+                path,
+                crate::storage::sqlite::preflight::SqlitePreflightMode::OfflineMaintenance,
+            )?;
             Self::open(config.clone())?.repair_sqlite(domain_hook)
         }
         #[cfg(not(feature = "sqlite-store"))]
@@ -433,6 +448,13 @@ impl MemoryStorage {
                     "sqlite_store_required",
                 ));
             }
+            let path = config
+                .data_path()
+                .ok_or_else(|| Error::config_code("storage_maintenance", "sqlite_path_missing"))?;
+            crate::storage::sqlite::preflight::preflight_sqlite_existing(
+                path,
+                crate::storage::sqlite::preflight::SqlitePreflightMode::OfflineMaintenance,
+            )?;
             let storage = Self::open(config.clone())?;
             let report = storage.verify_sqlite(domain_hook)?;
             if !report.is_valid() {
@@ -480,9 +502,11 @@ fn resolve_open_mount_mode(
     if config.backend() != StoreBackendKind::Sqlite {
         return StoreMountMode::ReadWrite;
     }
-    let existing_nonempty = config
-        .data_path()
-        .is_some_and(|p| std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false));
+    let existing_nonempty = config.data_path().is_some_and(|p| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_file() && m.len() > 0)
+            .unwrap_or(false)
+    });
     if !existing_nonempty {
         return StoreMountMode::ReadWrite;
     }

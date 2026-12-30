@@ -22,7 +22,7 @@ use crate::storage::tests::{
     native_persistent_profile, run_core_invariants_on_storage, sample_receipt_with_kind, temp_dir,
 };
 use crate::storage::types::{
-    MemoryStoreEvent, MemoryStoreEventKind, Mutation, StoreEventScope, WriteBatch,
+    MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
 };
 use crate::storage::MemoryStorage;
 
@@ -205,6 +205,10 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
     storage_arc
         .commit(
             WriteBatch::new("tx-cjk-seed")
+                .with_precondition(Precondition::JsonAbsent {
+                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
+                    key: "a\u{4E3F}:r-soul".to_string(),
+                })
                 .with_mutation(Mutation::PutJson {
                     namespace: "world_sense".to_string(),
                     key: "a\u{4E3F}:old".to_string(),
@@ -417,11 +421,16 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
         )
         .unwrap();
         evil.commit(
-            WriteBatch::new("tx-evil-stage").with_mutation(Mutation::PutJson {
-                namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
-                key: "a\u{4E3F}:r-soul".to_string(),
-                value: serde_json::to_value(&pub_receipt).unwrap(),
-            }),
+            WriteBatch::new("tx-evil-stage")
+                .with_precondition(Precondition::JsonAbsent {
+                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
+                    key: "a\u{4E3F}:r-soul".to_string(),
+                })
+                .with_mutation(Mutation::PutJson {
+                    namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
+                    key: "a\u{4E3F}:r-soul".to_string(),
+                    value: serde_json::to_value(&pub_receipt).unwrap(),
+                }),
         )
         .unwrap();
     }

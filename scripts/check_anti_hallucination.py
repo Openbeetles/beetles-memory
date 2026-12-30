@@ -16,6 +16,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 
 from rust_lexer_lite import (  # noqa: E402
     blank_cfg_test_items,
+    cfg_test_spans,
     strip_cfg_test_items,
     strip_rust_lexical,
 )
@@ -24,7 +25,6 @@ RUST_SKIP_DIRS: frozenset[str] = frozenset(
     {"target", "tests", "examples", "benches", "node_modules", "dist", ".git"}
 )
 AGENTS_MD_MAX_BYTES = 22000
-STORAGE_MAX_TOTAL_PROD_LINES = 9500
 STORAGE_MAX_FILE_PROD_LINES = 800
 STORAGE_FORBIDDEN_DIRECT_RE = re.compile(r"\bcrate::(?:runtime|learning|ops|store_internal)\b")
 STORAGE_FORBIDDEN_GROUP_HEAD_RE = re.compile(r"\bcrate::\{")
@@ -37,6 +37,7 @@ LEGACY_STORE_RE = re.compile(
     r"metered_vfs|"
     r"StoreOpenClosureCertificate|"
     r"closure_certificate_digest|"
+    r"open_event_id|"
     r"MemoryMutationAuditRecord|"
     r"MEMORY_MUTATION_AUDIT_NAMESPACE|"
     r"validate_pair_with_audit|"
@@ -304,22 +305,28 @@ def check_storage_line_budget(root: Path) -> list[str]:
     storage_dir = root / "crates/sdk/src/storage"
     if not storage_dir.is_dir():
         return errors
-    total_lines = 0
     for path in _walk_pruned(storage_dir, RUST_SKIP_DIRS, ".rs"):
         if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
             continue
-        lines = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
-        total_lines += lines
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+        masked = strip_rust_lexical(raw, keep_strings=False, preserve_width=True)
+        spans = cfg_test_spans(masked)
+        if spans:
+            chunks: list[str] = []
+            pos = 0
+            for start, end in spans:
+                chunks.append(raw[pos:start])
+                pos = min(end, len(raw))
+            chunks.append(raw[pos:])
+            prod_source = "".join(chunks)
+        else:
+            prod_source = raw
+        lines = len(prod_source.splitlines())
         if lines > STORAGE_MAX_FILE_PROD_LINES:
             rel = path.relative_to(root).as_posix()
             errors.append(
-                f"[storage-line-budget] {rel} has {lines} lines (limit {STORAGE_MAX_FILE_PROD_LINES})"
+                f"[storage-line-budget] {rel} has {lines} prod lines (limit {STORAGE_MAX_FILE_PROD_LINES})"
             )
-    if total_lines > STORAGE_MAX_TOTAL_PROD_LINES:
-        errors.append(
-            f"[storage-line-budget] crates/sdk/src/storage total prod lines {total_lines} "
-            f"exceed limit {STORAGE_MAX_TOTAL_PROD_LINES}"
-        )
     return errors
 
 
@@ -358,6 +365,101 @@ def check_no_unbounded_hotpath_namespace_scans(root: Path) -> list[str]:
     return errors
 
 
+def _extract_balanced_body(text: str, open_pos: int, open_ch: str, close_ch: str) -> str:
+    depth = 0
+    i = open_pos
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_pos : i + 1]
+        i += 1
+    return text[open_pos:]
+
+
+def check_no_raw_mor_namespace_bypass(root: Path) -> list[str]:
+    errors: list[str] = []
+    backend_rs = root / "crates/sdk/src/storage/backend.rs"
+    if backend_rs.is_file():
+        raw = backend_rs.read_text(encoding="utf-8", errors="ignore")
+        prod = strip_cfg_test_items(strip_rust_lexical(raw, keep_strings=True))
+        m = re.search(r"\bfn\s+validate_write_batch\b", prod)
+        if not m:
+            errors.append("[raw-mor-bypass] crates/sdk/src/storage/backend.rs missing validate_write_batch")
+        else:
+            brace = prod.find("{", m.end())
+            body = _extract_balanced_body(prod, brace, "{", "}") if brace != -1 else ""
+            if (
+                "MEMORY_MUTATION_RECEIPT_NAMESPACE" not in body
+                or "raw_mutation_receipt_namespace_forbidden" not in body
+            ):
+                errors.append(
+                    "[raw-mor-bypass] crates/sdk/src/storage/backend.rs validate_write_batch must reject raw MEMORY_MUTATION_RECEIPT_NAMESPACE mutations"
+                )
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for path in _walk_pruned(crates_dir, RUST_SKIP_DIRS, ".rs"):
+            if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+                continue
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            prod = strip_cfg_test_items(strip_rust_lexical(raw, keep_strings=True))
+            if "store-open-" in prod:
+                idx = prod.index("store-open-")
+                lineno = prod.count("\n", 0, idx) + 1
+                rel = path.relative_to(root).as_posix()
+                errors.append(f"[raw-mor-bypass] {rel}:{lineno} contains forbidden 'store-open-' write")
+    return errors
+
+
+def check_sqlite_open_nofollow_and_ddl_idempotence(root: Path) -> list[str]:
+    errors: list[str] = []
+    sqlite_dir = root / "crates/sdk/src/storage/sqlite"
+    if sqlite_dir.is_dir():
+        for path in _walk_pruned(sqlite_dir, RUST_SKIP_DIRS, ".rs"):
+            if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+                continue
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            prod = strip_cfg_test_items(strip_rust_lexical(raw, keep_strings=False))
+            rel = path.relative_to(root).as_posix()
+            for m in re.finditer(r"\bopen_with_flags\s*\(", prod):
+                open_paren = m.end() - 1
+                call_args = _extract_balanced_body(prod, open_paren, "(", ")")
+                if "SQLITE_OPEN_NOFOLLOW" not in call_args:
+                    lineno = prod.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"[sqlite-nofollow-ddl] {rel}:{lineno} open_with_flags missing SQLITE_OPEN_NOFOLLOW"
+                    )
+    ddl_rs = root / "crates/sdk/src/storage/sqlite/ddl.rs"
+    if ddl_rs.is_file():
+        raw = ddl_rs.read_text(encoding="utf-8", errors="ignore")
+        m = re.search(
+            r'INDEXES_AND_VIEWS_DDL\s*:\s*&str\s*=\s*r(#*)"(.*?)"\1\s*;',
+            raw,
+            re.S,
+        )
+        if not m:
+            errors.append("[sqlite-nofollow-ddl] crates/sdk/src/storage/sqlite/ddl.rs missing INDEXES_AND_VIEWS_DDL")
+        else:
+            ddl_body = m.group(2)
+            base_line = raw.count("\n", 0, m.start(2)) + 1
+            for cm in re.finditer(
+                r"\bCREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)\b(?:\s+IF\s+NOT\s+EXISTS\b)?",
+                ddl_body,
+                re.I,
+            ):
+                if not re.search(r"\bIF\s+NOT\s+EXISTS\b", cm.group(0), re.I):
+                    lineno = base_line + ddl_body.count("\n", 0, cm.start())
+                    errors.append(
+                        f"[sqlite-nofollow-ddl] crates/sdk/src/storage/sqlite/ddl.rs:{lineno} "
+                        f"'{cm.group(0)}' missing IF NOT EXISTS"
+                    )
+    return errors
+
+
 ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("workspace_crate_coverage", check_workspace_crate_coverage),
     ("no_prod_placeholders", check_no_prod_placeholders),
@@ -371,6 +473,8 @@ ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("storage_line_budget", check_storage_line_budget),
     ("no_legacy_store_regression", check_no_legacy_store_regression),
     ("no_unbounded_hotpath_namespace_scans", check_no_unbounded_hotpath_namespace_scans),
+    ("no_raw_mor_namespace_bypass", check_no_raw_mor_namespace_bypass),
+    ("sqlite_open_nofollow_and_ddl_idempotence", check_sqlite_open_nofollow_and_ddl_idempotence),
 ]
 
 

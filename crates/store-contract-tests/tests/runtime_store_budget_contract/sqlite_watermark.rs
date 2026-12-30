@@ -551,7 +551,6 @@ fn existing_sqlite_mount_reports_capacity_read_only_and_recovers_in_place() {
         handle.open_report().mount_mode,
         bm_sdk::StoreMountMode::ReadWrite
     );
-    assert!(handle.open_report().open_event_id.is_none());
     let runtime = runtime_on(handle);
     runtime
         .write(document_request(&runtime, old_id, "original text"))
@@ -575,7 +574,6 @@ fn existing_sqlite_mount_reports_capacity_read_only_and_recovers_in_place() {
         handle.open_report().mount_mode,
         bm_sdk::StoreMountMode::ReadOnlyCapacity
     );
-    assert!(handle.open_report().open_event_id.is_none());
     let runtime = runtime_on(handle);
     assert_eq!(read(&runtime, old_id).documents[0].body, "original text");
     let request = document_request(&runtime, "evidence:after-refresh", "new text");

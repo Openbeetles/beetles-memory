@@ -230,19 +230,33 @@ pub(crate) enum WritePrivilege {
     RelationshipGovernance,
     /// Authorized Subject Authority Root administration writes.
     SubjectAuthority,
+    /// Least-privilege scoped archive replacement: permits replacing/deleting scoped
+    /// non-Soul `memory_mutation_receipts` without granting Soul/Relationship/Authority writes.
+    ArchiveImport,
     /// Authorized retired-subject erasure / archive import spanning protected namespaces.
     Retirement,
+    /// Fault-injection privilege compiled strictly for unit tests and nonproduction replay harness.
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    NonproductionTamper,
 }
 
 #[cfg(not(feature = "target-esp"))]
 impl WritePrivilege {
     pub(crate) const fn allows_soul_protected(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        if matches!(self, Self::NonproductionTamper) {
+            return true;
+        }
         matches!(self, Self::SoulGovernance | Self::Retirement)
     }
 
     /// Allows refreshing Soul head/manifest/relationship_projection atomically during
     /// relationship source control without granting access to core Soul/private_garden layers.
     pub(crate) const fn allows_soul_projection_refresh(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        if matches!(self, Self::NonproductionTamper) {
+            return true;
+        }
         matches!(
             self,
             Self::SoulGovernance | Self::RelationshipGovernance | Self::Retirement
@@ -250,11 +264,38 @@ impl WritePrivilege {
     }
 
     pub(crate) const fn allows_relationship_protected(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        if matches!(self, Self::NonproductionTamper) {
+            return true;
+        }
         matches!(self, Self::RelationshipGovernance | Self::Retirement)
     }
 
     pub(crate) const fn allows_subject_authority(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        if matches!(self, Self::NonproductionTamper) {
+            return true;
+        }
         matches!(self, Self::SubjectAuthority | Self::Retirement)
+    }
+
+    pub(crate) const fn allows_mor_replace_or_delete(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        if matches!(self, Self::NonproductionTamper) {
+            return true;
+        }
+        matches!(self, Self::ArchiveImport | Self::Retirement)
+    }
+
+    pub(crate) const fn bypasses_mor_contract_for_tamper_test(self) -> bool {
+        #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+        {
+            matches!(self, Self::NonproductionTamper)
+        }
+        #[cfg(not(any(test, feature = "nonproduction-replay-harness")))]
+        {
+            false
+        }
     }
 }
 

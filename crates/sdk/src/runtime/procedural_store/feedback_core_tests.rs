@@ -1593,7 +1593,8 @@ fn source_dependents_admission_and_method_edge_provenance() {
     )
     .unwrap();
     forged_receipt.validate_contract().unwrap();
-    let mut seed_forged = WriteBatch::new("seed_forged_receipt");
+    let mut seed_forged = WriteBatch::new("seed_forged_receipt")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     seed_forged.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &forged_op.storage_key(),
@@ -1970,7 +1971,8 @@ fn persisted_reconciliation_checkpoint_proof_enforced_on_read_job() {
     receipt.business_result_digest().unwrap();
 
     // Persist paged job + matching single receipt.
-    let mut seed = WriteBatch::new("seed_paged_job");
+    let mut seed = WriteBatch::new("seed_paged_job")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     seed.mutations.push(put_json(
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
         &paged.job_id,
@@ -1994,7 +1996,8 @@ fn persisted_reconciliation_checkpoint_proof_enforced_on_read_job() {
     let mut bad_intent_receipt = receipt.clone();
     bad_intent_receipt.intent_digest = format!("sha256:{}", "e".repeat(64));
     bad_intent_receipt.validate_contract().unwrap();
-    let mut b1 = WriteBatch::new("tamper_cp_intent");
+    let mut b1 = WriteBatch::new("tamper_cp_intent")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     b1.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &authority.operation.storage_key(),
@@ -2015,7 +2018,8 @@ fn persisted_reconciliation_checkpoint_proof_enforced_on_read_job() {
         redacted_turns: 0,
     });
     bad_business_receipt.validate_contract().unwrap();
-    let mut b2 = WriteBatch::new("tamper_cp_business_result");
+    let mut b2 = WriteBatch::new("tamper_cp_business_result")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     b2.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &authority.operation.storage_key(),
@@ -2031,7 +2035,8 @@ fn persisted_reconciliation_checkpoint_proof_enforced_on_read_job() {
     );
 
     // Negative control 3 (F1): missing receipt fails with procedural_reconciliation_checkpoint_proof.
-    let mut b3 = WriteBatch::new("delete_cp_receipt");
+    let mut b3 = WriteBatch::new("delete_cp_receipt")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     b3.mutations.push(Mutation::DeleteJson {
         namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
         key: authority.operation.storage_key(),

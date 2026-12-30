@@ -165,7 +165,6 @@ pub struct StoreOpenReport {
     pub schema_id: String,
     pub schema_version: u32,
     pub mount_mode: StoreMountMode,
-    pub open_event_id: Option<String>,
     pub repair: StoreRepairReport,
     pub sqlite: Option<SqliteOpenObservation>,
 }

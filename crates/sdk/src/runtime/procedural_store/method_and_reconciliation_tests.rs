@@ -928,7 +928,8 @@ fn reconciliation_receipt_cannot_publish_active_method_without_task_proof() {
     assert!(validate_reconciliation_checkpoint_commitment(&continued, &bad_receipt).is_err());
 
     let storage = open_in_memory();
-    let mut seed = WriteBatch::new("seed-reconcile-checkpoint");
+    let mut seed = WriteBatch::new("seed-reconcile-checkpoint")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     seed.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &authority.operation.storage_key(),
@@ -1410,7 +1411,8 @@ fn run_reconciliation_lifecycle_on(storage: &MemoryStorage) {
     // must fail closed via validate_reconciliation_completion_single_receipt.
     let mut bad_tx_receipt = published.receipt.clone();
     bad_tx_receipt.transaction_id = format!("sha256:{}", "e".repeat(64));
-    let mut tamper_tx = WriteBatch::new("tamper-publish-tx-id");
+    let mut tamper_tx = WriteBatch::new("tamper-publish-tx-id")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     tamper_tx.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &bad_tx_receipt.identity.storage_key(),
@@ -1429,7 +1431,8 @@ fn run_reconciliation_lifecycle_on(storage: &MemoryStorage) {
     // Tampering Publish receipt timestamp must fail closed on replay_reconciliation_page.
     let mut bad_pub_receipt = published.receipt.clone();
     bad_pub_receipt.committed_at_unix_secs += 1;
-    let mut tamper_pub = WriteBatch::new("tamper-publish-receipt");
+    let mut tamper_pub = WriteBatch::new("tamper-publish-receipt")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     tamper_pub.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &bad_pub_receipt.identity.storage_key(),
@@ -1758,7 +1761,8 @@ fn run_feedback_completion_on(storage: &MemoryStorage) {
         })
         .unwrap();
     tampered_receipt.committed_at_unix_secs += 1;
-    let mut tamper_batch = WriteBatch::new("tamper-comp-receipt");
+    let mut tamper_batch = WriteBatch::new("tamper-comp-receipt")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     tamper_batch.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &receipt.mutation_receipt_key,
@@ -1875,7 +1879,8 @@ fn source_dependents_verify_all_roots_rejects_orphan_affected_root() {
     )
     .unwrap();
     let orphan_binding_key = orphan_binding.revision_ref().unwrap().material_key();
-    let mut seed = WriteBatch::new("seed-orphan-verify-all-roots");
+    let mut seed = WriteBatch::new("seed-orphan-verify-all-roots")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     seed.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &existing_op.storage_key(),
@@ -2260,7 +2265,8 @@ fn red_team_commit_validators_namespace_guard_and_identity_fences() {
         deleted: true,
         redacted_turns: 1,
     });
-    let mut tamper = WriteBatch::new("tamper-prod-receipt");
+    let mut tamper = WriteBatch::new("tamper-prod-receipt")
+        .with_privilege(crate::storage::types::WritePrivilege::NonproductionTamper);
     tamper.mutations.push(put_json(
         MEMORY_MUTATION_RECEIPT_NAMESPACE,
         &bad_prod_receipt.identity.storage_key(),

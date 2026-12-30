@@ -435,7 +435,7 @@ fn run_portable_roundtrip_and_isolation(src_cfg: StoreBackendConfig, dst_cfg: St
     src.storage()
         .commit(
             WriteBatch::new("seed-prot")
-                .with_privilege(WritePrivilege::Standard)
+                .with_privilege(WritePrivilege::NonproductionTamper)
                 .with_mutation(Mutation::PutJson {
                     namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
                     key: pub_rcpt.identity.storage_key(),

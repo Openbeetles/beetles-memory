@@ -4,10 +4,10 @@ pub(crate) mod archive_swap;
 pub(crate) mod capacity;
 pub(crate) mod ddl;
 pub(crate) mod maintenance;
+pub(crate) mod preflight;
 pub(crate) mod queries;
 pub(crate) mod tx;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -37,6 +37,10 @@ use crate::storage::sqlite::capacity::{
 use crate::storage::sqlite::ddl::{install_fresh_schema, SQLITE_APPLICATION_ID};
 use crate::storage::sqlite::maintenance::{
     compact_drained_store, remove_file_if_present, repair_connection_atomic, verify_connection,
+};
+pub(crate) use crate::storage::sqlite::preflight::cleanup_sqlite_files;
+use crate::storage::sqlite::preflight::{
+    preflight_sqlite_path, verify_unchanged_identity, SqlitePreflightMode, SqlitePreflightOutcome,
 };
 use crate::storage::sqlite::queries::SqliteSnapshot;
 use crate::storage::sqlite::tx::{commit_batch, replace_full_snapshot};
@@ -202,55 +206,72 @@ impl SqliteBackend {
         mount_mode: StoreMountMode,
         budget_authority: Arc<RuntimeBudgetAuthority>,
     ) -> Result<Self> {
-        let path = config
+        let raw_path = config
             .data_path()
             .ok_or_else(|| Error::config(SQLITE_OPEN_STAGE, "sqlite backend requires data_path"))?
             .to_path_buf();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io(SQLITE_OPEN_STAGE, e))?;
-        }
 
         let journal_mode = config.sqlite_journal_mode();
         let fsync = config.fsync();
         let lock_timeout = config.lock_timeout();
-        let existed = path.exists() && fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+        let preflight = preflight_sqlite_path(&raw_path, SqlitePreflightMode::OnlineOpen)?;
 
-        let (writer, created, physical_store_id, commit_generation) = if !existed {
-            let avail = authority_growth_allowance(&budget_authority, &path)?;
-            if avail == 0 {
-                return Err(Error::config_code(
-                    STORE_MEDIUM_CAPACITY_STAGE,
-                    "filesystem_headroom_exhausted",
-                ));
-            }
-            let store_id = generate_store_id()?;
-            let mut writer = open_write_connection(&path, lock_timeout)?;
-            let init_res = (|| -> Result<()> {
-                install_fresh_schema(&mut writer, store_id, now_unix_secs())?;
-                configure_journal_pragmas(&writer, &path, journal_mode, fsync, capacity)?;
-                if observe_sqlite_disk_bytes(&path) > avail {
+        let (path, writer, created, physical_store_id, commit_generation) = match preflight {
+            SqlitePreflightOutcome::CreateNew { canonical_path } => {
+                let avail = authority_growth_allowance(&budget_authority, &canonical_path)?;
+                if avail == 0 {
                     return Err(Error::config_code(
                         STORE_MEDIUM_CAPACITY_STAGE,
                         "filesystem_headroom_exhausted",
                     ));
                 }
-                Ok(())
-            })();
-            if let Err(err) = init_res {
-                drop(writer);
-                cleanup_sqlite_files(&path);
-                return Err(err);
+                let store_id = generate_store_id()?;
+                let mut writer = open_write_connection(&canonical_path, lock_timeout)?;
+                let init_res = (|| -> Result<()> {
+                    install_fresh_schema(&mut writer, store_id, now_unix_secs())?;
+                    configure_journal_pragmas(
+                        &writer,
+                        &canonical_path,
+                        journal_mode,
+                        fsync,
+                        capacity,
+                    )?;
+                    if observe_sqlite_disk_bytes(&canonical_path) > avail {
+                        return Err(Error::config_code(
+                            STORE_MEDIUM_CAPACITY_STAGE,
+                            "filesystem_headroom_exhausted",
+                        ));
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = init_res {
+                    drop(writer);
+                    cleanup_sqlite_files(&canonical_path);
+                    return Err(err);
+                }
+                (canonical_path, writer, true, store_id, 0u64)
             }
-            (writer, true, store_id, 0u64)
-        } else if mount_mode == StoreMountMode::ReadOnlyCapacity {
-            let writer = open_readonly_connection(&path, lock_timeout)?;
-            let (store_id, gen) = verify_existing_schema(&writer)?;
-            (writer, false, store_id, gen)
-        } else {
-            let writer = open_write_connection(&path, lock_timeout)?;
-            let (store_id, gen) = verify_existing_schema(&writer)?;
-            configure_journal_pragmas(&writer, &path, journal_mode, fsync, capacity)?;
-            (writer, false, store_id, gen)
+            SqlitePreflightOutcome::Existing(verified) => {
+                let canonical_path = verified.canonical_path.clone();
+                if mount_mode == StoreMountMode::ReadOnlyCapacity {
+                    let writer = open_readonly_connection(&canonical_path, lock_timeout)?;
+                    verify_unchanged_identity(&raw_path, &verified)?;
+                    let (store_id, gen) = verify_existing_schema(&writer)?;
+                    (canonical_path, writer, false, store_id, gen)
+                } else {
+                    let writer = open_write_connection(&canonical_path, lock_timeout)?;
+                    verify_unchanged_identity(&raw_path, &verified)?;
+                    let (store_id, gen) = verify_existing_schema(&writer)?;
+                    configure_journal_pragmas(
+                        &writer,
+                        &canonical_path,
+                        journal_mode,
+                        fsync,
+                        capacity,
+                    )?;
+                    (canonical_path, writer, false, store_id, gen)
+                }
+            }
         };
 
         let readers = match journal_mode {
@@ -278,7 +299,6 @@ impl SqliteBackend {
             schema_id: STORE_SCHEMA_ID.to_string(),
             schema_version: STORE_SCHEMA_VERSION,
             mount_mode,
-            open_event_id: None,
             repair: StoreRepairReport::clean(),
             sqlite: Some(SqliteOpenObservation {
                 created,
@@ -592,7 +612,7 @@ impl StorageBackend for SqliteBackend {
         domain_hook: Option<&dyn DomainMaintenanceHook>,
     ) -> Result<SqliteVerificationReport> {
         self.with_writer_ref(SQLITE_OPEN_STAGE, |conn| {
-            verify_connection(conn, domain_hook)
+            verify_connection(conn, self.capacity, domain_hook)
         })
     }
 
@@ -653,17 +673,6 @@ impl StorageBackend for SqliteBackend {
     }
 }
 
-pub(crate) fn cleanup_sqlite_files(path: &Path) {
-    for p in [
-        path.to_path_buf(),
-        sidecar_path(path, "-wal"),
-        sidecar_path(path, "-shm"),
-        sidecar_path(path, "-journal"),
-    ] {
-        let _ = remove_file_if_present(&p, SQLITE_OPEN_STAGE);
-    }
-}
-
 fn default_reader_pool_size() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
@@ -675,7 +684,8 @@ fn open_write_connection(path: &Path, lock_timeout: Duration) -> Result<Connecti
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(open_err)?;
     conn.busy_timeout(lock_timeout).map_err(open_err)?;
@@ -685,7 +695,9 @@ fn open_write_connection(path: &Path, lock_timeout: Duration) -> Result<Connecti
 fn open_readonly_connection(path: &Path, lock_timeout: Duration) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(open_err)?;
     conn.busy_timeout(lock_timeout).map_err(open_err)?;

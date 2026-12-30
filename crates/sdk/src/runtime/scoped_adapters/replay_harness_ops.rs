@@ -366,7 +366,7 @@ impl ScopedStoragePlatform {
         value: Value,
     ) -> Result<()> {
         let batch = WriteBatch::new("nonproduction_harness_tamper")
-            .with_privilege(WritePrivilege::Retirement)
+            .with_privilege(WritePrivilege::NonproductionTamper)
             .with_mutation(Mutation::PutJson {
                 namespace: namespace.to_string(),
                 key: key.to_string(),
@@ -393,7 +393,7 @@ impl ScopedStoragePlatform {
             return self.storage().replace_snapshot(snap);
         }
         let batch = WriteBatch::new("nonproduction_harness_delete")
-            .with_privilege(WritePrivilege::Retirement)
+            .with_privilege(WritePrivilege::NonproductionTamper)
             .with_mutation(Mutation::DeleteJsonIfPresent {
                 namespace: namespace.to_string(),
                 key: key.to_string(),

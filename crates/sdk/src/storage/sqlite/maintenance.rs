@@ -1,5 +1,6 @@
 //! SQLite verification, repair (with domain hook injection), and WAL-safe atomic compaction.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,17 +12,25 @@ use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use crate::storage::backend::{
     sha256_bytes, validate_write_batch, DomainMaintenanceHook, STORAGE_TX_STAGE,
 };
-use crate::storage::config::{budget_error, StoreBackendConfig, StoreCapacityBudget};
+use crate::storage::config::{
+    budget_error, enforce_event_key_budget, enforce_logical_key_budget,
+    open_runtime_budget_authority, resolve_store_capacity, StoreBackendConfig, StoreCapacityBudget,
+};
 use crate::storage::error::{
     SqliteCompactionReport, SqliteRepairOutcome, SqliteVerificationFinding,
     SqliteVerificationReport, STORE_MEDIUM_CAPACITY_STAGE,
 };
-use crate::storage::schema::{STORE_SCHEMA_ID, STORE_SCHEMA_VERSION};
+use crate::storage::schema::{
+    lookup_blob_namespace, lookup_json_namespace, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+};
 use crate::storage::sqlite::capacity::{
-    authority_growth_allowance, observe_sqlite_file_sizes, sidecar_path,
+    authority_growth_allowance, now_unix_secs, observe_sqlite_file_sizes, sidecar_path,
 };
 use crate::storage::sqlite::cleanup_sqlite_files;
-use crate::storage::sqlite::ddl::SQLITE_APPLICATION_ID;
+use crate::storage::sqlite::ddl::{ensure_derived_ddl, DERIVED_DDL_OBJECTS, SQLITE_APPLICATION_ID};
+use crate::storage::sqlite::preflight::{
+    preflight_sqlite_existing, verify_unchanged_identity, SqlitePreflightMode,
+};
 use crate::storage::sqlite::queries::SqliteSnapshot;
 use crate::storage::sqlite::tx::{read_counts, verify_preconditions_in_tx};
 use crate::storage::transcript_index::is_derived_transcript_query_namespace;
@@ -67,21 +76,24 @@ fn mcode(code: &'static str) -> Error {
 
 pub(crate) fn verify_connection(
     conn: &Connection,
+    capacity: StoreCapacityBudget,
     domain_hook: Option<&dyn DomainMaintenanceHook>,
 ) -> Result<SqliteVerificationReport> {
-    verify_connection_with_snapshot(conn, &SqliteSnapshot::begin(conn)?, domain_hook)
+    verify_connection_with_snapshot(conn, &SqliteSnapshot::begin(conn)?, capacity, domain_hook)
 }
 
 pub(crate) fn verify_connection_in_tx(
     conn: &Connection,
+    capacity: StoreCapacityBudget,
     domain_hook: Option<&dyn DomainMaintenanceHook>,
 ) -> Result<SqliteVerificationReport> {
-    verify_connection_with_snapshot(conn, &SqliteSnapshot::attached(conn), domain_hook)
+    verify_connection_with_snapshot(conn, &SqliteSnapshot::attached(conn), capacity, domain_hook)
 }
 
 fn verify_connection_with_snapshot(
     conn: &Connection,
     snap: &SqliteSnapshot<'_>,
+    capacity: StoreCapacityBudget,
     domain_hook: Option<&dyn DomainMaintenanceHook>,
 ) -> Result<SqliteVerificationReport> {
     let mut report = SqliteVerificationReport::default();
@@ -96,12 +108,12 @@ fn verify_connection_with_snapshot(
         return Ok(report);
     }
 
-    // 2. Verify JSON parseability, Blob SHA-256 & length, and Event JSON schema.
+    // 2. Verify JSON registry/key/parseability, Blob registry/key/pre-read size/SHA-256, and Event contract/column parity.
     let mut has_corrupt_msg_json = false;
     let mut has_authoritative_corrupt_json = false;
     {
         let mut stmt = conn
-            .prepare("SELECT rowid, namespace, value_json FROM bm_kv")
+            .prepare("SELECT rowid, namespace, key, value_json FROM bm_kv")
             .map_err(merr)?;
         let rows = stmt
             .query_map([], |r| {
@@ -109,14 +121,38 @@ fn verify_connection_with_snapshot(
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .map_err(merr)?;
         for row in rows {
-            let (rowid, ns, raw) = row.map_err(merr)?;
+            let (rowid, ns, key, raw) = row.map_err(merr)?;
             report.checked_json = report.checked_json.saturating_add(1);
+            let derived = is_derived_transcript_query_namespace(&ns);
+            if lookup_json_namespace(&ns).is_none() {
+                push_finding(
+                    &mut report,
+                    "unregistered_json_namespace",
+                    Some(ns.clone()),
+                    Some(rowid),
+                    false,
+                );
+            } else if key.is_empty()
+                || key.chars().any(char::is_control)
+                || enforce_logical_key_budget(capacity, &ns, &key, "verify_json").is_err()
+            {
+                if ns == "conversation_message_index" {
+                    has_corrupt_msg_json = true;
+                }
+                push_finding(
+                    &mut report,
+                    "invalid_json_key",
+                    Some(ns.clone()),
+                    Some(rowid),
+                    derived,
+                );
+            }
             if serde_json::from_str::<serde_json::Value>(&raw).is_err() {
-                let derived = is_derived_transcript_query_namespace(&ns);
                 if ns == "conversation_message_index" {
                     has_corrupt_msg_json = true;
                 }
@@ -134,26 +170,63 @@ fn verify_connection_with_snapshot(
         }
     }
     {
+        let blob_limit = i64::try_from(capacity.blob_max_bytes).unwrap_or(i64::MAX);
         let mut stmt = conn
-            .prepare("SELECT rowid, namespace, value_blob, sha256, byte_len FROM bm_blobs")
+            .prepare(
+                "SELECT rowid, namespace, key, LENGTH(value_blob), byte_len, \
+                 CASE WHEN LENGTH(value_blob) <= ?1 THEN value_blob ELSE NULL END, sha256 \
+                 FROM bm_blobs",
+            )
             .map_err(merr)?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map([blob_limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
+                    r.get::<_, Vec<u8>>(6)?,
                 ))
             })
             .map_err(merr)?;
         for row in rows {
-            let (rowid, ns, bytes, stored_sha, byte_len) = row.map_err(merr)?;
+            let (rowid, ns, key, actual_len_i64, byte_len, maybe_bytes, stored_sha) =
+                row.map_err(merr)?;
             report.checked_blobs = report.checked_blobs.saturating_add(1);
-            report.accounted_blob_bytes = report
-                .accounted_blob_bytes
-                .saturating_add(bytes.len() as u64);
+            let actual_len = actual_len_i64.max(0) as u64;
+            report.accounted_blob_bytes = report.accounted_blob_bytes.saturating_add(actual_len);
+            if lookup_blob_namespace(&ns).is_none() {
+                push_finding(
+                    &mut report,
+                    "unregistered_blob_namespace",
+                    Some(ns.clone()),
+                    Some(rowid),
+                    false,
+                );
+            } else if key.is_empty()
+                || key.chars().any(char::is_control)
+                || enforce_logical_key_budget(capacity, &ns, &key, "verify_blob").is_err()
+            {
+                push_finding(
+                    &mut report,
+                    "invalid_blob_key",
+                    Some(ns.clone()),
+                    Some(rowid),
+                    false,
+                );
+            }
+            let Some(bytes) = maybe_bytes else {
+                push_finding(
+                    &mut report,
+                    "oversized_blob_value",
+                    Some(ns),
+                    Some(rowid),
+                    false,
+                );
+                continue;
+            };
             if stored_sha.as_slice() != sha256_bytes(&bytes).as_slice()
                 || byte_len != bytes.len() as i64
             {
@@ -166,25 +239,102 @@ fn verify_connection_with_snapshot(
                 );
             }
         }
+        if report.accounted_blob_bytes > capacity.blob_max_bytes as u64 {
+            push_finding(
+                &mut report,
+                "total_blob_bytes_exceed_budget",
+                None,
+                None,
+                false,
+            );
+        }
     }
     {
         let mut stmt = conn
-            .prepare("SELECT seq, payload_json FROM bm_events")
+            .prepare(
+                "SELECT seq, event_id, memory_space_id, subject_id, kind, payload_json \
+                 FROM bm_events",
+            )
             .map_err(merr)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
             .map_err(merr)?;
         for row in rows {
-            let (seq, raw) = row.map_err(merr)?;
+            let (seq, col_id, col_space, col_subject, col_kind, raw) = row.map_err(merr)?;
             report.checked_events = report.checked_events.saturating_add(1);
-            if serde_json::from_str::<MemoryStoreEvent>(&raw).is_err() {
-                push_finding(&mut report, "corrupt_event_json", None, Some(seq), false);
+            match serde_json::from_str::<MemoryStoreEvent>(&raw) {
+                Err(_) => {
+                    push_finding(&mut report, "corrupt_event_json", None, Some(seq), false);
+                }
+                Ok(ev) => {
+                    if ev.event_id != col_id
+                        || ev.scope.memory_space_id != col_space
+                        || ev.scope.subject_id != col_subject
+                        || ev.kind.as_str() != col_kind
+                    {
+                        push_finding(
+                            &mut report,
+                            "corrupt_event_column_mismatch",
+                            None,
+                            Some(seq),
+                            false,
+                        );
+                    } else if ev.validate_current_schema(MAINT_STAGE).is_err()
+                        || enforce_event_key_budget(capacity, &ev, "verify_event").is_err()
+                    {
+                        push_finding(
+                            &mut report,
+                            "invalid_event_contract",
+                            None,
+                            Some(seq),
+                            false,
+                        );
+                    }
+                }
             }
         }
     }
 
+    // 2b. Verify all 26 derived DDL objects exist in sqlite_schema before querying derived tables.
+    let mut existing_ddl = BTreeSet::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT type, name FROM sqlite_schema")
+            .map_err(merr)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(merr)?;
+        for row in rows {
+            existing_ddl.insert(row.map_err(merr)?);
+        }
+    }
+    let mut missing_term_table = false;
+    for &(kind, name) in DERIVED_DDL_OBJECTS {
+        if !existing_ddl.contains(&(kind.to_string(), name.to_string())) {
+            if kind == "table" && (name == "bm_transcript_terms" || name == "bm_term_counts") {
+                missing_term_table = true;
+            }
+            push_finding(
+                &mut report,
+                "missing_derived_ddl_object",
+                Some(name.to_string()),
+                None,
+                true,
+            );
+        }
+    }
+
     // 3. Check three-way inverted message term index parity (`bm_kv` <-> `bm_transcript_terms` <-> `bm_term_counts`).
-    let term_mismatch: bool = if has_corrupt_msg_json {
+    let term_mismatch: bool = if has_corrupt_msg_json || missing_term_table {
         false
     } else {
         conn.query_row(
@@ -228,7 +378,15 @@ pub(crate) fn verify_sqlite_offline(
     let path = config
         .data_path()
         .ok_or_else(|| Error::config_code(MAINT_STAGE, "sqlite_path_missing"))?;
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(merr)?;
+    let verified = preflight_sqlite_existing(path, SqlitePreflightMode::OfflineMaintenance)?;
+    let conn = Connection::open_with_flags(
+        &verified.canonical_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(merr)?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(merr)?;
+    verify_unchanged_identity(path, &verified)?;
     let app_id: i32 = conn
         .query_row("PRAGMA application_id", [], |r| r.get(0))
         .map_err(merr)?;
@@ -256,7 +414,9 @@ pub(crate) fn verify_sqlite_offline(
             ));
         }
     }
-    verify_connection(&conn, domain_hook)
+    let authority = open_runtime_budget_authority(config, None, now_unix_secs())?;
+    let capacity = resolve_store_capacity(&authority);
+    verify_connection(&conn, capacity, domain_hook)
 }
 
 /// Rebuild derived transcript term index tables from valid `bm_kv` rows inside an active tx.
@@ -287,7 +447,7 @@ pub(crate) fn repair_connection_atomic(
     if authority_growth_allowance(authority, db_path)? == 0 {
         return Err(cap_err());
     }
-    let initial = verify_connection(conn, domain_hook)?;
+    let initial = verify_connection(conn, capacity, domain_hook)?;
     if initial.is_valid() {
         return no_repair(initial);
     }
@@ -322,13 +482,14 @@ pub(crate) fn repair_connection_atomic(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(merr)?;
+    ensure_derived_ddl(&tx)?;
     tx.execute_batch("DELETE FROM bm_transcript_terms; DELETE FROM bm_term_counts;")
         .map_err(merr)?;
     if let Some(batch) = plan {
         apply_repair_batch_in_tx(&tx, capacity, batch)?;
     }
     rebuild_transcript_term_indexes_in_tx(&tx)?;
-    let after = verify_connection_in_tx(&tx, domain_hook)?;
+    let after = verify_connection_in_tx(&tx, capacity, domain_hook)?;
     if after.is_valid() {
         tx.commit().map_err(merr)?;
         Ok(SqliteRepairOutcome {
@@ -474,8 +635,11 @@ pub(crate) fn compact_drained_store(
             .map_err(|e| Error::io(MAINT_STAGE, e))?;
     }
     {
-        let verify_conn = Connection::open_with_flags(&tmp_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(merr)?;
+        let verify_conn = Connection::open_with_flags(
+            &tmp_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(merr)?;
         let ok: String = verify_conn
             .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
             .map_err(merr)?;

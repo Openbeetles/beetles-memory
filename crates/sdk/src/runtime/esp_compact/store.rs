@@ -149,8 +149,7 @@ impl CompactEspStore {
         let authority = Self::open_authority(&config, probe, now_secs)?;
         let capacity = resolve_store_capacity(&authority);
         let store_authority_digest = Self::compute_store_authority_digest(&config);
-        let (gates, flash, mount_mode, repair, provisioned) = if let Some(root) = config.data_path()
-        {
+        let (gates, flash, mount_mode, repair) = if let Some(root) = config.data_path() {
             let root = normalize_vfs_path(root);
             let gates = acquire_gate(&root)?;
             let pages = Pages::new(
@@ -163,19 +162,18 @@ impl CompactEspStore {
                 .authority
                 .write()
                 .map_err(|_| Error::config_code("subject_authority", "gate_poisoned"))?;
-            let (mode, report, fresh) = pages.mount(&authority.current_report_shared(now_secs))?;
+            let (mode, report, _fresh) = pages.mount(&authority.current_report_shared(now_secs))?;
             *epoch = epoch
                 .checked_add(1)
                 .ok_or_else(|| Error::config_code("subject_authority", "epoch_exhausted"))?;
             drop(epoch);
-            (gates, Some(pages), mode, report, fresh)
+            (gates, Some(pages), mode, report)
         } else {
             (
                 Arc::new(Gates::default()),
                 None,
                 StoreMountMode::ReadWrite,
                 StoreRepairReport::clean(),
-                true,
             )
         };
         let event_scope = config.event_scope().clone();
@@ -189,7 +187,7 @@ impl CompactEspStore {
                 u64::from_be_bytes(bytes).max(1)
             }
         };
-        let mut store = Self {
+        let store = Self {
             binding: None,
             core: Arc::new(CompactEspStoreCore {
                 incarnation,
@@ -199,7 +197,6 @@ impl CompactEspStore {
                     schema_id: STORE_SCHEMA_ID.to_owned(),
                     schema_version: STORE_SCHEMA_VERSION,
                     mount_mode,
-                    open_event_id: None,
                     repair,
                     sqlite: None,
                 },
@@ -214,22 +211,6 @@ impl CompactEspStore {
             }),
             event_scope,
         };
-        if provisioned {
-            let event = MemoryStoreEvent::new(
-                format!("store-open-{now_secs}"),
-                MemoryStoreEventKind::RuntimeLifecycle,
-                store.event_scope.clone(),
-                now_secs,
-            )
-            .with_plane("store")
-            .with_record_key("open");
-            let id = event.event_id.clone();
-            store.commit_records("store-open", Vec::new(), vec![event])?;
-            Arc::get_mut(&mut store.core)
-                .expect("new store has a single handle")
-                .open_report
-                .open_event_id = Some(id);
-        }
         Ok(store)
     }
 

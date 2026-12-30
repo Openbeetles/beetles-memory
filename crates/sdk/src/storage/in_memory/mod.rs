@@ -1,9 +1,12 @@
 //! Clean `RwLock`-backed in-memory storage backend with exact serialized-byte budgeting.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use bm_core::budget::RuntimeBudgetAuthority;
 use bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE;
+use bm_core::resource::RuntimeResourceUnavailableReason;
 use bm_core::{Error, Result};
 use serde_json::Value;
 
@@ -12,7 +15,7 @@ use crate::storage::backend::{
     validate_snapshot_import_envelope, validate_write_batch, StorageBackend, StorageSnapshot,
     STORAGE_TX_STAGE,
 };
-use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
+use crate::storage::config::{budget_error, StoreBackendConfig, StoreCapacityBudget};
 use crate::storage::error::{
     read_rwlock, write_rwlock, InMemoryMutationCapacity, StoreMountMode, StoreMutationBudgetReport,
     StoreOpenReport, StoreRepairReport, STORE_MEDIUM_CAPACITY_STAGE,
@@ -35,12 +38,21 @@ struct InMemoryState {
     json: BTreeMap<(String, String), (Value, usize)>,
     blobs: BTreeMap<(String, String), (Vec<u8>, [u8; 32])>,
     events: Vec<MemoryStoreEvent>,
-    event_ids: BTreeSet<String>,
+    event_bytes: BTreeMap<String, usize>,
     total_json_bytes: usize,
     total_blob_bytes: usize,
+    total_event_bytes: usize,
+    sample_started_at: Option<Instant>,
+    sampled_resident_baseline: usize,
 }
 
 impl InMemoryState {
+    fn resident_bytes(&self) -> usize {
+        self.total_json_bytes
+            .saturating_add(self.total_blob_bytes)
+            .saturating_add(self.total_event_bytes)
+    }
+
     fn receipt_count(&self) -> usize {
         self.count_json_prefix(MEMORY_MUTATION_RECEIPT_NAMESPACE, "")
     }
@@ -68,8 +80,22 @@ impl InMemoryState {
     }
 }
 
+fn encoded_event_len(ev: &MemoryStoreEvent) -> Result<usize> {
+    serde_json::to_vec(ev)
+        .map(|v| v.len())
+        .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 pub(crate) struct InMemoryBackend {
     capacity: StoreCapacityBudget,
+    budget_authority: Arc<RuntimeBudgetAuthority>,
     cap_event_history: bool,
     open_report: StoreOpenReport,
     state: RwLock<InMemoryState>,
@@ -85,23 +111,83 @@ impl InMemoryBackend {
         }
         Ok(())
     }
+
+    fn check_memory_budgets(
+        &self,
+        guard: &InMemoryState,
+        next_json_bytes: usize,
+        next_blob_bytes: usize,
+        next_event_bytes: usize,
+        has_writes: bool,
+    ) -> Result<Option<(Instant, usize)>> {
+        if next_json_bytes > self.capacity.snapshot_max_bytes {
+            return Err(budget_error(format!(
+                "snapshot json bytes {next_json_bytes} exceed {}",
+                self.capacity.snapshot_max_bytes
+            )));
+        }
+        let report = self.budget_authority.current_report_shared(now_unix_secs());
+        let current_resident = guard.resident_bytes();
+        let next_resident = next_json_bytes
+            .saturating_add(next_blob_bytes)
+            .saturating_add(next_event_bytes);
+        match report.volatile_memory_headroom {
+            Some(headroom) => {
+                let started = self
+                    .budget_authority
+                    .volatile_sample_started_at(&report.report_id);
+                let (baseline, new_sample) = match started {
+                    Some(ts) if Some(ts) != guard.sample_started_at => {
+                        (current_resident, Some((ts, current_resident)))
+                    }
+                    _ => (guard.sampled_resident_baseline, None),
+                };
+                let window_growth = (next_resident as u64).saturating_sub(baseline as u64);
+                let batch_growth = (next_resident as u64).saturating_sub(current_resident as u64);
+                if (has_writes && headroom.additional_bytes == 0)
+                    || window_growth.max(batch_growth) > headroom.additional_bytes
+                {
+                    return Err(Error::config_code(
+                        STORE_MEDIUM_CAPACITY_STAGE,
+                        "volatile_memory_headroom_exhausted",
+                    ));
+                }
+                Ok(new_sample)
+            }
+            None => {
+                if !report.resource_snapshot.stale
+                    && report.resource_snapshot.unavailable_reason
+                        == Some(RuntimeResourceUnavailableReason::ProbeNotConfigured)
+                {
+                    Ok(None)
+                } else {
+                    Err(Error::config_code(
+                        STORE_MEDIUM_CAPACITY_STAGE,
+                        "volatile_memory_headroom_unavailable",
+                    ))
+                }
+            }
+        }
+    }
+
     pub(crate) fn open(
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
         mount_mode: StoreMountMode,
         cap_event_history: bool,
+        budget_authority: Arc<RuntimeBudgetAuthority>,
     ) -> Result<Self> {
         let open_report = StoreOpenReport {
             backend: config.backend().as_str().to_string(),
             schema_id: STORE_SCHEMA_ID.to_string(),
             schema_version: STORE_SCHEMA_VERSION,
             mount_mode,
-            open_event_id: None,
             repair: StoreRepairReport::clean(),
             sqlite: None,
         };
         Ok(Self {
             capacity,
+            budget_authority,
             cap_event_history,
             open_report,
             state: RwLock::new(InMemoryState::default()),
@@ -349,10 +435,12 @@ impl StorageBackend for InMemoryBackend {
 
         // 3. Dry-run budget & event uniqueness checks before mutating state (zero partial commits).
         let mut next_kv_count = guard.json.len() as isize;
+        let mut next_json_bytes = guard.total_json_bytes as isize;
         let mut next_blob_bytes = guard.total_blob_bytes as isize;
+        let mut next_event_bytes = guard.total_event_bytes as isize;
         let mut prepared_json: Vec<(String, String, Option<(Value, usize)>)> = Vec::new();
         let mut prepared_blobs: Vec<(String, String, Option<(Vec<u8>, [u8; 32])>)> = Vec::new();
-        let mut prepared_events: Vec<MemoryStoreEvent> = Vec::new();
+        let mut prepared_events: Vec<(MemoryStoreEvent, usize)> = Vec::new();
         let mut deleted_event_ids: BTreeSet<String> = BTreeSet::new();
 
         for mutation in batch.mutations {
@@ -365,24 +453,30 @@ impl StorageBackend for InMemoryBackend {
                     let encoded_len = serde_json::to_vec(&value)
                         .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))?
                         .len();
-                    if !guard.json.contains_key(&(namespace.clone(), key.clone())) {
+                    if let Some((_, old_len)) = guard.json.get(&(namespace.clone(), key.clone())) {
+                        next_json_bytes -= *old_len as isize;
+                    } else {
                         next_kv_count += 1;
                     }
+                    next_json_bytes += encoded_len as isize;
                     prepared_json.push((namespace, key, Some((value, encoded_len))));
                 }
                 Mutation::DeleteJson { namespace, key } => {
-                    if !guard.json.contains_key(&(namespace.clone(), key.clone())) {
+                    let Some((_, old_len)) = guard.json.get(&(namespace.clone(), key.clone()))
+                    else {
                         return Err(Error::config_code(
                             STORAGE_TX_STAGE,
                             "delete_json_target_missing",
                         ));
-                    }
+                    };
                     next_kv_count -= 1;
+                    next_json_bytes -= *old_len as isize;
                     prepared_json.push((namespace, key, None));
                 }
                 Mutation::DeleteJsonIfPresent { namespace, key } => {
-                    if guard.json.contains_key(&(namespace.clone(), key.clone())) {
+                    if let Some((_, old_len)) = guard.json.get(&(namespace.clone(), key.clone())) {
                         next_kv_count -= 1;
+                        next_json_bytes -= *old_len as isize;
                         prepared_json.push((namespace, key, None));
                     }
                 }
@@ -414,15 +508,24 @@ impl StorageBackend for InMemoryBackend {
                     ));
                 }
                 Mutation::DeleteBlobIfPresent { .. } => {}
-                Mutation::AppendEvent(ev) => prepared_events.push(ev),
+                Mutation::AppendEvent(ev) => {
+                    let ev_len = encoded_event_len(&ev)?;
+                    next_event_bytes += ev_len as isize;
+                    prepared_events.push((ev, ev_len));
+                }
                 Mutation::DeleteEventIfPresent { event_id } => {
+                    if let Some(old_len) = guard.event_bytes.get(&event_id) {
+                        next_event_bytes -= *old_len as isize;
+                    }
                     deleted_event_ids.insert(event_id);
                 }
             }
         }
 
-        for ev in &prepared_events {
-            if guard.event_ids.contains(&ev.event_id) && !deleted_event_ids.contains(&ev.event_id) {
+        for (ev, _) in &prepared_events {
+            if guard.event_bytes.contains_key(&ev.event_id)
+                && !deleted_event_ids.contains(&ev.event_id)
+            {
                 return Err(Error::config_code(STORAGE_TX_STAGE, "duplicate_event_id"));
             }
         }
@@ -434,6 +537,7 @@ impl StorageBackend for InMemoryBackend {
                 .map_err(|e| Error::config(STORAGE_TX_STAGE, e.to_string()))?
                 .len();
             next_kv_count += 1;
+            next_json_bytes += encoded_len as isize;
             prepared_json.push((
                 MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
                 idem.receipt_storage_key.clone(),
@@ -450,8 +554,23 @@ impl StorageBackend for InMemoryBackend {
             self.capacity,
             self.cap_event_history,
         )?;
+        let has_writes = !prepared_json.is_empty()
+            || !prepared_blobs.is_empty()
+            || !prepared_events.is_empty()
+            || !deleted_event_ids.is_empty();
+        let new_sample = self.check_memory_budgets(
+            &guard,
+            next_json_bytes.max(0) as usize,
+            next_blob_bytes.max(0) as usize,
+            next_event_bytes.max(0) as usize,
+            has_writes,
+        )?;
 
         // 4. Apply all mutations infallibly.
+        if let Some((ts, baseline)) = new_sample {
+            guard.sample_started_at = Some(ts);
+            guard.sampled_resident_baseline = baseline;
+        }
         let mut applied = prepared_json.len() + prepared_blobs.len() + prepared_events.len();
         if !deleted_event_ids.is_empty() {
             let before = guard.events.len();
@@ -461,7 +580,9 @@ impl StorageBackend for InMemoryBackend {
             let removed = before.saturating_sub(guard.events.len());
             applied += removed;
             for id in &deleted_event_ids {
-                guard.event_ids.remove(id);
+                if let Some(old_len) = guard.event_bytes.remove(id) {
+                    guard.total_event_bytes = guard.total_event_bytes.saturating_sub(old_len);
+                }
             }
         }
         for (ns, key, entry) in prepared_json {
@@ -495,8 +616,9 @@ impl StorageBackend for InMemoryBackend {
                 }
             }
         }
-        for ev in prepared_events {
-            guard.event_ids.insert(ev.event_id.clone());
+        for (ev, ev_len) in prepared_events {
+            guard.event_bytes.insert(ev.event_id.clone(), ev_len);
+            guard.total_event_bytes = guard.total_event_bytes.saturating_add(ev_len);
             guard.events.push(ev);
         }
         if !observational {
@@ -533,7 +655,9 @@ impl StorageBackend for InMemoryBackend {
             }
         }
         for ev in snapshot.events {
-            next.event_ids.insert(ev.event_id.clone());
+            let ev_len = encoded_event_len(&ev)?;
+            next.total_event_bytes = next.total_event_bytes.saturating_add(ev_len);
+            next.event_bytes.insert(ev.event_id.clone(), ev_len);
             next.events.push(ev);
         }
         let mut guard = write_rwlock(
@@ -541,6 +665,20 @@ impl StorageBackend for InMemoryBackend {
             STORAGE_TX_STAGE,
             "in_memory_write_lock_poisoned",
         )?;
+        let new_sample = self.check_memory_budgets(
+            &guard,
+            next.total_json_bytes,
+            next.total_blob_bytes,
+            next.total_event_bytes,
+            true,
+        )?;
+        if let Some((ts, baseline)) = new_sample {
+            next.sample_started_at = Some(ts);
+            next.sampled_resident_baseline = baseline;
+        } else {
+            next.sample_started_at = guard.sample_started_at;
+            next.sampled_resident_baseline = guard.sampled_resident_baseline;
+        }
         next.generation = guard.generation.saturating_add(1);
         *guard = next;
         Ok(())

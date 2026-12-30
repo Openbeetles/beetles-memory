@@ -416,7 +416,7 @@ pub(crate) fn import_memory_space(
 
             // Build atomic WriteBatch pinned to expected_gen and live subject authority.
             let mut batch = WriteBatch::new(format!("archive_import_{}", scope.memory_space_id()))
-                .with_privilege(WritePrivilege::Standard)
+                .with_privilege(WritePrivilege::ArchiveImport)
                 .with_expected_generation(expected_gen);
             if let Some(root) = platform.subject_authority() {
                 batch

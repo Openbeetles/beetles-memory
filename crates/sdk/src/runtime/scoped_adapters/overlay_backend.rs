@@ -31,6 +31,10 @@ const OVERLAY_STAGE: &str = "overlay_atomic_write";
 
 fn merge_overlay_privilege(a: WritePrivilege, b: WritePrivilege) -> Result<WritePrivilege> {
     use WritePrivilege::*;
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    if matches!((a, b), (NonproductionTamper, _) | (_, NonproductionTamper)) {
+        return Ok(NonproductionTamper);
+    }
     match (a, b) {
         (Standard, p) | (p, Standard) => Ok(p),
         (x, y) if x == y => Ok(x),

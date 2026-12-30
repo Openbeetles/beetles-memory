@@ -1808,14 +1808,14 @@ fn red_team_round1_overlay_strict_delete_noop_if_present_torn_read_and_receipt_f
         .unwrap();
     let reattach_err = p
         .with_atomic_write::<()>("del_then_reattach_receipt", |writer| {
-            writer
-                .storage()
-                .commit(
-                    WriteBatch::new("del-receipt").with_mutation(Mutation::DeleteJson {
+            writer.storage().commit(
+                WriteBatch::new("del-receipt")
+                    .with_privilege(WritePrivilege::NonproductionTamper)
+                    .with_mutation(Mutation::DeleteJson {
                         namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
                         key: id.storage_key(),
                     }),
-                )?;
+            )?;
             writer
                 .storage()
                 .commit(
@@ -2116,10 +2116,12 @@ fn red_team_round2_overlay_concurrent_r1_race_secondary_receipt_guard_export_and
             let sec_err = writer
                 .storage()
                 .commit(
-                    WriteBatch::new("tamper-r2").with_mutation(Mutation::DeleteJson {
-                        namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
-                        key: id2.storage_key(),
-                    }),
+                    WriteBatch::new("tamper-r2")
+                        .with_privilege(WritePrivilege::NonproductionTamper)
+                        .with_mutation(Mutation::DeleteJson {
+                            namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+                            key: id2.storage_key(),
+                        }),
                 )
                 .unwrap_err();
             assert!(

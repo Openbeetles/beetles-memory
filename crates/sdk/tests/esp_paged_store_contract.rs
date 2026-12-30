@@ -223,7 +223,6 @@ fn public_compact_single_and_batch_keep_301_sequences_and_list_all_65_conversati
         store.open_report().mount_mode,
         StoreMountMode::ReadOnlyCapacity
     );
-    assert!(store.open_report().open_event_id.is_none());
     assert!(flash.reads.load(SeqCst) <= 4);
     assert!(flash.reads_bytes.load(SeqCst) <= 8192 + 4096 + 256);
     let rt = mount(store, clock.clone());
