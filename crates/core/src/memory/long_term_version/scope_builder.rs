@@ -10,6 +10,7 @@ pub struct LongTermMemoryVersionScopeBuilder<'a> {
     materials: Vec<(GovernedMemoryOwnerRef, u64, String)>,
     transitions: Vec<GovernedOwnerTransition>,
     transition_bindings: Vec<LongTermMemoryVersionTransitionBinding>,
+    purged_successor_owners: BTreeSet<GovernedMemoryOwnerRef>,
 }
 impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
     pub fn new(
@@ -25,6 +26,7 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
             &[],
             &[],
             max_retained,
+            &[],
         )
         .accepted
             || manifest_revision == 0
@@ -43,15 +45,18 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
             materials: Vec::new(),
             transitions: Vec::new(),
             transition_bindings: Vec::new(),
+            purged_successor_owners: BTreeSet::new(),
         })
     }
-    /// Cross-owner successors must appear in the same component as their predecessor.
+    /// Cross-owner successors must appear in the same component as their predecessor
+    /// unless represented by a verified purged cross-owner successor proof.
     pub fn observe_component(
         &mut self,
         heads: &[LongTermMemoryHeadManifest],
         materials: &[LongTermMemoryVersionMaterial],
         transitions: &[GovernedOwnerTransition],
         transition_bindings: &[LongTermMemoryVersionTransitionBinding],
+        purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
     ) -> Result<()> {
         let checked = validate_scope_closure(
             self.memory_space_id,
@@ -60,6 +65,7 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
             materials,
             transitions,
             self.max_retained,
+            purged_successors,
         );
         if !checked.accepted {
             return Err(Error::config(
@@ -78,6 +84,10 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
         self.transitions.extend_from_slice(transitions);
         self.transition_bindings
             .extend_from_slice(transition_bindings);
+        for proof in purged_successors {
+            self.purged_successor_owners
+                .insert(proof.successor().owner_ref.clone());
+        }
         Ok(())
     }
     pub fn finish(self) -> Result<LongTermMemoryVersionScopeManifest> {
@@ -93,10 +103,13 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
         if head_bindings
             .windows(2)
             .any(|pair| pair[0].owner_ref == pair[1].owner_ref)
+            || head_bindings
+                .iter()
+                .any(|binding| self.purged_successor_owners.contains(&binding.owner_ref))
         {
             return Err(Error::config(
                 "long_term_version_scope_manifest",
-                "scope contains duplicate head bindings",
+                "scope contains duplicate or purged-colliding head bindings",
             ));
         }
 

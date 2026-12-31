@@ -11,7 +11,7 @@ use bm_core::memory::{
     GovernedMemoryOwnerRef, GovernedOwnerRevisionRef, LongTermCurrentRecallAuthority,
     LongTermHistoricalRecallAuthority, LongTermMemoryControlRevision, LongTermMemoryEntry,
     LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial, PremiseTypedSource,
-    TranscriptTurnHeader, TranscriptTurnRecord,
+    TranscriptTurnHeader, TranscriptTurnRecord, VerifiedPurgedCrossOwnerSuccessor,
 };
 use bm_core::skills::{AgentToolExperienceOwningScopeV1, RuntimeSkillOwningScope};
 use bm_core::{Error, Result};
@@ -174,6 +174,13 @@ impl RecallReadView {
             }))
     }
 
+    pub(crate) fn long_term_owner_closure(
+        &self,
+        owner_ref: &GovernedMemoryOwnerRef,
+    ) -> Option<&MaterializedLongTermOwnerClosure> {
+        self.long_term_owner_closures.get(owner_ref)
+    }
+
     pub(crate) fn current_long_term_projections(
         &self,
         max_retained_revisions_per_owner: usize,
@@ -207,6 +214,7 @@ impl RecallReadView {
                     &closure.dependency_materials,
                     &closure.control_revisions,
                     max_retained_revisions_per_owner,
+                    &closure.purged_successors,
                 )?;
                 Ok((owner_ref.clone(), Box::new(authority)))
             })
@@ -263,6 +271,8 @@ impl RecallReadView {
             BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryVersionMaterial>>::new();
         let mut control_revisions =
             BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryControlRevision>>::new();
+        let mut purged_successors =
+            BTreeMap::<GovernedOwnerRevisionRef, Box<VerifiedPurgedCrossOwnerSuccessor>>::new();
         for closure in self.long_term_owner_closures.values() {
             for head in std::iter::once(closure.head.as_ref()).chain(&closure.dependency_heads) {
                 insert_exact(
@@ -292,6 +302,14 @@ impl RecallReadView {
                     "historical control revision",
                 )?;
             }
+            for proof in &closure.purged_successors {
+                insert_exact(
+                    &mut purged_successors,
+                    proof.predecessor().clone(),
+                    Box::new(proof.clone()),
+                    "historical purged cross-owner successor",
+                )?;
+            }
         }
         if heads.keys().cloned().collect_btree_set() != expected_owner_refs {
             return Err(Error::config(
@@ -302,6 +320,10 @@ impl RecallReadView {
         let heads = heads.into_values().map(|v| *v).collect::<Vec<_>>();
         let materials = materials.into_values().map(|v| *v).collect::<Vec<_>>();
         let control_revisions = control_revisions
+            .into_values()
+            .map(|v| *v)
+            .collect::<Vec<_>>();
+        let purged_successors = purged_successors
             .into_values()
             .map(|v| *v)
             .collect::<Vec<_>>();
@@ -316,6 +338,7 @@ impl RecallReadView {
                 as_of_time,
                 max_retained_revisions_per_owner,
                 max_lineage_depth,
+                &purged_successors,
             )? {
                 authorities.insert(owner_ref, Box::new(authority));
             }
@@ -489,6 +512,7 @@ impl RecallReadView {
             &materials,
             &transitions,
             closure.owner_materials.len().max(1),
+            &closure.purged_successors,
         )?
         .material
         .to_current_projection()

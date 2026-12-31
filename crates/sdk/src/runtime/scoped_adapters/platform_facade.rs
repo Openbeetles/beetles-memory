@@ -172,14 +172,7 @@ impl ScopedStoragePlatform {
         let storage = MemoryStorage::open(config.clone())?;
         let budget = storage.runtime_budget(current_unix_secs().max(1));
         let hook = SdkDomainMaintenanceHook::from_runtime_budget(&budget);
-        let report = storage.verify_sqlite(Some(&hook))?;
-        if !report.is_valid() {
-            return Err(Error::config_code(
-                "storage_sqlite_maintenance",
-                "sqlite_compaction_requires_verified_store",
-            ));
-        }
-        storage.compact_sqlite()
+        storage.compact_sqlite(Some(&hook))
     }
 
     pub(crate) fn check_mounted_authority(&self) -> Result<()> {

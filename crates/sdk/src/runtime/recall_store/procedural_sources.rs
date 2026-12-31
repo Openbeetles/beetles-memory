@@ -15,11 +15,13 @@ use bm_core::memory::{
     GovernedMemoryOwnerPlane, GovernedOwnerRevisionRef, GovernedProfileBudgetDrop,
     GovernedRecallAuthorityGates, GovernedRecallDisclosure, GovernedRecallEligibility,
     GovernedRecallTemporalQuery, GovernedRequiredPremiseGate, LongTermMemoryControlRevision,
-    LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
-    MemoryMutationReceipt, MemorySubjectVisibilityDecision, MethodLearningMaterialRefV1,
-    MethodLearningMaterialSourceV1, ProceduralProducerSourceAuthorityV1,
-    ProceduralSourceDependentsRootV1, ProceduralSourcePostImageV1,
-    LONG_TERM_CONTROL_REVISION_NAMESPACE, MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    LongTermMemoryHeadManifest, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
+    LongTermMemoryVersionScopeManifest, MemoryMutationReceipt, MemorySubjectVisibilityDecision,
+    MethodLearningMaterialRefV1, MethodLearningMaterialSourceV1,
+    ProceduralProducerSourceAuthorityV1, ProceduralSourceDependentsRootV1,
+    ProceduralSourcePostImageV1, VerifiedPurgedCrossOwnerSuccessor,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    MEMORY_MUTATION_RECEIPT_NAMESPACE,
 };
 use bm_core::Result;
 use serde::de::DeserializeOwned;
@@ -222,6 +224,7 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
     let mut controls = Vec::with_capacity(bindings.len());
     let mut dependency_heads = BTreeMap::new();
     let mut dependency_materials = BTreeMap::new();
+    let mut purged_successors = Vec::new();
     for binding in bindings {
         let control: LongTermMemoryControlRevision = read.required(
             LONG_TERM_CONTROL_REVISION_NAMESPACE,
@@ -245,21 +248,74 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
                 .iter()
                 .any(|value| value.owner_revision_ref() == *successor)
             {
-                let successor_head: LongTermMemoryHeadManifest = read.required(
-                    LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                    &long_term_version_head_key(space, space, &successor.owner_ref)?,
+                let successor_head_key =
+                    long_term_version_head_key(space, space, &successor.owner_ref)?;
+                let successor_mat_key = long_term_version_material_key(
+                    space,
+                    space,
+                    &successor.owner_ref,
+                    successor.owner_revision,
                 )?;
-                let successor_material: LongTermMemoryVersionMaterial = read.required(
-                    LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                    &long_term_version_material_key(
+                if scope
+                    .head_bindings
+                    .iter()
+                    .any(|hb| hb.owner_ref == successor.owner_ref)
+                {
+                    let successor_head: LongTermMemoryHeadManifest =
+                        read.required(LONG_TERM_HEAD_MANIFEST_NAMESPACE, &successor_head_key)?;
+                    let successor_material: LongTermMemoryVersionMaterial =
+                        read.required(LONG_TERM_VERSION_MATERIAL_NAMESPACE, &successor_mat_key)?;
+                    dependency_heads.insert(successor.owner_ref.clone(), successor_head);
+                    dependency_materials.insert(successor.clone(), successor_material);
+                } else {
+                    if read
+                        .optional::<LongTermMemoryHeadManifest>(
+                            LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                            &successor_head_key,
+                        )?
+                        .is_some()
+                        || read
+                            .optional::<LongTermMemoryVersionMaterial>(
+                                LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                                &successor_mat_key,
+                            )?
+                            .is_some()
+                    {
+                        return Err(semantic_invalid());
+                    }
+                    let tombstone_key = scoped_long_term_control_storage_key(
                         space,
-                        space,
-                        &successor.owner_ref,
-                        successor.owner_revision,
-                    )?,
-                )?;
-                dependency_heads.insert(successor.owner_ref.clone(), successor_head);
-                dependency_materials.insert(successor.clone(), successor_material);
+                        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                        &successor.owner_ref.owner_id,
+                    )?;
+                    let tombstone: LongTermMemoryTombstone =
+                        read.required(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &tombstone_key)?;
+                    tombstone.validate_contract()?;
+                    let mut purged_revs =
+                        Vec::with_capacity(tombstone.purged_control_revision_ids.len());
+                    for rev_id in &tombstone.purged_control_revision_ids {
+                        let rev_key = scoped_long_term_control_storage_key(
+                            space,
+                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                            rev_id,
+                        )?;
+                        let rev: LongTermMemoryControlRevision =
+                            read.required(LONG_TERM_CONTROL_REVISION_NAMESPACE, &rev_key)?;
+                        purged_revs.push(rev);
+                    }
+                    let pred_material = materials
+                        .iter()
+                        .find(|value| value.owner_revision_ref() == control.transition.predecessor)
+                        .ok_or_else(semantic_invalid)?;
+                    let proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+                        &control,
+                        pred_material,
+                        &tombstone,
+                        &purged_revs,
+                    )
+                    .map_err(|_| semantic_invalid())?;
+                    purged_successors.push(proof);
+                }
             }
         }
         controls.push(control);
@@ -275,6 +331,7 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
         &dependency_materials,
         &controls,
         retention,
+        &purged_successors,
     )?;
     let Some(exact) = materials
         .iter()
@@ -321,6 +378,7 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
             exact.origin.valid_from,
             retention,
             controls.len().saturating_add(1),
+            &purged_successors,
         )?
         else {
             return Ok(false);

@@ -424,6 +424,28 @@ class AntiHallucinationGateTests(unittest.TestCase):
             self.assertTrue(any("CREATE INDEX" in e for e in errs))
             self.assertTrue(any("CREATE TABLE" in e for e in errs))
 
+    def test_no_raw_control_revision_json_docs_in_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            runtime_dir = root / "crates/sdk/src/runtime"
+            runtime_dir.mkdir(parents=True)
+            (runtime_dir / "procedural.rs").write_text(
+                "fn ok(view: &View) { let _ = view.long_term_owner_closure(&owner); }\n"
+                "#[cfg(test)]\n"
+                "mod tests { fn ok_test(view: &View) { let _ = view.json_docs::<LongTermMemoryControlRevision>(NS); } }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(gate.check_no_raw_control_revision_json_docs_in_runtime(root), [])
+            (runtime_dir / "bad.rs").write_text(
+                "fn bad(view: &View) {\n"
+                "    let _ = view.json_docs::<bm_core::memory::LongTermMemoryControlRevision>(NS);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = gate.check_no_raw_control_revision_json_docs_in_runtime(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("raw-control-revision-scan", errs[0])
+
 
 class CargoTestNonemptyTests(unittest.TestCase):
     SCRIPT = SCRIPTS_DIR / "cargo_test_nonempty.sh"

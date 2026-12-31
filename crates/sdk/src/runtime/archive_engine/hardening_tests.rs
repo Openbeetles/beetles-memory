@@ -554,6 +554,7 @@ fn high1_exclude_private_preserves_hidden_events_and_rejects_withdrawn_public_ev
         &[],
         &[],
         8,
+        &[],
     )
     .unwrap();
     let priv_head_key = long_term_version_head_key(space, space, &priv_head.owner_ref).unwrap();
@@ -1265,6 +1266,7 @@ fn red_team_r1_h1_h2_h3_m1_regressions() {
             &[],
             &[],
             8,
+            &[],
         )
         .unwrap();
         let facet =
@@ -1522,5 +1524,412 @@ fn red_team_r1_h1_h2_h3_m1_regressions() {
         &subj_scope(space, subject),
     ));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exclude_private_rebuild_strips_predecessor_whose_purged_successor_had_private_tombstone() {
+    use bm_core::memory::{
+        bind_long_term_version_creation, bind_long_term_version_mutation,
+        long_term_version_scope_manifest_key, scoped_long_term_control_storage_key,
+        LongTermControlOperation, LongTermMemoryControlRevisionIntent,
+        LongTermMemoryVersionCreateIntent, LongTermMemoryVersionMutationIntent,
+        LongTermMemoryVersionTransitionBinding, LongTermVersionOwnerSnapshot,
+        LongTermVersionRetentionLease, VerifiedPurgedCrossOwnerSuccessor,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    };
+
+    let space = "space:priv-tomb-rebuild";
+    let now = 1_800_000_000u64;
+    let lease = LongTermVersionRetentionLease::try_new(8).unwrap();
+
+    let draft_a = LongTermMemoryDraft {
+        kind: LongTermMemoryKind::Fact,
+        topic: "topic_shared_predecessor".into(),
+        content: "Shared predecessor A whose successor later became private.".into(),
+        keywords: vec!["shared".into()],
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        source_chat_id: None,
+        source_type: None,
+        source_scope: None,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::UserAsserted),
+        confidence: None,
+        freshness: None,
+        stale_hint: None,
+        supporting_citations: Vec::new(),
+        canonical_entities: Vec::new(),
+        evidence_count: None,
+        observed_at: Some(now),
+        source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
+    };
+    let LongTermMemoryEntryPlan::Created(entry_a) =
+        plan_long_term_memory_upsert(None, &draft_a, now, Some(1))
+    else {
+        panic!("expected Created(A)");
+    };
+    let created_a = bind_long_term_version_creation(
+        LongTermMemoryVersionCreateIntent {
+            memory_space_id: space.into(),
+            factual_owner_id: space.into(),
+            projection: entry_a.clone(),
+            governed_evidence_refs: Vec::new(),
+            requested_at: now,
+        },
+        lease,
+    )
+    .unwrap();
+
+    let draft_b = LongTermMemoryDraft {
+        topic: "topic_private_successor".into(),
+        content: "Successor B promoted to PrivateGarden before purge.".into(),
+        privacy: MemoryPrivacyClass::PrivateGarden,
+        observed_at: Some(now + 10),
+        ..draft_a
+    };
+    let LongTermMemoryEntryPlan::Created(entry_b) =
+        plan_long_term_memory_upsert(None, &draft_b, now + 10, Some(2))
+    else {
+        panic!("expected Created(B)");
+    };
+    let sup_intent = LongTermMemoryControlRevisionIntent::for_owner_change(
+        "rev-sup-a-b",
+        LongTermControlOperation::Supersede,
+        &entry_a,
+        Some(&entry_b),
+        "supersede to private B",
+        space.into(),
+        Some("agent:a".into()),
+        space,
+        now + 10,
+        Vec::new(),
+    )
+    .unwrap();
+    let superseded = bind_long_term_version_mutation(
+        LongTermMemoryVersionMutationIntent {
+            control_revision_intent: sup_intent,
+            successor_projection: Some(entry_b.clone()),
+            human_confirmation_authority: None,
+            audit_transaction_id: "tx-sup".into(),
+        },
+        &LongTermVersionOwnerSnapshot {
+            head: created_a.head.clone(),
+            retained_materials: vec![created_a.material.clone()],
+            transitions: Vec::new(),
+            prior_control_revision_ids: Vec::new(),
+        },
+        lease,
+    )
+    .unwrap();
+    let mut head_a_term = created_a.head.clone();
+    head_a_term.terminal_transition_ref = Some(created_a.material.owner_revision_ref());
+    head_a_term.manifest_revision = 2;
+    let mat_b = superseded.successor_material.clone().unwrap();
+    let head_b = LongTermMemoryHeadManifest {
+        schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+        memory_space_id: space.into(),
+        factual_owner_id: space.into(),
+        owner_ref: mat_b.owner_ref.clone(),
+        current_revision: 1,
+        retained_revision_digests: vec![LongTermMemoryRetainedRevisionDigest {
+            owner_revision: 1,
+            content_digest: mat_b.content_digest.clone(),
+        }],
+        terminal_transition_ref: None,
+        manifest_revision: 1,
+    };
+
+    let del_intent = LongTermMemoryControlRevisionIntent::for_owner_change(
+        "rev-del-b",
+        LongTermControlOperation::Delete,
+        &entry_b,
+        None,
+        "delete private successor B",
+        space.into(),
+        Some("agent:a".into()),
+        space,
+        now + 20,
+        Vec::new(),
+    )
+    .unwrap();
+    let deleted_b = bind_long_term_version_mutation(
+        LongTermMemoryVersionMutationIntent {
+            control_revision_intent: del_intent,
+            successor_projection: None,
+            human_confirmation_authority: None,
+            audit_transaction_id: "tx-del".into(),
+        },
+        &LongTermVersionOwnerSnapshot {
+            head: head_b,
+            retained_materials: vec![mat_b],
+            transitions: Vec::new(),
+            prior_control_revision_ids: Vec::new(),
+        },
+        lease,
+    )
+    .unwrap();
+    let tomb_b = deleted_b.tombstone.clone().unwrap();
+    assert_eq!(tomb_b.privacy_class, MemoryPrivacyClass::PrivateGarden);
+
+    let proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &superseded.control_revision,
+        &created_a.material,
+        &tomb_b,
+        std::slice::from_ref(&deleted_b.control_revision),
+    )
+    .unwrap();
+    let sup_rev_key = scoped_long_term_control_storage_key(
+        space,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &superseded.control_revision.revision_id,
+    )
+    .unwrap();
+    let del_rev_key = scoped_long_term_control_storage_key(
+        space,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &deleted_b.control_revision.revision_id,
+    )
+    .unwrap();
+    let tb_a = LongTermMemoryVersionTransitionBinding::new(
+        superseded.control_revision.transition.predecessor.clone(),
+        sup_rev_key.clone(),
+        superseded.control_revision.content_digest.clone(),
+    )
+    .unwrap();
+    let scope_manifest = LongTermMemoryVersionScopeManifest::build(
+        space,
+        space,
+        1,
+        std::slice::from_ref(&head_a_term),
+        std::slice::from_ref(&created_a.material),
+        std::slice::from_ref(&superseded.control_revision.transition),
+        std::slice::from_ref(&tb_a),
+        8,
+        std::slice::from_ref(&proof),
+    )
+    .unwrap();
+
+    let mut snap = crate::StoreSnapshot::default();
+    let put = |snap: &mut crate::StoreSnapshot, ns: &str, k: String, v: Value| {
+        snap.json.entry(ns.to_string()).or_default().insert(k, v);
+    };
+    put(
+        &mut snap,
+        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        long_term_version_scope_manifest_key(space, space).unwrap(),
+        serde_json::to_value(&scope_manifest).unwrap(),
+    );
+    put(
+        &mut snap,
+        LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        long_term_version_head_key(space, space, &head_a_term.owner_ref).unwrap(),
+        serde_json::to_value(&head_a_term).unwrap(),
+    );
+    put(
+        &mut snap,
+        LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        long_term_version_material_key(space, space, &created_a.material.owner_ref, 1).unwrap(),
+        serde_json::to_value(&created_a.material).unwrap(),
+    );
+    put(
+        &mut snap,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        sup_rev_key,
+        serde_json::to_value(&superseded.control_revision).unwrap(),
+    );
+    put(
+        &mut snap,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        del_rev_key,
+        serde_json::to_value(&deleted_b.control_revision).unwrap(),
+    );
+    put(
+        &mut snap,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        scoped_long_term_control_storage_key(
+            space,
+            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+            &tomb_b.record_id,
+        )
+        .unwrap(),
+        serde_json::to_value(&tomb_b).unwrap(),
+    );
+
+    let removed = super::closure_rebuild::rebuild_projected_long_term_private_closure(
+        &mut snap, space, 64, 8,
+    )
+    .expect("ExcludePrivate rebuild must succeed");
+    assert!(!removed.is_empty());
+    assert!(
+        !snap
+            .json
+            .values()
+            .flat_map(|docs| docs.values())
+            .any(|v| v.to_string().contains("topic_shared_predecessor")),
+        "ExcludePrivate rebuild must strip predecessor A whose purged successor B had PrivateGarden tombstone"
+    );
+    assert!(snap
+        .json
+        .get(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)
+        .is_none());
+}
+
+#[test]
+fn exclude_private_import_and_swap_reject_private_and_perception_tombstones() {
+    use bm_core::memory::{
+        scoped_long_term_control_storage_key, LongTermControlOperation, LongTermMemoryTombstone,
+        LongTermTombstoneScope, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+    };
+
+    let space = "space:tomb-policy-guard";
+    let make_tomb =
+        |id: &str, privacy: MemoryPrivacyClass, has_perception: bool| LongTermMemoryTombstone {
+            schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+            tombstone_id: format!("tomb-{id}"),
+            memory_space_id: space.into(),
+            record_id: id.into(),
+            operation: LongTermControlOperation::Delete,
+            last_owner_revision: 1,
+            last_source_revision: Some(1),
+            previous_digest: format!("sha256:{}", "a".repeat(64)),
+            source_scope: LongTermTombstoneScope::World,
+            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            privacy_class: privacy,
+            has_perception_sources: has_perception,
+            purged_control_revision_ids: vec![format!("rev-del-{id}")],
+            reason: "test_purge".into(),
+            factual_owner_id: space.into(),
+            actor_subject_id: Some("agent:a".into()),
+            created_at: 1_800_000_020,
+        };
+
+    let pub_val =
+        serde_json::to_value(make_tomb("pub", MemoryPrivacyClass::PublicRuntime, false)).unwrap();
+    let shared_val = serde_json::to_value(make_tomb(
+        "shared",
+        MemoryPrivacyClass::SharedWithSubject,
+        false,
+    ))
+    .unwrap();
+    let priv_val =
+        serde_json::to_value(make_tomb("priv", MemoryPrivacyClass::PrivateGarden, false)).unwrap();
+    let soul_val =
+        serde_json::to_value(make_tomb("soul", MemoryPrivacyClass::SoulPrivate, false)).unwrap();
+    let diag_val = serde_json::to_value(make_tomb(
+        "diag",
+        MemoryPrivacyClass::OperatorDiagnostic,
+        false,
+    ))
+    .unwrap();
+    let perc_val = serde_json::to_value(make_tomb(
+        "perc",
+        MemoryPrivacyClass::SharedWithSubject,
+        true,
+    ))
+    .unwrap();
+    let corrupt_val = json!({"broken": true});
+
+    // Public and SharedWithSubject (without perception sources) are allowed in ExcludePrivate.
+    for ok_val in [&pub_val, &shared_val] {
+        assert!(!super::disclosure::snapshot_doc_requires_private_export(
+            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+            ok_val,
+        ));
+        assert!(per_document_json_included_in_archive(
+            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+            ok_val,
+            false,
+        )
+        .unwrap());
+    }
+
+    // Private classes, perception-sourced tombstones, and corrupt JSON fail closed.
+    for bad_val in [&priv_val, &soul_val, &diag_val, &perc_val] {
+        assert!(super::disclosure::snapshot_doc_requires_private_export(
+            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+            bad_val,
+        ));
+        assert!(!per_document_json_included_in_archive(
+            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+            bad_val,
+            false,
+        )
+        .unwrap());
+        let mut smuggled = crate::StoreSnapshot::default();
+        smuggled
+            .json
+            .entry(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE.into())
+            .or_default()
+            .insert(
+                scoped_long_term_control_storage_key(
+                    space,
+                    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                    "smuggled",
+                )
+                .unwrap(),
+                bad_val.clone(),
+            );
+        let err = super::disclosure::ensure_archive_policy_boundary(
+            &smuggled,
+            MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+        )
+        .expect_err("ExcludePrivate boundary must reject private or perception tombstone");
+        assert!(
+            err.to_string()
+                .contains("public_archive_contains_private_document"),
+            "unexpected error: {err}"
+        );
+    }
+    assert!(super::disclosure::snapshot_doc_requires_private_export(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &corrupt_val,
+    ));
+    assert!(per_document_json_included_in_archive(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &corrupt_val,
+        false,
+    )
+    .is_err());
+
+    // Direct SQLite archive_swap guard MUST reject smuggling a private or perception tombstone.
+    let dir = temp_dir("tomb-swap-guard");
+    let dst = open_sql(&dir.join("dst.db"), SqliteJournalMode::Wal);
+    let gen = dst.storage().with_snapshot(|s| s.generation()).unwrap();
+    for (label, bad_val) in [("priv", &priv_val), ("perc", &perc_val)] {
+        let evil_path = dir.join(format!("evil-{label}.db"));
+        let evil = open_sql(&evil_path, SqliteJournalMode::DeleteStrict);
+        evil.storage()
+            .commit(
+                WriteBatch::new("evil-tomb").with_mutation(Mutation::PutJson {
+                    namespace: LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE.into(),
+                    key: format!("tomb-key-{label}"),
+                    value: bad_val.clone(),
+                }),
+            )
+            .unwrap();
+        drop(evil);
+        let err = dst
+            .storage()
+            .replace_exact_scope_from_staged_sqlite(
+                &evil_path,
+                &ExactScopeSwapSpec {
+                    include_private: false,
+                    expected_generation: gen,
+                    expected_subject_authority: None,
+                    delete_json: &[],
+                    delete_blobs: &[],
+                    delete_event_ids: &[],
+                    extra_derived_json: &[],
+                },
+            )
+            .expect_err("archive_swap must reject private/perception tombstone in ExcludePrivate");
+        assert!(
+            err.to_string().contains("cannot be imported"),
+            "unexpected swap error for {label}: {err}"
+        );
+    }
+    drop(dst);
     let _ = fs::remove_dir_all(&dir);
 }

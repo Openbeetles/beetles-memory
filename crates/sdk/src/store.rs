@@ -172,6 +172,18 @@ impl MemoryStoreHandle {
         StorePlatform::compact_sqlite_offline(config)
     }
 
+    /// Online compaction of an open SQLite store. Requires this handle to be the
+    /// sole open in-process mount for the database path (clones of the same handle
+    /// share one mount and are allowed; a second `open` or concurrent offline
+    /// `verify_sqlite` on the same path fails closed). Cross-process exclusion
+    /// remains the host's responsibility. Verifies the store atomically under the
+    /// exclusive compaction lock, drains WAL frames and the read pool, replaces
+    /// the main database file atomically, and restores connections.
+    #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+    pub fn compact_open_sqlite(&self) -> Result<crate::SqliteCompactionReport> {
+        self.inner.compact_sqlite()
+    }
+
     /// Rebuild proven derived data in one admitted transaction and reverify it.
     /// An unresolved finding leaves the original Store intact.
     #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]

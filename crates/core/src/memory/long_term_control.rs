@@ -903,6 +903,10 @@ pub struct LongTermMemoryTombstone {
     pub previous_digest: String,
     pub source_scope: LongTermTombstoneScope,
     pub subject_visibility: MemorySubjectVisibilityPolicy,
+    pub privacy_class: MemoryPrivacyClass,
+    pub has_perception_sources: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purged_control_revision_ids: Vec<String>,
     pub reason: String,
     pub factual_owner_id: MemorySpaceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -918,6 +922,28 @@ impl LongTermMemoryTombstone {
     }
 
     pub fn validate_contract(&self) -> Result<()> {
+        let purged_ids_valid = match self.operation {
+            LongTermControlOperation::Supersede => self.purged_control_revision_ids.is_empty(),
+            LongTermControlOperation::Delete | LongTermControlOperation::ForgetByQuery => {
+                if self.purged_control_revision_ids.is_empty() {
+                    true
+                } else {
+                    usize::try_from(self.last_owner_revision).ok()
+                        == Some(self.purged_control_revision_ids.len())
+                        && self
+                            .purged_control_revision_ids
+                            .iter()
+                            .all(|id| !id.trim().is_empty() && id == id.trim())
+                        && self
+                            .purged_control_revision_ids
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == self.purged_control_revision_ids.len()
+                }
+            }
+            _ => false,
+        };
         if self.schema_version != LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION
             || self.tombstone_id.trim().is_empty()
             || self.tombstone_id != self.tombstone_id.trim()
@@ -933,6 +959,7 @@ impl LongTermMemoryTombstone {
             || !is_control_sha256(&self.previous_digest)
             || !self.source_scope.valid()
             || self.subject_visibility.validate_canonical().is_err()
+            || !purged_ids_valid
             || self.reason.trim().is_empty()
             || self.reason != self.reason.trim()
             || self.factual_owner_id.trim().is_empty()
@@ -1132,6 +1159,7 @@ pub struct LongTermVersionOwnerSnapshot {
     pub head: LongTermMemoryHeadManifest,
     pub retained_materials: Vec<LongTermMemoryVersionMaterial>,
     pub transitions: Vec<GovernedOwnerTransition>,
+    pub prior_control_revision_ids: Vec<String>,
 }
 
 impl LongTermVersionOwnerSnapshot {
@@ -1144,6 +1172,7 @@ impl LongTermVersionOwnerSnapshot {
             &self.retained_materials,
             &self.transitions,
             lease.max_retained_revisions_per_owner(),
+            &[],
         );
         if !validation.accepted || self.head.terminal_transition_ref.is_some() {
             return Err(Error::config(
@@ -1501,6 +1530,41 @@ pub fn bind_long_term_version_mutation(
             &control_revision.revision_id,
             effective_at,
         )?;
+        let purged_control_revision_ids = match operation {
+            LongTermControlOperation::Supersede => Vec::new(),
+            LongTermControlOperation::Delete | LongTermControlOperation::ForgetByQuery => {
+                let expected_prior = usize::try_from(predecessor.owner_revision.saturating_sub(1))
+                    .map_err(|_| {
+                        Error::config(
+                            "long_term_version_mutation",
+                            "owner revision count exceeds platform addressable bounds",
+                        )
+                    })?;
+                if snapshot.prior_control_revision_ids.len() != expected_prior
+                    || snapshot.prior_control_revision_ids.iter().any(|id| {
+                        id.trim().is_empty()
+                            || id != id.trim()
+                            || id == &control_revision.revision_id
+                    })
+                    || snapshot
+                        .prior_control_revision_ids
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != snapshot.prior_control_revision_ids.len()
+                {
+                    return Err(Error::config(
+                        "long_term_version_mutation",
+                        "purge tombstone requires exact prior control revision ids",
+                    ));
+                }
+                let mut ids = Vec::with_capacity(expected_prior.saturating_add(1));
+                ids.extend(snapshot.prior_control_revision_ids.iter().cloned());
+                ids.push(control_revision.revision_id.clone());
+                ids
+            }
+            _ => Vec::new(),
+        };
         let tombstone = LongTermMemoryTombstone {
             schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
             tombstone_id,
@@ -1511,6 +1575,9 @@ pub fn bind_long_term_version_mutation(
             previous_digest: predecessor.content_digest.clone(),
             source_scope: LongTermTombstoneScope::from_owner(&predecessor)?,
             subject_visibility: predecessor.subject_visibility.clone(),
+            privacy_class: predecessor.privacy_class,
+            has_perception_sources: !predecessor.governed_content.perception_sources.is_empty(),
+            purged_control_revision_ids,
             reason: control_revision.reason.clone(),
             factual_owner_id: predecessor.factual_owner_id.clone(),
             actor_subject_id: control_revision.actor_subject_id.clone(),

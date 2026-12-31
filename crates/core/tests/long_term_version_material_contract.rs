@@ -14,11 +14,14 @@ use bm_core::memory::{
     LongTermControlOperation, LongTermMemoryConfidence, LongTermMemoryControlRevision,
     LongTermMemoryFreshness, LongTermMemoryGovernedContent, LongTermMemoryHeadManifest,
     LongTermMemoryKind, LongTermMemoryRetainedRevisionDigest, LongTermMemorySourceScope,
-    LongTermMemorySourceType, LongTermMemoryStaleHint, LongTermMemoryVersionMaterial,
-    LongTermMemoryVersionOrigin, LongTermMemoryVersionScopeManifest,
-    LongTermMemoryVersionTransitionBinding, MemoryPrivacyClass, MemorySubjectVisibilityDecision,
-    MemorySubjectVisibilityPolicy, LONG_TERM_CONTROL_REVISION_NAMESPACE,
-    LONG_TERM_CONTROL_SCHEMA_VERSION, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    LongTermMemorySourceType, LongTermMemoryStaleHint, LongTermMemoryTombstone,
+    LongTermMemoryVersionMaterial, LongTermMemoryVersionOrigin, LongTermMemoryVersionScopeBuilder,
+    LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
+    LongTermTombstoneScope, LongTermTransitionBasis, MemoryPrivacyClass,
+    MemorySubjectVisibilityDecision, MemorySubjectVisibilityPolicy,
+    VerifiedPurgedCrossOwnerSuccessor, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    LONG_TERM_CONTROL_SCHEMA_VERSION, LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+    LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
 };
 
 const MEMORY_SPACE_ID: &str = "space-1";
@@ -212,10 +215,16 @@ fn current_and_as_of_select_revision_exact_provenance() {
     let transition = transition(1, 20, GovernedOwnerTermination::Revised, Some(2));
     let head = head(&materials, 2, None);
 
-    let historical =
-        select_long_term_version_as_of(&head, &materials, std::slice::from_ref(&transition), 19, 4)
-            .unwrap()
-            .unwrap();
+    let historical = select_long_term_version_as_of(
+        &head,
+        &materials,
+        std::slice::from_ref(&transition),
+        19,
+        4,
+        &[],
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         historical
             .material
@@ -225,7 +234,7 @@ fn current_and_as_of_select_revision_exact_provenance() {
         bm_core::memory::MemoryEvidenceAuthority::UserAsserted
     );
 
-    let current = select_long_term_version_current(&head, &materials, &[transition], 4)
+    let current = select_long_term_version_current(&head, &materials, &[transition], 4, &[])
         .expect("current projection");
     assert_eq!(
         current
@@ -373,13 +382,20 @@ fn as_of_selection_uses_the_exact_half_open_validity_interval() {
         std::slice::from_ref(&transition),
         9,
         4,
+        &[],
     )
     .expect("select before validity")
     .is_none());
-    let first_projection =
-        select_long_term_version_as_of(&head, &materials, std::slice::from_ref(&transition), 19, 4)
-            .expect("select first interval")
-            .expect("first projection");
+    let first_projection = select_long_term_version_as_of(
+        &head,
+        &materials,
+        std::slice::from_ref(&transition),
+        19,
+        4,
+        &[],
+    )
+    .expect("select first interval")
+    .expect("first projection");
     assert_eq!(first_projection.material.owner_revision, 1);
     assert_eq!(first_projection.validity.valid_from, 10);
     assert_eq!(first_projection.validity.valid_until, Some(20));
@@ -388,9 +404,10 @@ fn as_of_selection_uses_the_exact_half_open_validity_interval() {
         Some(GovernedOwnerTermination::Corrected)
     );
 
-    let second_projection = select_long_term_version_as_of(&head, &materials, &[transition], 20, 4)
-        .expect("select second interval")
-        .expect("second projection");
+    let second_projection =
+        select_long_term_version_as_of(&head, &materials, &[transition], 20, 4, &[])
+            .expect("select second interval")
+            .expect("second projection");
     assert_eq!(second_projection.material.owner_revision, 2);
     assert_eq!(second_projection.validity.valid_from, 20);
     assert_eq!(second_projection.validity.valid_until, None);
@@ -424,6 +441,7 @@ fn historical_authority_binds_exact_scope_material_control_and_complete_lineage(
         std::slice::from_ref(&transition),
         std::slice::from_ref(&exact_transition_binding(&control)),
         4,
+        &[],
     )
     .expect("exact historical scope");
 
@@ -436,6 +454,7 @@ fn historical_authority_binds_exact_scope_material_control_and_complete_lineage(
         9,
         4,
         2,
+        &[],
     )
     .expect("before first validity")
     .is_none());
@@ -449,6 +468,7 @@ fn historical_authority_binds_exact_scope_material_control_and_complete_lineage(
         19,
         4,
         2,
+        &[],
     )
     .expect("historical authority")
     .expect("predecessor projection");
@@ -493,6 +513,7 @@ fn historical_authority_binds_exact_scope_material_control_and_complete_lineage(
         20,
         4,
         2,
+        &[],
     )
     .expect("current interval historical authority")
     .expect("current projection");
@@ -507,6 +528,7 @@ fn historical_authority_binds_exact_scope_material_control_and_complete_lineage(
         19,
         4,
         1,
+        &[],
     )
     .is_err());
 }
@@ -543,6 +565,7 @@ fn historical_authority_rejects_privacy_drift_and_corrected_model_revival() {
         std::slice::from_ref(&revised),
         std::slice::from_ref(&exact_transition_binding(&privacy_control)),
         4,
+        &[],
     )
     .expect("privacy transition scope");
     assert!(build_long_term_historical_recall_authority(
@@ -554,6 +577,7 @@ fn historical_authority_rejects_privacy_drift_and_corrected_model_revival() {
         19,
         4,
         2,
+        &[],
     )
     .is_err());
 
@@ -582,6 +606,7 @@ fn historical_authority_rejects_privacy_drift_and_corrected_model_revival() {
         std::slice::from_ref(&corrected),
         std::slice::from_ref(&exact_transition_binding(&corrected_control)),
         4,
+        &[],
     )
     .expect("corrected scope");
     let corrected_authority = build_long_term_historical_recall_authority(
@@ -593,6 +618,7 @@ fn historical_authority_rejects_privacy_drift_and_corrected_model_revival() {
         19,
         4,
         2,
+        &[],
     )
     .expect("corrected historical authority")
     .expect("corrected predecessor projection");
@@ -639,6 +665,7 @@ fn current_selection_preserves_exact_terminal_control_for_eligibility() {
         &[first.clone(), second],
         std::slice::from_ref(&corrected),
         4,
+        &[],
     )
     .expect("active current projection");
     assert_eq!(active.material.owner_revision, 2);
@@ -655,6 +682,7 @@ fn current_selection_preserves_exact_terminal_control_for_eligibility() {
         &[first],
         std::slice::from_ref(&invalidated),
         4,
+        &[],
     )
     .expect("terminal current projection");
     assert_eq!(terminal.material.owner_revision, 1);
@@ -685,6 +713,7 @@ fn governed_current_eligibility_is_derived_from_exact_long_term_owner_control() 
         &[],
         &[],
         4,
+        &[],
     )
     .expect("active scope");
     let authority = build_long_term_current_recall_authority(
@@ -695,6 +724,7 @@ fn governed_current_eligibility_is_derived_from_exact_long_term_owner_control() 
         &[],
         &[],
         4,
+        &[],
     )
     .expect("current authority");
     let current = project_current_long_term_recall_lifecycle_facts(&authority)
@@ -812,6 +842,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&transition),
         std::slice::from_ref(&binding),
         4,
+        &[],
     )
     .expect("cross-owner scope");
     let authority = build_long_term_current_recall_authority(
@@ -822,6 +853,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&successor),
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .expect("cross-owner current authority");
     let facts = project_current_long_term_recall_lifecycle_facts(&authority)
@@ -862,6 +894,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&successor),
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .is_err());
     assert!(build_long_term_current_recall_authority(
@@ -872,6 +905,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         &[],
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .is_err());
     let mut extra_dependency = successor.clone();
@@ -888,6 +922,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         &[successor.clone(), extra_dependency],
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .is_err());
     let mut missing_successor_head_binding = scope.clone();
@@ -903,6 +938,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&successor),
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .is_err());
     let mut wrong_control_binding = scope.clone();
@@ -915,6 +951,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&successor),
         std::slice::from_ref(&control),
         4,
+        &[],
     )
     .is_err());
     let mut over_cap_successor_head = successor_head.clone();
@@ -945,6 +982,7 @@ fn governed_current_authority_accepts_exact_cross_owner_supersede_dependency() {
         std::slice::from_ref(&successor),
         std::slice::from_ref(&control),
         1,
+        &[],
     )
     .is_err());
 }
@@ -1077,6 +1115,7 @@ fn active_head_requires_exact_material_and_transition_closure() {
             &[first.clone(), second.clone()],
             std::slice::from_ref(&corrected),
             2,
+            &[],
         )
         .accepted
     );
@@ -1086,11 +1125,13 @@ fn active_head_requires_exact_material_and_transition_closure() {
             std::slice::from_ref(&second),
             std::slice::from_ref(&corrected),
             2,
+            &[],
         )
         .accepted
     );
     assert!(
-        !validate_long_term_version_head_closure(&manifest, &[first, second], &[], 2,).accepted
+        !validate_long_term_version_head_closure(&manifest, &[first, second], &[], 2, &[],)
+            .accepted
     );
 }
 
@@ -1110,6 +1151,7 @@ fn terminal_head_must_reference_its_exact_append_only_transition() {
             std::slice::from_ref(&material),
             std::slice::from_ref(&invalidated),
             1,
+            &[],
         )
         .accepted
     );
@@ -1121,6 +1163,7 @@ fn terminal_head_must_reference_its_exact_append_only_transition() {
             std::slice::from_ref(&material),
             std::slice::from_ref(&invalidated),
             1,
+            &[],
         )
         .accepted
     );
@@ -1132,6 +1175,7 @@ fn terminal_head_must_reference_its_exact_append_only_transition() {
             std::slice::from_ref(&material),
             std::slice::from_ref(&invalidated),
             1,
+            &[],
         )
         .accepted
     );
@@ -1158,6 +1202,7 @@ fn scope_manifest_requires_exact_heads_materials_and_transitions() {
         std::slice::from_ref(&corrected),
         std::slice::from_ref(&corrected_binding),
         2,
+        &[],
     )
     .expect("exact scope manifest");
 
@@ -1169,6 +1214,7 @@ fn scope_manifest_requires_exact_heads_materials_and_transitions() {
                 std::slice::from_ref(&corrected),
                 std::slice::from_ref(&corrected_binding),
                 2,
+                &[],
             )
             .accepted
     );
@@ -1180,6 +1226,7 @@ fn scope_manifest_requires_exact_heads_materials_and_transitions() {
                 std::slice::from_ref(&corrected),
                 std::slice::from_ref(&corrected_binding),
                 2,
+                &[],
             )
             .accepted
     );
@@ -1198,6 +1245,7 @@ fn scope_manifest_rejects_an_extra_unreferenced_material() {
         &[],
         &[],
         2,
+        &[],
     )
     .expect("single-revision scope manifest");
     let extra = material(
@@ -1209,7 +1257,14 @@ fn scope_manifest_rejects_an_extra_unreferenced_material() {
 
     assert!(
         !manifest
-            .validate_exact(std::slice::from_ref(&head), &[retained, extra], &[], &[], 2,)
+            .validate_exact(
+                std::slice::from_ref(&head),
+                &[retained, extra],
+                &[],
+                &[],
+                2,
+                &[],
+            )
             .accepted
     );
 }
@@ -1233,6 +1288,7 @@ fn head_and_scope_manifest_enforce_profile_retention_bound() {
             &[first.clone(), second.clone()],
             std::slice::from_ref(&corrected),
             1,
+            &[],
         )
         .accepted
     );
@@ -1245,6 +1301,7 @@ fn head_and_scope_manifest_enforce_profile_retention_bound() {
         std::slice::from_ref(&corrected),
         std::slice::from_ref(&corrected_binding),
         1,
+        &[],
     )
     .is_err());
 }
@@ -1271,6 +1328,7 @@ fn scope_manifest_is_a_known_key_root_for_heads_and_existing_control_records() {
         std::slice::from_ref(&corrected),
         std::slice::from_ref(&corrected_binding),
         2,
+        &[],
     )
     .expect("addressable scope manifest");
 
@@ -1313,6 +1371,7 @@ fn scope_manifest_is_a_known_key_root_for_heads_and_existing_control_records() {
                 std::slice::from_ref(&corrected),
                 std::slice::from_ref(&corrected_binding),
                 2,
+                &[],
             )
             .accepted
     );
@@ -1339,6 +1398,7 @@ fn scope_manifest_rejects_missing_or_extra_control_transition_binding() {
         std::slice::from_ref(&corrected),
         &[],
         2,
+        &[],
     )
     .is_err());
 
@@ -1358,6 +1418,7 @@ fn scope_manifest_rejects_missing_or_extra_control_transition_binding() {
         std::slice::from_ref(&corrected),
         &[expected, extra],
         2,
+        &[],
     )
     .is_err());
 }
@@ -1380,4 +1441,504 @@ fn long_term_version_keys_bind_space_factual_owner_and_revision() {
     assert_ne!(material_1, other_subject);
     assert_ne!(material_1, head);
     assert_ne!(scope, other_scope);
+}
+
+#[test]
+fn purged_successor_golden_vector_k1_and_k2_accept_and_single_byte_tamper_rejects() {
+    // Independent hardcoded golden SHA-256 literal digests for purged cross-owner successor B rev1 & rev2.
+    const GOLDEN_SUCC_REV1_DIGEST: &str =
+        "1111111111111111111111111111111111111111111111111111111111111111";
+    const GOLDEN_SUCC_REV2_DIGEST: &str =
+        "2222222222222222222222222222222222222222222222222222222222222222";
+    const GOLDEN_TAMPERED_DIGEST: &str =
+        "1111111111111111111111111111111111111111111111111111111111111110";
+
+    let pred = material(1, 10, None, "Golden predecessor fact A");
+    let succ_owner =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "golden-succ-b");
+    let succ_rev1 = GovernedOwnerRevisionRef::try_new(succ_owner.clone(), 1).unwrap();
+    let succ_rev2 = GovernedOwnerRevisionRef::try_new(succ_owner.clone(), 2).unwrap();
+
+    let mut supersede_rev = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "golden-rev-supersede-a-to-b".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::Supersede,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: pred.owner_revision_ref(),
+            terminated_at: 20,
+            termination: GovernedOwnerTermination::Superseded,
+            successor: Some(succ_rev1.clone()),
+        },
+        predecessor_material_digest: pred.content_digest.clone(),
+        successor_material_digest: Some(GOLDEN_SUCC_REV1_DIGEST.into()),
+        governed_evidence_refs: Vec::new(),
+        reason: "golden supersede".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 20,
+        content_digest: String::new(),
+    };
+    supersede_rev.content_digest = supersede_rev.canonical_content_digest().unwrap();
+
+    // Case k = 1: Supersede(A -> B rev1) -> Delete(B rev1)
+    let mut del_b_rev1 = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "golden-rev-delete-b-1".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::Delete,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: succ_rev1.clone(),
+            terminated_at: 30,
+            termination: GovernedOwnerTermination::Deleted,
+            successor: None,
+        },
+        predecessor_material_digest: GOLDEN_SUCC_REV1_DIGEST.into(),
+        successor_material_digest: None,
+        governed_evidence_refs: Vec::new(),
+        reason: "golden delete".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 30,
+        content_digest: String::new(),
+    };
+    del_b_rev1.content_digest = del_b_rev1.canonical_content_digest().unwrap();
+
+    let tomb_k1 = LongTermMemoryTombstone {
+        schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+        tombstone_id: "golden-tomb-b-k1".into(),
+        record_id: succ_owner.owner_id.clone(),
+        operation: LongTermControlOperation::Delete,
+        last_owner_revision: 1,
+        last_source_revision: None,
+        previous_digest: GOLDEN_SUCC_REV1_DIGEST.into(),
+        source_scope: LongTermTombstoneScope::User,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        privacy_class: MemoryPrivacyClass::PublicRuntime,
+        has_perception_sources: false,
+        purged_control_revision_ids: vec![del_b_rev1.revision_id.clone()],
+        reason: "golden delete".into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        actor_subject_id: Some("subject:owner".into()),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        created_at: 30,
+    };
+
+    let proof_k1 = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb_k1,
+        std::slice::from_ref(&del_b_rev1),
+    )
+    .expect("golden k=1 proof accepted");
+
+    let pred_head = head(
+        std::slice::from_ref(&pred),
+        1,
+        Some(pred.owner_revision_ref()),
+    );
+    let binding = exact_transition_binding(&supersede_rev);
+    let scope = LongTermMemoryVersionScopeManifest::build(
+        MEMORY_SPACE_ID,
+        FACTUAL_OWNER_ID,
+        3,
+        std::slice::from_ref(&pred_head),
+        std::slice::from_ref(&pred),
+        std::slice::from_ref(&supersede_rev.transition),
+        std::slice::from_ref(&binding),
+        4,
+        std::slice::from_ref(&proof_k1),
+    )
+    .expect("scope build with purged successor");
+    assert!(
+        scope
+            .validate_exact(
+                std::slice::from_ref(&pred_head),
+                std::slice::from_ref(&pred),
+                std::slice::from_ref(&supersede_rev.transition),
+                std::slice::from_ref(&binding),
+                4,
+                std::slice::from_ref(&proof_k1),
+            )
+            .accepted
+    );
+    // Missing proof must fail closed.
+    assert!(
+        !scope
+            .validate_exact(
+                std::slice::from_ref(&pred_head),
+                std::slice::from_ref(&pred),
+                std::slice::from_ref(&supersede_rev.transition),
+                std::slice::from_ref(&binding),
+                4,
+                &[],
+            )
+            .accepted
+    );
+
+    let curr = build_long_term_current_recall_authority(
+        &scope,
+        &pred_head,
+        std::slice::from_ref(&pred),
+        &[],
+        &[],
+        std::slice::from_ref(&supersede_rev),
+        4,
+        std::slice::from_ref(&proof_k1),
+    )
+    .expect("current recall authority accepts verified purged successor");
+    assert_eq!(
+        curr.projection().validity.successor,
+        Some(succ_rev1.clone())
+    );
+    let hist = build_long_term_historical_recall_authority(
+        &scope,
+        std::slice::from_ref(&pred_head),
+        std::slice::from_ref(&pred),
+        std::slice::from_ref(&supersede_rev),
+        &owner_ref(),
+        15,
+        4,
+        4,
+        std::slice::from_ref(&proof_k1),
+    )
+    .expect("historical authority with k=1 purged successor")
+    .expect("projection in [10, 20)");
+    assert!(hist.lineage_report().complete);
+    assert_eq!(hist.purged_lineage_successors().len(), 1);
+
+    // Case k = 2: Supersede(A -> B rev1) -> Correct(B rev1 -> B rev2) -> ForgetByQuery(B rev2)
+    let mut correct_b_1_to_2 = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "golden-rev-correct-b-1-to-2".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::Correct,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: succ_rev1.clone(),
+            terminated_at: 25,
+            termination: GovernedOwnerTermination::Corrected,
+            successor: Some(succ_rev2.clone()),
+        },
+        predecessor_material_digest: GOLDEN_SUCC_REV1_DIGEST.into(),
+        successor_material_digest: Some(GOLDEN_SUCC_REV2_DIGEST.into()),
+        governed_evidence_refs: Vec::new(),
+        reason: "golden correct".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 25,
+        content_digest: String::new(),
+    };
+    correct_b_1_to_2.content_digest = correct_b_1_to_2.canonical_content_digest().unwrap();
+
+    let mut forget_b_rev2 = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "golden-rev-forget-b-2".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::ForgetByQuery,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: succ_rev2,
+            terminated_at: 35,
+            termination: GovernedOwnerTermination::Forgotten,
+            successor: None,
+        },
+        predecessor_material_digest: GOLDEN_SUCC_REV2_DIGEST.into(),
+        successor_material_digest: None,
+        governed_evidence_refs: Vec::new(),
+        reason: "golden forget".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 35,
+        content_digest: String::new(),
+    };
+    forget_b_rev2.content_digest = forget_b_rev2.canonical_content_digest().unwrap();
+
+    let tomb_k2 = LongTermMemoryTombstone {
+        schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+        tombstone_id: "golden-tomb-b-k2".into(),
+        record_id: succ_owner.owner_id.clone(),
+        operation: LongTermControlOperation::ForgetByQuery,
+        last_owner_revision: 2,
+        last_source_revision: None,
+        previous_digest: GOLDEN_SUCC_REV2_DIGEST.into(),
+        source_scope: LongTermTombstoneScope::User,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        privacy_class: MemoryPrivacyClass::PublicRuntime,
+        has_perception_sources: false,
+        purged_control_revision_ids: vec![
+            correct_b_1_to_2.revision_id.clone(),
+            forget_b_rev2.revision_id.clone(),
+        ],
+        reason: "golden forget".into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        actor_subject_id: Some("subject:owner".into()),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        created_at: 35,
+    };
+    let proof_k2 = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb_k2,
+        &[correct_b_1_to_2.clone(), forget_b_rev2.clone()],
+    )
+    .expect("golden k=2 proof accepted");
+    assert_eq!(
+        proof_k2.tombstone_operation(),
+        LongTermControlOperation::ForgetByQuery
+    );
+
+    // Single-byte tamper negatives:
+    // 1. Empty control revisions for k=1 rejected (no exemption).
+    assert!(
+        VerifiedPurgedCrossOwnerSuccessor::verify(&supersede_rev, &pred, &tomb_k1, &[]).is_err()
+    );
+    // 2. Single-byte flipped successor_material_digest on supersede rejected.
+    let mut bad_sup = supersede_rev.clone();
+    bad_sup.successor_material_digest = Some(GOLDEN_TAMPERED_DIGEST.into());
+    bad_sup.content_digest = bad_sup.canonical_content_digest().unwrap();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &bad_sup,
+        &pred,
+        &tomb_k1,
+        std::slice::from_ref(&del_b_rev1)
+    )
+    .is_err());
+    // 3. Single-byte flipped intermediate successor digest in k=2 rejected.
+    let mut bad_mid = correct_b_1_to_2.clone();
+    bad_mid.successor_material_digest = Some(GOLDEN_TAMPERED_DIGEST.into());
+    bad_mid.content_digest = bad_mid.canonical_content_digest().unwrap();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb_k2,
+        &[bad_mid, forget_b_rev2.clone()]
+    )
+    .is_err());
+    // 4. Wrong tombstone operation (Supersede instead of Delete/ForgetByQuery) rejected.
+    let mut bad_op = tomb_k1.clone();
+    bad_op.operation = LongTermControlOperation::Supersede;
+    bad_op.purged_control_revision_ids.clear();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &bad_op,
+        std::slice::from_ref(&del_b_rev1)
+    )
+    .is_err());
+    // 5. Non-monotonic tombstone timestamp (created_at == superseded_at) rejected.
+    let mut bad_ts = tomb_k1.clone();
+    bad_ts.created_at = 20;
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &bad_ts,
+        std::slice::from_ref(&del_b_rev1)
+    )
+    .is_err());
+    // 6. Single-byte flipped tombstone.previous_digest in k=2 rejected.
+    let mut bad_tomb_digest = tomb_k2.clone();
+    bad_tomb_digest.previous_digest = GOLDEN_TAMPERED_DIGEST.into();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &bad_tomb_digest,
+        &[correct_b_1_to_2.clone(), forget_b_rev2.clone()]
+    )
+    .is_err());
+    // 7. Swapped purged_control_revision_ids order [forget, correct] rejected.
+    let mut bad_order = tomb_k2.clone();
+    bad_order.purged_control_revision_ids.reverse();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &bad_order,
+        &[correct_b_1_to_2.clone(), forget_b_rev2.clone()]
+    )
+    .is_err());
+    // 8. Forbidden intermediate operation (Supersede in k=2 step 0) rejected.
+    let mut bad_inter_op = correct_b_1_to_2.clone();
+    bad_inter_op.operation = LongTermControlOperation::Supersede;
+    bad_inter_op.transition.termination = GovernedOwnerTermination::Superseded;
+    bad_inter_op.content_digest = bad_inter_op.canonical_content_digest().unwrap();
+    assert!(VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb_k2,
+        &[bad_inter_op, forget_b_rev2.clone()]
+    )
+    .is_err());
+    // 9. Privacy upgrade mismatch on purged successor rejected in historical recall.
+    let mut private_tomb = tomb_k1.clone();
+    private_tomb.privacy_class = MemoryPrivacyClass::PrivateGarden;
+    let private_proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &private_tomb,
+        std::slice::from_ref(&del_b_rev1),
+    )
+    .expect("private tombstone proof itself is cryptographically valid");
+    assert!(build_long_term_historical_recall_authority(
+        &scope,
+        std::slice::from_ref(&pred_head),
+        std::slice::from_ref(&pred),
+        std::slice::from_ref(&supersede_rev),
+        &owner_ref(),
+        15,
+        4,
+        4,
+        std::slice::from_ref(&private_proof),
+    )
+    .is_err());
+    // 10. Non-monotonic ChangePrivacy on purged successor sets crossed_privacy_boundary
+    //     and rejects historical recall even when terminal privacy_class matches predecessor.
+    let mut change_priv_b = correct_b_1_to_2.clone();
+    change_priv_b.operation = LongTermControlOperation::ChangePrivacy;
+    change_priv_b.transition.termination = GovernedOwnerTermination::Revised;
+    change_priv_b.content_digest = change_priv_b.canonical_content_digest().unwrap();
+    let crossed_proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb_k2,
+        &[change_priv_b, forget_b_rev2],
+    )
+    .expect("ChangePrivacy + ForgetByQuery chain is cryptographically valid");
+    assert!(crossed_proof.crossed_privacy_boundary());
+    assert_eq!(crossed_proof.privacy_class(), pred.privacy_class);
+    assert!(build_long_term_historical_recall_authority(
+        &scope,
+        std::slice::from_ref(&pred_head),
+        std::slice::from_ref(&pred),
+        std::slice::from_ref(&supersede_rev),
+        &owner_ref(),
+        15,
+        4,
+        4,
+        std::slice::from_ref(&crossed_proof),
+    )
+    .is_err());
+}
+
+#[test]
+fn purged_successor_scope_builder_rejects_cross_component_live_head_collision() {
+    let pred = material(1, 10, None, "Component 1 predecessor A");
+    let mut succ_mat = material(1, 20, Some(pred.owner_revision_ref()), "Colliding live B");
+    succ_mat.owner_ref =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "colliding-b");
+    succ_mat.content_digest = succ_mat.canonical_content_digest().unwrap();
+
+    let mut supersede_rev = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "rev-sup-collide".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::Supersede,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: pred.owner_revision_ref(),
+            terminated_at: 20,
+            termination: GovernedOwnerTermination::Superseded,
+            successor: Some(succ_mat.owner_revision_ref()),
+        },
+        predecessor_material_digest: pred.content_digest.clone(),
+        successor_material_digest: Some(succ_mat.content_digest.clone()),
+        governed_evidence_refs: Vec::new(),
+        reason: "supersede".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 20,
+        content_digest: String::new(),
+    };
+    supersede_rev.content_digest = supersede_rev.canonical_content_digest().unwrap();
+
+    let mut del_b = LongTermMemoryControlRevision {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        revision_id: "rev-del-collide".into(),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        operation: LongTermControlOperation::Delete,
+        basis: LongTermTransitionBasis::ExplicitControl,
+        invalidation_reason_code: None,
+        transition: GovernedOwnerTransition {
+            predecessor: succ_mat.owner_revision_ref(),
+            terminated_at: 30,
+            termination: GovernedOwnerTermination::Deleted,
+            successor: None,
+        },
+        predecessor_material_digest: succ_mat.content_digest.clone(),
+        successor_material_digest: None,
+        governed_evidence_refs: Vec::new(),
+        reason: "delete".into(),
+        actor_subject_id: Some("subject:owner".into()),
+        created_at: 30,
+        content_digest: String::new(),
+    };
+    del_b.content_digest = del_b.canonical_content_digest().unwrap();
+
+    let tomb = LongTermMemoryTombstone {
+        schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+        tombstone_id: "tomb-collide".into(),
+        record_id: succ_mat.owner_ref.owner_id.clone(),
+        operation: LongTermControlOperation::Delete,
+        last_owner_revision: 1,
+        last_source_revision: None,
+        previous_digest: succ_mat.content_digest.clone(),
+        source_scope: LongTermTombstoneScope::User,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        privacy_class: MemoryPrivacyClass::PublicRuntime,
+        has_perception_sources: false,
+        purged_control_revision_ids: vec![del_b.revision_id.clone()],
+        reason: "delete".into(),
+        factual_owner_id: FACTUAL_OWNER_ID.into(),
+        actor_subject_id: Some("subject:owner".into()),
+        memory_space_id: MEMORY_SPACE_ID.into(),
+        created_at: 30,
+    };
+    let proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+        &supersede_rev,
+        &pred,
+        &tomb,
+        std::slice::from_ref(&del_b),
+    )
+    .expect("valid proof");
+
+    let pred_head = head(
+        std::slice::from_ref(&pred),
+        1,
+        Some(pred.owner_revision_ref()),
+    );
+    let mut succ_head = head(std::slice::from_ref(&succ_mat), 1, None);
+    succ_head.owner_ref = succ_mat.owner_ref.clone();
+
+    let mut builder =
+        LongTermMemoryVersionScopeBuilder::new(MEMORY_SPACE_ID, FACTUAL_OWNER_ID, 2, 4)
+            .expect("builder");
+    builder
+        .observe_component(
+            std::slice::from_ref(&pred_head),
+            std::slice::from_ref(&pred),
+            std::slice::from_ref(&supersede_rev.transition),
+            std::slice::from_ref(&exact_transition_binding(&supersede_rev)),
+            std::slice::from_ref(&proof),
+        )
+        .expect("component 1 ok");
+    builder
+        .observe_component(
+            std::slice::from_ref(&succ_head),
+            std::slice::from_ref(&succ_mat),
+            &[],
+            &[],
+            &[],
+        )
+        .expect("component 2 ok individually");
+    assert!(
+        builder.finish().is_err(),
+        "ScopeBuilder::finish must reject purged successor colliding with live head in another component"
+    );
 }

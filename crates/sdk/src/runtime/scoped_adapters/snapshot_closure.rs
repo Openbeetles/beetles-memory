@@ -9,13 +9,15 @@ use bm_core::memory::{
     memory_graph_scope_manifest_key, memory_graph_scope_revision_key,
     scoped_long_term_control_storage_key, validate_memory_graph_physical_chain,
     validate_memory_graph_revision_doc, validate_memory_graph_scope_manifest, EvidenceBacklink,
-    LongTermMemoryControlRevision, LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial,
-    LongTermMemoryVersionScopeManifest, MemoryGraphBacklinkMembership, MemoryGraphEdge,
-    MemoryGraphEdgeMembership, MemoryGraphNode, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
-    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
-    LONG_TERM_CONTROL_REVISION_NAMESPACE, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-    MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-    MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
+    LongTermControlOperation, LongTermMemoryControlRevision, LongTermMemoryHeadManifest,
+    LongTermMemoryTombstone, LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
+    MemoryGraphBacklinkMembership, MemoryGraphEdge, MemoryGraphEdgeMembership, MemoryGraphNode,
+    MemoryGraphNodeMembership, MemoryGraphOwnerBinding, MemoryGraphRecallIndexDoc,
+    MemoryGraphRevisionDoc, MemoryGraphScopeManifest, VerifiedPurgedCrossOwnerSuccessor,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_BACKLINK_NAMESPACE,
+    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
+    MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
     MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
     MEMORY_GRAPH_REVISION_NAMESPACE,
 };
@@ -591,14 +593,43 @@ fn validate_long_term_version_snapshot_closure(
     )?;
 
     let control_revisions = ns_docs(snapshot, LONG_TERM_CONTROL_REVISION_NAMESPACE);
+    let control_tombstones = ns_docs(snapshot, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE);
     for (key, manifest) in &decoded_manifests {
         let scope_heads = heads_by_manifest.remove(key).unwrap_or_default();
         let scope_materials = materials_by_manifest.remove(key).unwrap_or_default();
+        let head_owners: BTreeSet<_> = scope_heads.iter().map(|h| &h.owner_ref).collect();
+        for head in &scope_heads {
+            let tomb_key = scoped_long_term_control_storage_key(
+                &manifest.memory_space_id,
+                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                &head.owner_ref.owner_id,
+            )
+            .map_err(map_e)?;
+            if let Some(tomb_raw) = control_tombstones.get(&tomb_key) {
+                let tomb: LongTermMemoryTombstone =
+                    bm_core::compact_runtime::json::from_value_ref(tomb_raw)
+                        .map_err(|e| cfg(stage, format!("invalid long-term tombstone: {e}")))?;
+                if tomb.validate_contract().is_err()
+                    || matches!(
+                        tomb.operation,
+                        LongTermControlOperation::Delete | LongTermControlOperation::ForgetByQuery
+                    )
+                    || (tomb.operation == LongTermControlOperation::Supersede
+                        && head.terminal_transition_ref.is_none())
+                {
+                    return Err(cfg(
+                        stage,
+                        "live long-term head collides with purge tombstone",
+                    ));
+                }
+            }
+        }
         let materials_by_ref: BTreeMap<_, _> = scope_materials
             .iter()
             .map(|m| (m.owner_revision_ref(), m))
             .collect();
         let mut scope_transitions = Vec::with_capacity(manifest.transition_bindings.len());
+        let mut scope_purged_successors = Vec::new();
         for tb in &manifest.transition_bindings {
             let ctrl_raw = control_revisions
                 .get(&tb.control_revision_physical_key)
@@ -625,8 +656,53 @@ fn validate_long_term_version_snapshot_closure(
                 || expected_ctrl_key != tb.control_revision_physical_key
                 || ctrl.content_digest != tb.control_revision_content_digest
                 || pred.is_none_or(|p| ctrl.predecessor_material_digest != p.content_digest)
-                || ctrl.successor_material_digest.as_deref()
-                    != succ.map(|m| m.content_digest.as_str())
+            {
+                return Err(cfg(stage, "long-term transition control revision drift"));
+            }
+            let pred_mat = pred.expect("checked pred is Some");
+            if let (Some(succ_ref), None) = (ctrl.transition.successor.as_ref(), succ) {
+                if head_owners.contains(&succ_ref.owner_ref)
+                    || scope_materials
+                        .iter()
+                        .any(|m| m.owner_ref == succ_ref.owner_ref)
+                {
+                    return Err(cfg(stage, "long-term transition control revision drift"));
+                }
+                let tomb_key = scoped_long_term_control_storage_key(
+                    &manifest.memory_space_id,
+                    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                    &succ_ref.owner_ref.owner_id,
+                )
+                .map_err(map_e)?;
+                let tomb_raw = control_tombstones
+                    .get(&tomb_key)
+                    .ok_or_else(|| cfg(stage, "long-term transition control revision drift"))?;
+                let tomb: LongTermMemoryTombstone =
+                    bm_core::compact_runtime::json::from_value_ref(tomb_raw)
+                        .map_err(|_| cfg(stage, "long-term transition control revision drift"))?;
+                let mut succ_revs = Vec::with_capacity(tomb.purged_control_revision_ids.len());
+                for rev_id in &tomb.purged_control_revision_ids {
+                    let rev_key = scoped_long_term_control_storage_key(
+                        &manifest.memory_space_id,
+                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                        rev_id,
+                    )
+                    .map_err(map_e)?;
+                    let rev_raw = control_revisions
+                        .get(&rev_key)
+                        .ok_or_else(|| cfg(stage, "long-term transition control revision drift"))?;
+                    let rev: LongTermMemoryControlRevision =
+                        bm_core::compact_runtime::json::from_value_ref(rev_raw).map_err(|_| {
+                            cfg(stage, "long-term transition control revision drift")
+                        })?;
+                    succ_revs.push(rev);
+                }
+                let proof =
+                    VerifiedPurgedCrossOwnerSuccessor::verify(&ctrl, pred_mat, &tomb, &succ_revs)
+                        .map_err(|_| cfg(stage, "long-term transition control revision drift"))?;
+                scope_purged_successors.push(proof);
+            } else if ctrl.successor_material_digest.as_deref()
+                != succ.map(|m| m.content_digest.as_str())
             {
                 return Err(cfg(stage, "long-term transition control revision drift"));
             }
@@ -645,6 +721,7 @@ fn validate_long_term_version_snapshot_closure(
             &scope_transitions,
             &manifest.transition_bindings,
             max_retained,
+            &scope_purged_successors,
         );
         if !report.accepted {
             return Err(cfg(

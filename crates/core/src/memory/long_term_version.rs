@@ -1,10 +1,13 @@
 //! Immutable long-term owner version and head-manifest contracts.
 
 #[allow(unused_imports)]
+mod purged_successor;
+#[allow(unused_imports)]
 mod scope_builder;
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
+pub use purged_successor::VerifiedPurgedCrossOwnerSuccessor;
 pub use scope_builder::LongTermMemoryVersionScopeBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -739,6 +742,15 @@ impl GovernedOwnerTransition {
         predecessor_material: &LongTermMemoryVersionMaterial,
         successor_material: Option<&LongTermMemoryVersionMaterial>,
     ) -> GovernedContractValidation {
+        self.validate_contract_with_purged_successor(predecessor_material, successor_material, None)
+    }
+
+    pub fn validate_contract_with_purged_successor(
+        &self,
+        predecessor_material: &LongTermMemoryVersionMaterial,
+        successor_material: Option<&LongTermMemoryVersionMaterial>,
+        purged_successor: Option<&VerifiedPurgedCrossOwnerSuccessor>,
+    ) -> GovernedContractValidation {
         let mut failures = predecessor_material.validate_contract().failures;
         let predecessor_ref = predecessor_material.owner_revision_ref();
         if !self.predecessor.is_valid() || self.predecessor != predecessor_ref {
@@ -755,8 +767,12 @@ impl GovernedOwnerTransition {
             failures.push(GovernedContractFailure::OwnerRevisionRefInvalid);
         }
 
-        match (self.successor.as_ref(), successor_material) {
-            (Some(successor_ref), Some(successor)) => {
+        match (
+            self.successor.as_ref(),
+            successor_material,
+            purged_successor,
+        ) {
+            (Some(successor_ref), Some(successor), None) => {
                 failures.extend(successor.validate_contract().failures);
                 if successor.owner_revision_ref() != *successor_ref
                     || successor.memory_space_id != predecessor_material.memory_space_id
@@ -767,7 +783,14 @@ impl GovernedOwnerTransition {
                     failures.push(GovernedContractFailure::ValiditySuccessorMismatch);
                 }
             }
-            (None, None) => {}
+            (Some(_), None, Some(proof)) => {
+                if self.termination != GovernedOwnerTermination::Superseded
+                    || !proof.matches_transition(self, predecessor_material)
+                {
+                    failures.push(GovernedContractFailure::ValiditySuccessorMismatch);
+                }
+            }
+            (None, None, None) => {}
             _ => failures.push(GovernedContractFailure::ValiditySuccessorMismatch),
         }
 
@@ -895,6 +918,7 @@ pub fn validate_long_term_version_head_closure(
     materials: &[LongTermMemoryVersionMaterial],
     transitions: &[GovernedOwnerTransition],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> GovernedContractValidation {
     validate_scope_closure(
         &manifest.memory_space_id,
@@ -903,6 +927,7 @@ pub fn validate_long_term_version_head_closure(
         materials,
         transitions,
         max_retained_revisions_per_owner,
+        purged_successors,
     )
 }
 
@@ -916,6 +941,7 @@ pub fn project_long_term_owner_validity(
     material: &LongTermMemoryVersionMaterial,
     transition: Option<&GovernedOwnerTransition>,
     successor_material: Option<&LongTermMemoryVersionMaterial>,
+    purged_successor: Option<&VerifiedPurgedCrossOwnerSuccessor>,
 ) -> Result<GovernedOwnerValidity> {
     if !material.validate_contract().accepted {
         return Err(Error::config(
@@ -925,7 +951,7 @@ pub fn project_long_term_owner_validity(
     }
     if let Some(transition) = transition {
         if !transition
-            .validate_contract(material, successor_material)
+            .validate_contract_with_purged_successor(material, successor_material, purged_successor)
             .accepted
         {
             return Err(Error::config(
@@ -933,7 +959,7 @@ pub fn project_long_term_owner_validity(
                 "owner transition differs from the immutable material closure",
             ));
         }
-    } else if successor_material.is_some() {
+    } else if successor_material.is_some() || purged_successor.is_some() {
         return Err(Error::config(
             "long_term_owner_validity",
             "successor material requires an owner transition",
@@ -1080,6 +1106,7 @@ pub struct LongTermHistoricalRecallAuthority {
     lineage_report: MemoryUpdateLineageReport,
     connected_materials: Vec<LongTermMemoryVersionMaterial>,
     connected_control_revisions: Vec<LongTermMemoryControlRevision>,
+    connected_purged_successors: Vec<VerifiedPurgedCrossOwnerSuccessor>,
 }
 
 impl LongTermHistoricalRecallAuthority {
@@ -1087,6 +1114,10 @@ impl LongTermHistoricalRecallAuthority {
     /// when a supersede transition changed the owner id.
     pub fn lineage_materials(&self) -> impl Iterator<Item = &LongTermMemoryVersionMaterial> {
         self.connected_materials.iter()
+    }
+
+    pub fn purged_lineage_successors(&self) -> &[VerifiedPurgedCrossOwnerSuccessor] {
+        &self.connected_purged_successors
     }
 
     pub fn projection(&self) -> &LongTermMemoryVersionReadProjection {
@@ -1141,6 +1172,7 @@ pub fn build_long_term_historical_recall_authority(
     as_of_time: u64,
     max_retained_revisions_per_owner: usize,
     max_lineage_depth: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<Option<LongTermHistoricalRecallAuthority>> {
     if selected_owner_ref.owner_plane != GovernedMemoryOwnerPlane::LongTerm
         || !selected_owner_ref.is_valid()
@@ -1163,6 +1195,21 @@ pub fn build_long_term_historical_recall_authority(
         ));
     }
 
+    let mut purged_by_predecessor = BTreeMap::new();
+    for proof in purged_successors {
+        if proof.memory_space_id() != scope_manifest.memory_space_id
+            || proof.factual_owner_id() != scope_manifest.factual_owner_id
+            || purged_by_predecessor
+                .insert(proof.predecessor().clone(), proof)
+                .is_some()
+        {
+            return Err(Error::config(
+                "long_term_historical_recall_authority",
+                "duplicate or out-of-scope purged cross-owner successor proof",
+            ));
+        }
+    }
+
     let mut transitions = Vec::with_capacity(control_revisions.len());
     let mut transition_bindings = Vec::with_capacity(control_revisions.len());
     let mut controls_by_predecessor = BTreeMap::new();
@@ -1177,25 +1224,52 @@ pub fn build_long_term_historical_recall_authority(
                     "control predecessor material is missing",
                 )
             })?;
-        let successor = revision
-            .transition
-            .successor
-            .as_ref()
-            .map(|successor| {
-                materials_by_ref.get(successor).copied().ok_or_else(|| {
-                    Error::config(
+        let purged = purged_by_predecessor
+            .get(&revision.transition.predecessor)
+            .copied();
+        let successor = match (revision.transition.successor.as_ref(), purged) {
+            (Some(successor_ref), Some(_)) => {
+                if materials_by_ref.contains_key(successor_ref) {
+                    return Err(Error::config(
                         "long_term_historical_recall_authority",
-                        "control successor material is missing",
-                    )
-                })
-            })
-            .transpose()?;
+                        "purged successor cannot coexist with live successor material",
+                    ));
+                }
+                None
+            }
+            (Some(successor_ref), None) => Some(
+                materials_by_ref
+                    .get(successor_ref)
+                    .copied()
+                    .ok_or_else(|| {
+                        Error::config(
+                            "long_term_historical_recall_authority",
+                            "control successor material is missing",
+                        )
+                    })?,
+            ),
+            (None, Some(_)) => {
+                return Err(Error::config(
+                    "long_term_historical_recall_authority",
+                    "purged successor proof requires a superseded transition",
+                ));
+            }
+            (None, None) => None,
+        };
+        let digest_ok = match (successor, purged) {
+            (Some(material), None) => {
+                revision.successor_material_digest.as_deref()
+                    == Some(material.content_digest.as_str())
+            }
+            (None, Some(proof)) => proof.matches_control_revision(revision, predecessor),
+            (None, None) => revision.successor_material_digest.is_none(),
+            (Some(_), Some(_)) => false,
+        };
         if revision.predecessor_material_digest != predecessor.content_digest
-            || revision.successor_material_digest.as_deref()
-                != successor.map(|material| material.content_digest.as_str())
+            || !digest_ok
             || !revision
                 .transition
-                .validate_contract(predecessor, successor)
+                .validate_contract_with_purged_successor(predecessor, successor, purged)
                 .accepted
             || controls_by_predecessor
                 .insert(revision.transition.predecessor.clone(), revision)
@@ -1225,6 +1299,7 @@ pub fn build_long_term_historical_recall_authority(
             &transitions,
             &transition_bindings,
             max_retained_revisions_per_owner,
+            purged_successors,
         )
         .accepted
     {
@@ -1246,6 +1321,7 @@ pub fn build_long_term_historical_recall_authority(
         &transitions,
         as_of_time,
         max_retained_revisions_per_owner,
+        purged_successors,
     )?
     else {
         return Ok(None);
@@ -1253,6 +1329,7 @@ pub fn build_long_term_historical_recall_authority(
 
     let selected_ref = projection.material.owner_revision_ref();
     let mut connected_refs = BTreeSet::new();
+    let mut connected_purged_successors = Vec::new();
     let mut frontier = crate::compact_runtime::btree_set([selected_ref]);
     while let Some(current) = frontier.iter().next().cloned() {
         frontier.remove(&current);
@@ -1268,7 +1345,15 @@ pub fn build_long_term_historical_recall_authority(
         if let Some(predecessor) = material.origin.predecessor.as_ref() {
             frontier.insert(predecessor.clone());
         }
-        if let Some(successor) = controls_by_predecessor
+        if let Some(proof) = purged_by_predecessor.get(&current).copied() {
+            if proof.crossed_privacy_boundary() || proof.privacy_class() != material.privacy_class {
+                return Err(Error::config(
+                    "long_term_historical_recall_authority",
+                    "historical lineage is incomplete or crosses a governed boundary",
+                ));
+            }
+            connected_purged_successors.push(proof.clone());
+        } else if let Some(successor) = controls_by_predecessor
             .get(&current)
             .and_then(|revision| revision.transition.successor.as_ref())
         {
@@ -1297,15 +1382,23 @@ pub fn build_long_term_historical_recall_authority(
         .collect::<Vec<_>>();
     let items = connected_materials
         .iter()
-        .map(|material| GovernedUpdateLineageItem {
-            owner_revision_ref: material.owner_revision_ref(),
-            predecessor: material.origin.predecessor.clone(),
-            successor: controls_by_predecessor
-                .get(&material.owner_revision_ref())
-                .and_then(|revision| revision.transition.successor.clone()),
-            scope_digest: scope_manifest.closure_digest.clone(),
-            privacy_class: material.privacy_class,
-            content_digest: material.content_digest.clone(),
+        .map(|material| {
+            let owner_rev_ref = material.owner_revision_ref();
+            let successor = if purged_by_predecessor.contains_key(&owner_rev_ref) {
+                None
+            } else {
+                controls_by_predecessor
+                    .get(&owner_rev_ref)
+                    .and_then(|revision| revision.transition.successor.clone())
+            };
+            GovernedUpdateLineageItem {
+                owner_revision_ref: owner_rev_ref,
+                predecessor: material.origin.predecessor.clone(),
+                successor,
+                scope_digest: scope_manifest.closure_digest.clone(),
+                privacy_class: material.privacy_class,
+                content_digest: material.content_digest.clone(),
+            }
         })
         .collect::<Vec<_>>();
     let lineage_report = build_memory_update_lineage_report(
@@ -1325,6 +1418,7 @@ pub fn build_long_term_historical_recall_authority(
         lineage_report,
         connected_materials,
         connected_control_revisions,
+        connected_purged_successors,
     }))
 }
 
@@ -1334,6 +1428,7 @@ pub struct VerifiedLongTermScopeManifest<'a> {
     manifest: &'a LongTermMemoryVersionScopeManifest,
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn build_long_term_current_recall_authority(
     scope_manifest: &LongTermMemoryVersionScopeManifest,
@@ -1343,6 +1438,7 @@ pub fn build_long_term_current_recall_authority(
     dependency_materials: &[LongTermMemoryVersionMaterial],
     control_revisions: &[LongTermMemoryControlRevision],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<LongTermCurrentRecallAuthority> {
     let verified_scope = validate_long_term_scope_manifest_root(
         scope_manifest,
@@ -1357,9 +1453,11 @@ pub fn build_long_term_current_recall_authority(
         dependency_materials,
         control_revisions,
         max_retained_revisions_per_owner,
+        purged_successors,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn build_long_term_current_recall_authority_with_verified_scope(
     scope_manifest: VerifiedLongTermScopeManifest<'_>,
@@ -1369,6 +1467,7 @@ pub fn build_long_term_current_recall_authority_with_verified_scope(
     dependency_materials: &[LongTermMemoryVersionMaterial],
     control_revisions: &[LongTermMemoryControlRevision],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<LongTermCurrentRecallAuthority> {
     validate_long_term_recall_scope_binding_with_verified_scope(
         scope_manifest.manifest,
@@ -1378,6 +1477,7 @@ pub fn build_long_term_current_recall_authority_with_verified_scope(
         dependency_materials,
         control_revisions,
         max_retained_revisions_per_owner,
+        purged_successors,
     )?;
     let materials = owner_materials
         .iter()
@@ -1388,6 +1488,10 @@ pub fn build_long_term_current_recall_authority_with_verified_scope(
         .iter()
         .map(|revision| revision.transition.clone())
         .collect::<Vec<_>>();
+    let purged_by_predecessor = purged_successors
+        .iter()
+        .map(|proof| (proof.predecessor().clone(), proof))
+        .collect_btree_map();
     for revision in control_revisions {
         revision.validate_contract()?;
         let predecessor = materials
@@ -1399,28 +1503,55 @@ pub fn build_long_term_current_recall_authority_with_verified_scope(
                     "control predecessor material is missing",
                 )
             })?;
-        let successor = revision
-            .transition
-            .successor
-            .as_ref()
-            .map(|successor| {
+        let purged = purged_by_predecessor
+            .get(&revision.transition.predecessor)
+            .copied();
+        let successor = match (revision.transition.successor.as_ref(), purged) {
+            (Some(successor_ref), Some(_)) => {
+                if materials
+                    .iter()
+                    .any(|material| material.owner_revision_ref() == *successor_ref)
+                {
+                    return Err(Error::config(
+                        "long_term_current_recall_authority",
+                        "purged successor cannot coexist with live successor material",
+                    ));
+                }
+                None
+            }
+            (Some(successor_ref), None) => Some(
                 materials
                     .iter()
-                    .find(|material| material.owner_revision_ref() == *successor)
+                    .find(|material| material.owner_revision_ref() == *successor_ref)
                     .ok_or_else(|| {
                         Error::config(
                             "long_term_current_recall_authority",
                             "control successor material is missing",
                         )
-                    })
-            })
-            .transpose()?;
+                    })?,
+            ),
+            (None, Some(_)) => {
+                return Err(Error::config(
+                    "long_term_current_recall_authority",
+                    "purged successor proof requires a superseded transition",
+                ));
+            }
+            (None, None) => None,
+        };
+        let digest_ok = match (successor, purged) {
+            (Some(material), None) => {
+                revision.successor_material_digest.as_deref()
+                    == Some(material.content_digest.as_str())
+            }
+            (None, Some(proof)) => proof.matches_control_revision(revision, predecessor),
+            (None, None) => revision.successor_material_digest.is_none(),
+            (Some(_), Some(_)) => false,
+        };
         if revision.predecessor_material_digest != predecessor.content_digest
-            || revision.successor_material_digest.as_deref()
-                != successor.map(|material| material.content_digest.as_str())
+            || !digest_ok
             || !revision
                 .transition
-                .validate_contract(predecessor, successor)
+                .validate_contract_with_purged_successor(predecessor, successor, purged)
                 .accepted
         {
             return Err(Error::config(
@@ -1434,6 +1565,7 @@ pub fn build_long_term_current_recall_authority_with_verified_scope(
         &materials,
         &transitions,
         max_retained_revisions_per_owner,
+        purged_successors,
     )?;
     Ok(LongTermCurrentRecallAuthority {
         projection,
@@ -1560,6 +1692,7 @@ pub fn validate_long_term_scope_manifest_root<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_long_term_recall_scope_binding_with_verified_scope(
     scope_manifest: &LongTermMemoryVersionScopeManifest,
     head: &LongTermMemoryHeadManifest,
@@ -1568,6 +1701,7 @@ fn validate_long_term_recall_scope_binding_with_verified_scope(
     dependency_materials: &[LongTermMemoryVersionMaterial],
     control_revisions: &[LongTermMemoryControlRevision],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<()> {
     let expected_head_binding = LongTermMemoryVersionHeadBinding::from_head(head)?;
     let bound_head = scope_manifest
@@ -1640,12 +1774,60 @@ fn validate_long_term_recall_scope_binding_with_verified_scope(
         }
     }
 
-    let expected_dependencies = control_revisions
-        .iter()
-        .filter_map(|revision| revision.transition.successor.as_ref())
-        .filter(|successor| successor.owner_ref != head.owner_ref)
-        .cloned()
-        .collect_btree_set();
+    let mut purged_by_predecessor = BTreeMap::new();
+    for proof in purged_successors {
+        if proof.memory_space_id() != head.memory_space_id
+            || proof.factual_owner_id() != head.factual_owner_id
+            || proof.predecessor().owner_ref != head.owner_ref
+            || purged_by_predecessor
+                .insert(proof.predecessor().clone(), proof)
+                .is_some()
+        {
+            return Err(Error::config(
+                "long_term_current_recall_authority",
+                "duplicate or out-of-scope purged cross-owner successor proof",
+            ));
+        }
+        if scope_manifest
+            .head_bindings
+            .binary_search_by(|binding| binding.owner_ref.cmp(&proof.successor().owner_ref))
+            .is_ok()
+        {
+            return Err(Error::config(
+                "long_term_current_recall_authority",
+                "purged cross-owner successor still has a live head binding",
+            ));
+        }
+    }
+
+    let mut expected_dependencies = BTreeSet::new();
+    let mut matched_purged_predecessors = BTreeSet::new();
+    for revision in control_revisions {
+        if let Some(successor) = revision.transition.successor.as_ref() {
+            if successor.owner_ref != head.owner_ref {
+                if let Some(proof) = purged_by_predecessor
+                    .get(&revision.transition.predecessor)
+                    .copied()
+                {
+                    if proof.successor() != successor {
+                        return Err(Error::config(
+                            "long_term_current_recall_authority",
+                            "purged cross-owner successor proof differs from transition successor",
+                        ));
+                    }
+                    matched_purged_predecessors.insert(revision.transition.predecessor.clone());
+                } else {
+                    expected_dependencies.insert(successor.clone());
+                }
+            }
+        }
+    }
+    if matched_purged_predecessors.len() != purged_by_predecessor.len() {
+        return Err(Error::config(
+            "long_term_current_recall_authority",
+            "unused purged cross-owner successor proof",
+        ));
+    }
     let actual_dependencies = dependency_materials
         .iter()
         .map(LongTermMemoryVersionMaterial::owner_revision_ref)
@@ -1753,6 +1935,7 @@ pub fn select_long_term_version_current(
     materials: &[LongTermMemoryVersionMaterial],
     transitions: &[GovernedOwnerTransition],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<LongTermMemoryVersionReadProjection> {
     if !head.validate_contract().accepted || max_retained_revisions_per_owner == 0 {
         return Err(Error::config(
@@ -1777,6 +1960,7 @@ pub fn select_long_term_version_current(
         transitions,
         material.origin.valid_from,
         max_retained_revisions_per_owner,
+        purged_successors,
     )?
     .ok_or_else(|| {
         Error::config(
@@ -1799,6 +1983,7 @@ pub fn select_long_term_version_as_of(
     transitions: &[GovernedOwnerTransition],
     as_of_time: u64,
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> Result<Option<LongTermMemoryVersionReadProjection>> {
     if !head.validate_contract().accepted || max_retained_revisions_per_owner == 0 {
         return Err(Error::config(
@@ -1851,6 +2036,19 @@ pub fn select_long_term_version_as_of(
         ));
     }
 
+    let mut purged_by_predecessor = BTreeMap::new();
+    for proof in purged_successors {
+        if purged_by_predecessor
+            .insert(proof.predecessor().clone(), proof)
+            .is_some()
+        {
+            return Err(Error::config(
+                "long_term_version_as_of_read",
+                "duplicate purged cross-owner successor proof",
+            ));
+        }
+    }
+
     let mut selected = None;
     for material in owner_materials {
         let owner_revision_ref = material.owner_revision_ref();
@@ -1869,7 +2067,13 @@ pub fn select_long_term_version_as_of(
                 .as_ref()
                 .and_then(|successor| materials_by_ref.get(successor).copied())
         });
-        let validity = project_long_term_owner_validity(material, transition, successor_material)?;
+        let purged_successor = purged_by_predecessor.get(&owner_revision_ref).copied();
+        let validity = project_long_term_owner_validity(
+            material,
+            transition,
+            successor_material,
+            purged_successor,
+        )?;
         let contains_as_of = as_of_time >= validity.valid_from
             && validity
                 .valid_until
@@ -2003,6 +2207,7 @@ impl LongTermMemoryVersionScopeManifest {
         transitions: &[GovernedOwnerTransition],
         transition_bindings: &[LongTermMemoryVersionTransitionBinding],
         max_retained_revisions_per_owner: usize,
+        purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
     ) -> Result<Self> {
         let mut builder = LongTermMemoryVersionScopeBuilder::new(
             memory_space_id,
@@ -2010,7 +2215,13 @@ impl LongTermMemoryVersionScopeManifest {
             manifest_revision,
             max_retained_revisions_per_owner,
         )?;
-        builder.observe_component(heads, materials, transitions, transition_bindings)?;
+        builder.observe_component(
+            heads,
+            materials,
+            transitions,
+            transition_bindings,
+            purged_successors,
+        )?;
         builder.finish()
     }
 
@@ -2021,6 +2232,7 @@ impl LongTermMemoryVersionScopeManifest {
         transitions: &[GovernedOwnerTransition],
         transition_bindings: &[LongTermMemoryVersionTransitionBinding],
         max_retained_revisions_per_owner: usize,
+        purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
     ) -> GovernedContractValidation {
         let mut failures = validate_scope_closure(
             &self.memory_space_id,
@@ -2029,6 +2241,7 @@ impl LongTermMemoryVersionScopeManifest {
             materials,
             transitions,
             max_retained_revisions_per_owner,
+            purged_successors,
         )
         .failures;
         let expected = Self::build(
@@ -2040,6 +2253,7 @@ impl LongTermMemoryVersionScopeManifest {
             transitions,
             transition_bindings,
             max_retained_revisions_per_owner,
+            purged_successors,
         );
         if expected.as_ref().is_err() || expected.as_ref().is_ok_and(|expected| expected != self) {
             failures.push(GovernedContractFailure::HeadManifestClosureMismatch);
@@ -2055,6 +2269,7 @@ fn validate_scope_closure(
     materials: &[LongTermMemoryVersionMaterial],
     transitions: &[GovernedOwnerTransition],
     max_retained_revisions_per_owner: usize,
+    purged_successors: &[VerifiedPurgedCrossOwnerSuccessor],
 ) -> GovernedContractValidation {
     let mut failures = Vec::new();
     if memory_space_id.trim().is_empty()
@@ -2168,6 +2383,23 @@ fn validate_scope_closure(
         failures.push(GovernedContractFailure::HeadManifestClosureMismatch);
     }
 
+    let mut purged_by_predecessor = BTreeMap::new();
+    for proof in purged_successors {
+        if proof.memory_space_id() != memory_space_id
+            || proof.factual_owner_id() != factual_owner_id
+            || heads_by_owner.contains_key(&proof.successor().owner_ref)
+            || materials
+                .iter()
+                .any(|material| material.owner_ref == proof.successor().owner_ref)
+            || !expected_transition_predecessors.contains(proof.predecessor())
+            || purged_by_predecessor
+                .insert(proof.predecessor().clone(), proof)
+                .is_some()
+        {
+            failures.push(GovernedContractFailure::HeadManifestClosureMismatch);
+        }
+    }
+
     for predecessor_ref in expected_transition_predecessors {
         let Some(predecessor_material) = materials_by_ref.get(&predecessor_ref).copied() else {
             failures.push(GovernedContractFailure::HeadManifestClosureMismatch);
@@ -2181,9 +2413,14 @@ fn validate_scope_closure(
             .successor
             .as_ref()
             .and_then(|successor| materials_by_ref.get(successor).copied());
+        let purged_successor = purged_by_predecessor.get(&predecessor_ref).copied();
         failures.extend(
             transition
-                .validate_contract(predecessor_material, successor_material)
+                .validate_contract_with_purged_successor(
+                    predecessor_material,
+                    successor_material,
+                    purged_successor,
+                )
                 .failures,
         );
     }

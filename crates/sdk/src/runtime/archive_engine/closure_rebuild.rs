@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     governed_evidence_source_ref_from_document, memory_facet_manifest_key,
-    scoped_memory_facet_owner_storage_key, validate_governed_evidence_source_ref, ControlEffectRef,
-    GovernedEvidenceDocument, GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane,
-    GovernedMemoryOwnerRef, LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision,
-    LongTermMemoryHeadManifest, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
-    LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
-    MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryFacetOwnerVersion, MemoryFacetPostingDoc,
-    MemoryFacetPostingRevision, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+    scoped_long_term_control_storage_key, scoped_memory_facet_owner_storage_key,
+    validate_governed_evidence_source_ref, ControlEffectRef, GovernedEvidenceDocument,
+    GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
+    LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision, LongTermMemoryHeadManifest,
+    LongTermMemoryTombstone, LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
+    LongTermMemoryVersionTransitionBinding, MemoryFacetIndexDoc, MemoryFacetIndexManifest,
+    MemoryFacetOwnerVersion, MemoryFacetPostingDoc, MemoryFacetPostingRevision,
+    VerifiedPurgedCrossOwnerSuccessor, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
     LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, MEMORY_FACET_INDEX_NAMESPACE,
     MEMORY_FACET_POSTING_NAMESPACE,
@@ -96,6 +97,19 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
 ) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let materials: Vec<(String, LongTermMemoryVersionMaterial)> =
         ns_values(snapshot, LONG_TERM_VERSION_MATERIAL_NAMESPACE)?;
+    let tombstones: Vec<(String, LongTermMemoryTombstone)> =
+        ns_values(snapshot, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)?;
+    let revisions: Vec<(String, LongTermMemoryControlRevision)> =
+        ns_values(snapshot, LONG_TERM_CONTROL_REVISION_NAMESPACE)?;
+    let live_material_owners: BTreeSet<&GovernedMemoryOwnerRef> =
+        materials.iter().map(|(_, m)| &m.owner_ref).collect();
+    let privacy_changed_owners: BTreeSet<&GovernedMemoryOwnerRef> = revisions
+        .iter()
+        .filter(|(_, rev)| {
+            rev.operation == bm_core::memory::LongTermControlOperation::ChangePrivacy
+        })
+        .map(|(_, rev)| &rev.transition.predecessor.owner_ref)
+        .collect();
     let mut excluded: BTreeSet<GovernedMemoryOwnerRef> = materials
         .iter()
         .filter(|(_, m)| {
@@ -104,11 +118,25 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
         })
         .map(|(_, m)| m.owner_ref.clone())
         .collect();
+    for (_, t) in &tombstones {
+        let owner_ref =
+            GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, t.record_id.clone());
+        let is_purged_with_privacy_change = matches!(
+            t.operation,
+            bm_core::memory::LongTermControlOperation::Delete
+                | bm_core::memory::LongTermControlOperation::ForgetByQuery
+        ) && !live_material_owners.contains(&owner_ref)
+            && privacy_changed_owners.contains(&owner_ref);
+        if !t.privacy_class.projection_content_allowed()
+            || t.has_perception_sources
+            || is_purged_with_privacy_change
+        {
+            excluded.insert(owner_ref);
+        }
+    }
     if excluded.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let revisions: Vec<(String, LongTermMemoryControlRevision)> =
-        ns_values(snapshot, LONG_TERM_CONTROL_REVISION_NAMESPACE)?;
     loop {
         let mut next = excluded.clone();
         for (_, rev) in &revisions {
@@ -172,9 +200,7 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
             mark_removed(&mut removed, LONG_TERM_CONTROL_REVISION_NAMESPACE, &k);
         }
     }
-    for (k, t) in
-        ns_values::<LongTermMemoryTombstone>(snapshot, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)?
-    {
+    for (k, t) in tombstones {
         if excluded.iter().any(|o| o.owner_id == t.record_id) {
             mark_removed(&mut removed, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &k);
         }
@@ -223,7 +249,16 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
         ns_values(snapshot, LONG_TERM_CONTROL_REVISION_NAMESPACE)?
             .into_iter()
             .collect();
-    let (mut transitions, mut bindings) = (Vec::new(), Vec::new());
+    let kept_tombstones: BTreeMap<String, LongTermMemoryTombstone> =
+        ns_values(snapshot, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE)?
+            .into_iter()
+            .collect();
+    let kept_materials_by_ref: BTreeMap<_, _> = kept_materials
+        .iter()
+        .map(|m| (m.owner_revision_ref(), m))
+        .collect();
+    let (mut transitions, mut bindings, mut purged_successors) =
+        (Vec::new(), Vec::new(), Vec::new());
     for b in &original_root.transition_bindings {
         if excluded.contains(&b.predecessor.owner_ref) {
             continue;
@@ -243,6 +278,49 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
                 EXPORT_STAGE,
                 "retained long-term transition binding differs from its control revision",
             ));
+        }
+        if let Some(successor) = rev.transition.successor.as_ref() {
+            if !kept_materials_by_ref.contains_key(successor) {
+                let pred_mat = kept_materials_by_ref
+                    .get(&rev.transition.predecessor)
+                    .copied()
+                    .ok_or_else(|| {
+                        Error::config(
+                            EXPORT_STAGE,
+                            "retained long-term transition is missing its predecessor material",
+                        )
+                    })?;
+                let tomb_key = scoped_long_term_control_storage_key(
+                    memory_space_id,
+                    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                    &successor.owner_ref.owner_id,
+                )?;
+                let tomb = kept_tombstones.get(&tomb_key).ok_or_else(|| {
+                    Error::config(
+                        EXPORT_STAGE,
+                        "retained superseded transition is missing its purged successor tombstone",
+                    )
+                })?;
+                let mut succ_revs = Vec::with_capacity(tomb.purged_control_revision_ids.len());
+                for rev_id in &tomb.purged_control_revision_ids {
+                    let rk = scoped_long_term_control_storage_key(
+                        memory_space_id,
+                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                        rev_id,
+                    )?;
+                    let r = kept_revisions.get(&rk).ok_or_else(|| {
+                        Error::config(
+                            EXPORT_STAGE,
+                            "retained purged successor is missing its control revision chain",
+                        )
+                    })?;
+                    succ_revs.push(r.clone());
+                }
+                let proof =
+                    VerifiedPurgedCrossOwnerSuccessor::verify(rev, pred_mat, tomb, &succ_revs)
+                        .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?;
+                purged_successors.push(proof);
+            }
         }
         transitions.push(rev.transition.clone());
         bindings.push(LongTermMemoryVersionTransitionBinding::new(
@@ -264,6 +342,7 @@ pub(crate) fn rebuild_projected_long_term_private_closure(
             &transitions,
             &bindings,
             max_retained_revisions_per_owner,
+            &purged_successors,
         )
         .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?;
         insert_json(

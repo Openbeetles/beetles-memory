@@ -186,7 +186,7 @@ pub(crate) fn withdrawal_facts_in_snapshot(
             let material: LongTermMemoryVersionMaterial =
                 bm_core::compact_runtime::json::from_value(mat_val)
                     .map_err(|e| Error::config("long_term_storage_scope", e.to_string()))?;
-            let entry = select_long_term_version_current(&head, &[material], &[], 1)?
+            let entry = select_long_term_version_current(&head, &[material], &[], 1, &[])?
                 .material
                 .to_current_projection()?;
             for source in &entry.transcript_sources {

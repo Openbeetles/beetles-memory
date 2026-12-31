@@ -366,6 +366,7 @@ pub use long_term_version::{
     BoundLongTermVersionCreation, LongTermCurrentRecallAuthority,
     LongTermHistoricalRecallAuthority, LongTermMemoryVersionCreateIntent,
     LongTermVersionRetentionLease, VerifiedLongTermScopeManifest,
+    VerifiedPurgedCrossOwnerSuccessor,
 };
 pub use long_term_version::{
     long_term_version_head_key, long_term_version_material_key,

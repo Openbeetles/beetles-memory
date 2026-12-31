@@ -296,7 +296,7 @@ mod registry {
         pub_ns(MEMORY_FACET_POSTING_NAMESPACE, Dom::MemoryFacet),
         // Long-Term Control & Manifest (5)
         pub_ns(LONG_TERM_CONTROL_REVISION_NAMESPACE, Dom::LongTermControl),
-        pub_ns(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, Dom::LongTermControl),
+        per_doc(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, Dom::LongTermControl),
         pub_ns(LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, Dom::LongTermControl),
         pub_ns(LONG_TERM_CONTROL_AUDIT_NAMESPACE, Dom::LongTermControl),
         pub_ns(

@@ -943,6 +943,9 @@ fn scoped_long_term_read_and_control_stores_verify_bindings_and_reject_tamper() 
         previous_digest: material.content_digest.clone(),
         source_scope: LongTermTombstoneScope::from_entry(&entry, space).unwrap(),
         subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        privacy_class: entry.privacy,
+        has_perception_sources: !entry.perception_sources.is_empty(),
+        purged_control_revision_ids: Vec::new(),
         reason: "user_requested".into(),
         factual_owner_id: space.to_string(),
         actor_subject_id: Some("subject:a".into()),
@@ -3452,6 +3455,7 @@ fn snapshot_closure_rejects_cross_space_mismatched_and_stripped_long_term_transi
         &[ctrl.transition.clone()],
         &[tb.clone()],
         8,
+        &[],
     )
     .unwrap();
     let scope_key = long_term_version_scope_manifest_key(space, space).unwrap();

@@ -247,6 +247,7 @@ fn typed_long_term_scope_docs(
         &[],
         &[],
         lease.max_retained_revisions_per_owner(),
+        &[],
     )
     .expect("build typed long-term scope root");
     let postings = posting_owners
@@ -1903,9 +1904,18 @@ fn raw_graph_batch_cannot_forge_integrity_repair_authority_with_operation_text()
             .delete_json_document_for_nonproduction_harness(namespace, key)
             .expect("remove governed owner closure");
     }
-    let empty_root =
-        LongTermMemoryVersionScopeManifest::build("system", "system", 2, &[], &[], &[], &[], 1)
-            .expect("build empty typed long-term scope root");
+    let empty_root = LongTermMemoryVersionScopeManifest::build(
+        "system",
+        "system",
+        2,
+        &[],
+        &[],
+        &[],
+        &[],
+        1,
+        &[],
+    )
+    .expect("build empty typed long-term scope root");
     platform
         .tamper_json_document_for_nonproduction_harness(
             LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
@@ -3199,6 +3209,9 @@ fn long_term_control_namespaces_require_read_set_preconditions() {
                         last_source_revision: Some(1),
                         previous_digest: "a".repeat(64),
                         subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                        privacy_class: bm_core::memory::MemoryPrivacyClass::SharedWithSubject,
+                        has_perception_sources: false,
+                        purged_control_revision_ids: Vec::new(),
                         reason: "precondition contract".to_string(),
                         factual_owner_id: "system".to_string(),
                         actor_subject_id: None,
@@ -3348,6 +3361,9 @@ fn invalid_terminal_visibility_tombstones_fail_preflight_without_partial_state()
         subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(
             vec!["agent-a".to_string()],
         ),
+        privacy_class: bm_core::memory::MemoryPrivacyClass::SharedWithSubject,
+        has_perception_sources: false,
+        purged_control_revision_ids: Vec::new(),
         reason: "invalid tombstone preflight contract".to_string(),
         factual_owner_id: "system".to_string(),
         actor_subject_id: Some("agent-a".to_string()),

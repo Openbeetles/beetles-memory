@@ -114,7 +114,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
 
     // Trigger compaction + concurrent writes WHILE all 4 readers are actively looping.
     started.wait();
-    let compact_report = storage_arc.compact_sqlite().unwrap();
+    let compact_report = storage_arc.compact_sqlite(None).unwrap();
     assert!(compact_report.checkpointed);
     assert_eq!(compact_report.physical_store_id, original_store_id);
 
@@ -133,7 +133,7 @@ fn sqlite_wal_live_reader_compaction_cjk_attach_and_read_pool_fail_fast() {
     }
 
     // Second compaction flushes `after-compact` into main file; verify zero sentinel in main & sidecars.
-    storage_arc.compact_sqlite().unwrap();
+    storage_arc.compact_sqlite(None).unwrap();
     for suffix in ["", "-wal", "-shm"] {
         let p = dir.join(format!("memory.sqlite3{suffix}"));
         if p.exists() {
@@ -786,7 +786,7 @@ fn sqlite_unavailable_headroom_mounts_read_only_capacity_and_blocks_all_writes()
         STORE_MEDIUM_CAPACITY_STAGE
     );
     assert_eq!(
-        ro.compact_sqlite().unwrap_err().stage(),
+        ro.compact_sqlite(None).unwrap_err().stage(),
         STORE_MEDIUM_CAPACITY_STAGE
     );
     assert_eq!(
@@ -966,7 +966,7 @@ fn authority_headroom_guards_repair_compact_and_readonly_upgrade() {
         "store_medium_capacity"
     );
     assert_eq!(
-        storage.compact_sqlite().unwrap_err().stage(),
+        storage.compact_sqlite(None).unwrap_err().stage(),
         "store_medium_capacity"
     );
 
@@ -983,7 +983,7 @@ fn authority_headroom_guards_repair_compact_and_readonly_upgrade() {
     storage.runtime_budget_authority().refresh(now + 2).unwrap();
     storage.commit(del_batch).unwrap();
     storage.repair_sqlite(None).unwrap();
-    storage.compact_sqlite().unwrap();
+    storage.compact_sqlite(None).unwrap();
     drop(storage);
 
     // Reopen existing store at 0 headroom -> mounts ReadOnlyCapacity and upgrades cleanly in place.

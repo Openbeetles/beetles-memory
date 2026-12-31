@@ -926,6 +926,15 @@ pub(super) fn apply_supersede(
             None,
         ));
     }
+    if is_tombstoned(control_store, &new_id)? {
+        return Ok(rejected_report(
+            "supersede",
+            request,
+            resolved.report,
+            "replacement_owner_tombstoned",
+            None,
+        ));
+    }
     // HostUi strips source_chat_id. A successor may inherit the exact chat
     // from its authorized predecessor, never infer a broader default scope.
     let mut bound;
@@ -1783,6 +1792,9 @@ pub(super) fn tombstone_for(
         previous_digest: digest_entry(entry)?,
         source_scope: LongTermTombstoneScope::from_entry(entry, &memory_space_id)?,
         subject_visibility: entry.subject_visibility.clone(),
+        privacy_class: entry.privacy,
+        has_perception_sources: !entry.perception_sources.is_empty(),
+        purged_control_revision_ids: Vec::new(),
         reason: request.reason.clone(),
         factual_owner_id: request.factual_owner_id.clone(),
         actor_subject_id: request.actor_subject_id.clone(),

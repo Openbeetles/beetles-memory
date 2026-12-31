@@ -128,6 +128,7 @@ pub fn validate_long_term_control_post_image(
     let mut expected_effects_by_op: BTreeMap<LongTermControlOperation, Vec<ControlEffectRef>> =
         BTreeMap::new();
     let mut deleted_revision_owner_ids = BTreeSet::new();
+    let mut terminal_purge_revision_ids = BTreeMap::new();
     for image in &closure.revisions {
         let Some(revision) = image.after.as_ref() else {
             failures.push("long_term_control_revision_delete_forbidden".to_string());
@@ -245,6 +246,15 @@ pub fn validate_long_term_control_post_image(
             deleted_revision_owner_ids
                 .insert(revision.transition.predecessor.owner_ref.owner_id.clone());
         }
+        if matches!(
+            revision.operation,
+            LongTermControlOperation::Delete | LongTermControlOperation::ForgetByQuery
+        ) {
+            terminal_purge_revision_ids.insert(
+                revision.transition.predecessor.owner_ref.owner_id.clone(),
+                revision.revision_id.clone(),
+            );
+        }
         let effect = ControlEffectRef::Revision {
             revision_id: revision.revision_id.clone(),
             transition: revision.transition.clone(),
@@ -299,7 +309,23 @@ pub fn validate_long_term_control_post_image(
                     && owner.content_digest == tombstone.previous_digest
                     && LongTermTombstoneScope::from_owner(owner)
                         .is_ok_and(|scope| scope == tombstone.source_scope)
-                    && owner.subject_visibility == tombstone.subject_visibility => {}
+                    && owner.subject_visibility == tombstone.subject_visibility
+                    && owner.privacy_class == tombstone.privacy_class
+                    && (!owner.governed_content.perception_sources.is_empty())
+                        == tombstone.has_perception_sources
+                    && match tombstone.operation {
+                        LongTermControlOperation::Supersede => {
+                            tombstone.purged_control_revision_ids.is_empty()
+                        }
+                        LongTermControlOperation::Delete
+                        | LongTermControlOperation::ForgetByQuery => {
+                            usize::try_from(tombstone.last_owner_revision).ok()
+                                == Some(tombstone.purged_control_revision_ids.len())
+                                && tombstone.purged_control_revision_ids.last()
+                                    == terminal_purge_revision_ids.get(&tombstone.record_id)
+                        }
+                        _ => false,
+                    } => {}
             _ => failures
                 .push("long_term_control_tombstone_owner_version_or_digest_drift".to_string()),
         }

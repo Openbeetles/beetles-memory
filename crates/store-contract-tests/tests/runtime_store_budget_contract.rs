@@ -65,6 +65,7 @@ fn typed_restore_manifest_doc(revision: u64) -> (String, Value) {
         &[],
         &[],
         1,
+        &[],
     )
     .expect("typed restore manifest");
     (

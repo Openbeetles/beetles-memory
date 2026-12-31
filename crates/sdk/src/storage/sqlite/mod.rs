@@ -631,24 +631,43 @@ impl StorageBackend for SqliteBackend {
         })
     }
 
-    fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
+    fn compact_sqlite(
+        &self,
+        domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteCompactionReport> {
         self.upgrade_readonly_to_writable(SQLITE_OPEN_STAGE)?;
         let _gate = self.write_gate(SQLITE_OPEN_STAGE)?;
         let mut writer_guard = self.lock_writer(SQLITE_OPEN_STAGE)?;
 
-        // 1. Drain and close ALL read-only pool connections before checkpointing.
+        // 1. Drain and close ALL read-only pool connections before verification and checkpointing.
         self.readers.drain_and_close()?;
 
-        // 2. Checkpoint -> VACUUM INTO -> verify -> close writer -> atomic rename -> remove sidecars.
-        let compact_res = compact_drained_store(
-            &mut writer_guard,
-            &self.path,
-            &self.budget_authority,
-            self.physical_store_id,
-            self.fsync,
-        );
+        // 2. Verify inside the same exclusive write lock (zero TOCTOU), then checkpoint ->
+        // VACUUM INTO -> verify -> close writer -> atomic rename -> remove sidecars.
+        let compact_res = (|| -> Result<SqliteCompactionReport> {
+            let conn = writer_guard.as_ref().ok_or_else(|| {
+                Error::storage(
+                    SQLITE_OPEN_STAGE,
+                    std::io::Error::other("sqlite writer connection is closed"),
+                )
+            })?;
+            let report = verify_connection(conn, self.capacity, domain_hook)?;
+            if !report.is_valid() {
+                return Err(Error::config_code(
+                    "storage_sqlite_maintenance",
+                    "sqlite_compaction_requires_verified_store",
+                ));
+            }
+            compact_drained_store(
+                &mut writer_guard,
+                &self.path,
+                &self.budget_authority,
+                self.physical_store_id,
+                self.fsync,
+            )
+        })();
 
-        // 3. Always restore writer & read pool cleanly (even if compaction aborted before closing).
+        // 3. Always restore writer & read pool cleanly (even if verification or compaction aborted).
         let reopen_res = (|| -> Result<()> {
             if writer_guard.is_none() {
                 let conn = open_write_connection(&self.path, self.lock_timeout)?;

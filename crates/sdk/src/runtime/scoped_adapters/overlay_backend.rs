@@ -496,7 +496,10 @@ impl StorageBackend for OverlayStorageBackend {
         ))
     }
 
-    fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
+    fn compact_sqlite(
+        &self,
+        _domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteCompactionReport> {
         Err(Error::config_code(
             OVERLAY_STAGE,
             "unsupported_inside_atomic_write",

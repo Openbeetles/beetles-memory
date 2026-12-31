@@ -152,7 +152,10 @@ pub(crate) trait StorageBackend: Send + Sync {
         ))
     }
 
-    fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
+    fn compact_sqlite(
+        &self,
+        _domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteCompactionReport> {
         Err(Error::config_code(
             "storage_maintenance",
             "sqlite_maintenance_unsupported_on_backend",

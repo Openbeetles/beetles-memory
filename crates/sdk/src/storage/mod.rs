@@ -431,8 +431,11 @@ impl MemoryStorage {
         }
     }
 
-    pub(crate) fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
-        self.backend.compact_sqlite()
+    pub(crate) fn compact_sqlite(
+        &self,
+        domain_hook: Option<&dyn DomainMaintenanceHook>,
+    ) -> Result<SqliteCompactionReport> {
+        self.backend.compact_sqlite(domain_hook)
     }
 
     #[cfg(all(test, feature = "sqlite-store"))]
@@ -456,14 +459,7 @@ impl MemoryStorage {
                 crate::storage::sqlite::preflight::SqlitePreflightMode::OfflineMaintenance,
             )?;
             let storage = Self::open(config.clone())?;
-            let report = storage.verify_sqlite(domain_hook)?;
-            if !report.is_valid() {
-                return Err(Error::config_code(
-                    "storage_sqlite_maintenance",
-                    "sqlite_compaction_requires_verified_store",
-                ));
-            }
-            storage.compact_sqlite()
+            storage.compact_sqlite(domain_hook)
         }
         #[cfg(not(feature = "sqlite-store"))]
         {

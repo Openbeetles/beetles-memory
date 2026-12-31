@@ -241,6 +241,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     let governed_evidence_refs =
                         staged_evidence_refs.remove(&entry.id).unwrap_or_default();
                     plan_long_term_create_intent(
+                        store_platform,
                         &mut closure,
                         &mut plan,
                         &env,
@@ -277,6 +278,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     )?;
                     let audit = if before.id != after.id {
                         plan_long_term_supersede_intent(
+                            store_platform,
                             &mut closure,
                             &mut plan,
                             &env,
@@ -366,6 +368,7 @@ struct LongTermRootClosure {
     material_values: BTreeMap<String, serde_json::Value>,
     materials: Vec<LongTermMemoryVersionMaterial>,
     control_revision_values: BTreeMap<String, serde_json::Value>,
+    control_revisions: Vec<bm_core::memory::LongTermMemoryControlRevision>,
     transitions: Vec<bm_core::memory::GovernedOwnerTransition>,
     transition_bindings: Vec<bm_core::memory::LongTermMemoryVersionTransitionBinding>,
 }
@@ -561,6 +564,7 @@ fn load_long_term_root_closure(
         material_values,
         materials,
         control_revision_values,
+        control_revisions,
         transitions,
         transition_bindings: touched_transition_bindings,
     })
@@ -801,7 +805,39 @@ fn push_long_term_control_tombstone(
     Ok(())
 }
 
+fn ensure_long_term_owner_not_tombstoned(
+    store_platform: &StorePlatform,
+    plan: &mut MemoryStoreMutationPlan,
+    memory_space_id: &str,
+    owner_id: &str,
+) -> Result<()> {
+    let tombstone_key = scoped_long_term_control_storage_key(
+        memory_space_id,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        owner_id,
+    )?;
+    let existing = store_platform.read_json_docs_by_keys(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        std::slice::from_ref(&tombstone_key),
+    )?;
+    if !existing.is_empty() {
+        return Err(Error::Other {
+            stage: "governed_source_deleted_identity",
+            source: Box::new(
+                bm_core::memory::GovernedSourceLifecycleError::DeletedIdentityCannotBeRecreated,
+            ),
+        });
+    }
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &tombstone_key,
+        None,
+    ));
+    Ok(())
+}
+
 fn plan_long_term_create_intent(
+    store_platform: &StorePlatform,
     closure: &mut LongTermRootClosure,
     plan: &mut MemoryStoreMutationPlan,
     env: &PlanningLongTermEnv<'_>,
@@ -809,6 +845,7 @@ fn plan_long_term_create_intent(
     entry: LongTermMemoryEntry,
     governed_evidence_refs: Vec<bm_core::memory::GovernedOwnerRevisionRef>,
 ) -> Result<()> {
+    ensure_long_term_owner_not_tombstoned(store_platform, plan, env.memory_space_id, &entry.id)?;
     let bound_creation = bm_core::memory::bind_long_term_version_creation(
         bm_core::memory::LongTermMemoryVersionCreateIntent {
             memory_space_id: env.memory_space_id.to_string(),
@@ -866,7 +903,9 @@ fn plan_long_term_create_intent(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_long_term_supersede_intent(
+    store_platform: &StorePlatform,
     closure: &mut LongTermRootClosure,
     plan: &mut MemoryStoreMutationPlan,
     env: &PlanningLongTermEnv<'_>,
@@ -882,6 +921,7 @@ fn plan_long_term_supersede_intent(
             "cross-owner advance must be a new revision-one supersede owner",
         ));
     }
+    ensure_long_term_owner_not_tombstoned(store_platform, plan, env.memory_space_id, &after.id)?;
     let predecessor_ref =
         GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
     let successor_ref =
@@ -937,6 +977,7 @@ fn plan_long_term_supersede_intent(
         &predecessor_head,
         &closure.materials,
         &closure.transitions,
+        &closure.control_revisions,
         env.max_retained_revisions_per_owner,
     )?;
     if bound.retention != bm_core::memory::BoundLongTermVersionRetention::StartSuccessorOwner {
@@ -1045,7 +1086,8 @@ fn plan_long_term_supersede_intent(
     closure.heads[predecessor_head_index] = terminal_head;
     closure.heads.push(successor_head);
     closure.materials.push(successor);
-    closure.transitions.push(revision.transition);
+    closure.transitions.push(revision.transition.clone());
+    closure.control_revisions.push(revision);
     closure.transition_bindings.push(binding);
     Ok(bound.audit)
 }
@@ -1104,6 +1146,7 @@ fn plan_long_term_same_owner_advance_intent(
         &previous_head,
         &closure.materials,
         &closure.transitions,
+        &closure.control_revisions,
         env.max_retained_revisions_per_owner,
     )?;
     if bound.retention != bm_core::memory::BoundLongTermVersionRetention::AppendSuccessor {
@@ -1181,7 +1224,8 @@ fn plan_long_term_same_owner_advance_intent(
             content_digest: successor.content_digest.clone(),
         });
     closure.materials.push(successor);
-    closure.transitions.push(revision.transition);
+    closure.transitions.push(revision.transition.clone());
+    closure.control_revisions.push(revision);
     closure.transition_bindings.push(binding);
     closure.heads[head_index] = next_head.clone();
     plan.mutations.push(planned_json_put(
@@ -1242,6 +1286,7 @@ fn plan_long_term_terminal_intent(
         &previous_head,
         &closure.materials,
         &closure.transitions,
+        &closure.control_revisions,
         env.max_retained_revisions_per_owner,
     )?;
     let revision = bound.control_revision.clone();
@@ -1299,7 +1344,8 @@ fn plan_long_term_terminal_intent(
             MemoryStoreEventKind::MemoryWrite,
         )?);
         closure.heads[head_index] = terminal_head;
-        closure.transitions.push(revision.transition);
+        closure.transitions.push(revision.transition.clone());
+        closure.control_revisions.push(revision);
         closure.transition_bindings.push(binding);
         return Ok(bound.audit);
     }
@@ -1346,6 +1392,9 @@ fn plan_long_term_terminal_intent(
     closure
         .transitions
         .retain(|item| item.predecessor.owner_ref != owner_ref);
+    closure
+        .control_revisions
+        .retain(|item| item.transition.predecessor.owner_ref != owner_ref);
     closure
         .transition_bindings
         .retain(|item| item.predecessor.owner_ref != owner_ref);

@@ -2,14 +2,18 @@
 //! 5 recall domain blocks (typed recall indexes, manifests/bindings, long-term versions,
 //! procedural skills/experiences, and graph/facet closures).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use bm_core::memory::{
     governed_evidence_source_ref_from_document, long_term_version_head_key,
     long_term_version_material_key, long_term_version_scope_manifest_key,
     scoped_long_term_control_storage_key, validate_governed_evidence_document,
     validate_governed_evidence_source_ref, validate_long_term_scope_manifest_root,
-    GovernedEvidenceDocument, GovernedEvidenceSourceRef, LongTermMemoryControlRevision,
-    LongTermMemoryHeadManifest, LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
-    LongTermMemoryVersionScopeManifest, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    GovernedEvidenceDocument, GovernedEvidenceSourceRef, LongTermControlOperation,
+    LongTermMemoryControlRevision, LongTermMemoryHeadManifest, LongTermMemoryTombstone,
+    LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
+    LongTermMemoryVersionScopeManifest, VerifiedPurgedCrossOwnerSuccessor,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
 };
 use bm_core::Result;
 use sha2::{Digest, Sha256};
@@ -316,6 +320,8 @@ fn verify_long_term_version_closures(
     snap: &dyn StorageSnapshot,
     findings: &mut Vec<SqliteVerificationFinding>,
 ) -> Result<()> {
+    let mut covered_head_keys = BTreeSet::new();
+    let mut covered_material_keys = BTreeSet::new();
     for (key, val) in snap.list_json_prefix(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE, "")? {
         let Ok(root) =
             bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(val)
@@ -344,6 +350,9 @@ fn verify_long_term_version_closures(
             );
             continue;
         }
+        let mut scope_ok = true;
+        let mut scope_heads = Vec::with_capacity(root.head_bindings.len());
+        let mut scope_materials = Vec::new();
         for binding in &root.head_bindings {
             let expected_head = long_term_version_head_key(
                 &root.memory_space_id,
@@ -356,8 +365,10 @@ fn verify_long_term_version_closures(
                     "long_term_head_key_drift",
                     LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             }
+            covered_head_keys.insert(binding.head_physical_key.clone());
             let Some(head_val) = snap.get_json(
                 LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 &binding.head_physical_key,
@@ -368,6 +379,7 @@ fn verify_long_term_version_closures(
                     "long_term_head_missing",
                     LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             };
             let Ok(head) =
@@ -378,6 +390,7 @@ fn verify_long_term_version_closures(
                     "long_term_head_invalid",
                     LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             };
             if LongTermMemoryVersionHeadBinding::from_head(&head)
@@ -390,6 +403,7 @@ fn verify_long_term_version_closures(
                     "long_term_head_binding_drift",
                     LONG_TERM_HEAD_MANIFEST_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             }
             for retained in &head.retained_revision_digests {
@@ -404,8 +418,10 @@ fn verify_long_term_version_closures(
                         "long_term_material_key_invalid",
                         LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                     );
+                    scope_ok = false;
                     continue;
                 };
+                covered_material_keys.insert(mat_key.clone());
                 let Some(mat_val) =
                     snap.get_json(LONG_TERM_VERSION_MATERIAL_NAMESPACE, &mat_key)?
                 else {
@@ -414,6 +430,7 @@ fn verify_long_term_version_closures(
                         "long_term_material_missing",
                         LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                     );
+                    scope_ok = false;
                     continue;
                 };
                 let Ok(mat) = bm_core::compact_runtime::json::from_value::<
@@ -424,6 +441,7 @@ fn verify_long_term_version_closures(
                         "long_term_material_invalid",
                         LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                     );
+                    scope_ok = false;
                     continue;
                 };
                 if !mat.validate_contract().accepted
@@ -434,9 +452,20 @@ fn verify_long_term_version_closures(
                         "long_term_material_digest_drift",
                         LONG_TERM_VERSION_MATERIAL_NAMESPACE,
                     );
+                    scope_ok = false;
+                } else {
+                    scope_materials.push(mat);
                 }
             }
+            scope_heads.push(head);
         }
+        let materials_by_ref: BTreeMap<_, _> = scope_materials
+            .iter()
+            .map(|m| (m.owner_revision_ref(), m))
+            .collect();
+        let head_owners: BTreeSet<_> = scope_heads.iter().map(|h| &h.owner_ref).collect();
+        let mut scope_transitions = Vec::with_capacity(root.transition_bindings.len());
+        let mut scope_purged_successors = Vec::new();
         for tb in &root.transition_bindings {
             let Some(ctrl_val) = snap.get_json(
                 LONG_TERM_CONTROL_REVISION_NAMESPACE,
@@ -448,6 +477,7 @@ fn verify_long_term_version_closures(
                     "long_term_control_revision_missing",
                     LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             };
             let Ok(ctrl) = bm_core::compact_runtime::json::from_value::<
@@ -458,6 +488,7 @@ fn verify_long_term_version_closures(
                     "long_term_control_revision_invalid",
                     LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 );
+                scope_ok = false;
                 continue;
             };
             let expected_ctrl_key = scoped_long_term_control_storage_key(
@@ -465,18 +496,189 @@ fn verify_long_term_version_closures(
                 LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 &ctrl.revision_id,
             );
+            let pred = materials_by_ref.get(&ctrl.transition.predecessor).copied();
+            let succ = ctrl
+                .transition
+                .successor
+                .as_ref()
+                .and_then(|s| materials_by_ref.get(s).copied());
             if ctrl.validate_contract().is_err()
+                || ctrl.memory_space_id != root.memory_space_id
+                || ctrl.factual_owner_id != root.factual_owner_id
+                || ctrl.transition.predecessor != tb.predecessor
                 || expected_ctrl_key.ok().as_deref()
                     != Some(tb.control_revision_physical_key.as_str())
                 || ctrl.content_digest != tb.control_revision_content_digest
+                || pred.is_none_or(|p| ctrl.predecessor_material_digest != p.content_digest)
             {
                 push(
                     findings,
                     "long_term_control_revision_drift",
                     LONG_TERM_CONTROL_REVISION_NAMESPACE,
                 );
+                scope_ok = false;
+                continue;
+            }
+            let pred_mat = pred.expect("checked pred is Some");
+            if let (Some(succ_ref), None) = (ctrl.transition.successor.as_ref(), succ) {
+                let verified = (!head_owners.contains(&succ_ref.owner_ref)
+                    && !scope_materials
+                        .iter()
+                        .any(|m| m.owner_ref == succ_ref.owner_ref))
+                .then(|| {
+                    verify_purged_successor_in_snapshot(
+                        snap,
+                        &root.memory_space_id,
+                        &ctrl,
+                        pred_mat,
+                        &succ_ref.owner_ref.owner_id,
+                    )
+                })
+                .transpose()?
+                .flatten();
+                match verified {
+                    Some(proof) => scope_purged_successors.push(proof),
+                    None => {
+                        push(
+                            findings,
+                            "long_term_control_revision_drift",
+                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                        );
+                        scope_ok = false;
+                        continue;
+                    }
+                }
+            } else if ctrl.successor_material_digest.as_deref()
+                != succ.map(|m| m.content_digest.as_str())
+            {
+                push(
+                    findings,
+                    "long_term_control_revision_drift",
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                );
+                scope_ok = false;
+                continue;
+            }
+            scope_transitions.push(ctrl.transition);
+        }
+        if scope_ok {
+            let max_retained = scope_heads
+                .iter()
+                .map(|h| h.retained_revision_digests.len())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let report = root.validate_exact(
+                &scope_heads,
+                &scope_materials,
+                &scope_transitions,
+                &root.transition_bindings,
+                max_retained,
+                &scope_purged_successors,
+            );
+            if !report.accepted {
+                push(
+                    findings,
+                    "long_term_scope_closure_invalid",
+                    LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+                );
             }
         }
     }
+    for (head_key, head_val) in snap.list_json_prefix(LONG_TERM_HEAD_MANIFEST_NAMESPACE, "")? {
+        if !covered_head_keys.contains(&head_key) {
+            push(
+                findings,
+                "long_term_orphan_head",
+                LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            );
+        }
+        if let Ok(head) =
+            bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(head_val)
+        {
+            if let Ok(tomb_key) = scoped_long_term_control_storage_key(
+                &head.memory_space_id,
+                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                &head.owner_ref.owner_id,
+            ) {
+                if let Some(tomb_val) =
+                    snap.get_json(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &tomb_key)?
+                {
+                    let collision = bm_core::compact_runtime::json::from_value::<
+                        LongTermMemoryTombstone,
+                    >(tomb_val)
+                    .map_or(true, |tomb| {
+                        tomb.validate_contract().is_err()
+                            || matches!(
+                                tomb.operation,
+                                LongTermControlOperation::Delete
+                                    | LongTermControlOperation::ForgetByQuery
+                            )
+                            || (tomb.operation == LongTermControlOperation::Supersede
+                                && head.terminal_transition_ref.is_none())
+                    });
+                    if collision {
+                        push(
+                            findings,
+                            "long_term_tombstoned_live_head",
+                            LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for (mat_key, _) in snap.list_json_prefix(LONG_TERM_VERSION_MATERIAL_NAMESPACE, "")? {
+        if !covered_material_keys.contains(&mat_key) {
+            push(
+                findings,
+                "long_term_orphan_material",
+                LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            );
+        }
+    }
     Ok(())
+}
+
+fn verify_purged_successor_in_snapshot(
+    snap: &dyn StorageSnapshot,
+    memory_space_id: &str,
+    ctrl: &LongTermMemoryControlRevision,
+    pred_mat: &LongTermMemoryVersionMaterial,
+    successor_owner_id: &str,
+) -> Result<Option<VerifiedPurgedCrossOwnerSuccessor>> {
+    let Ok(tomb_key) = scoped_long_term_control_storage_key(
+        memory_space_id,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        successor_owner_id,
+    ) else {
+        return Ok(None);
+    };
+    let Some(tomb_val) = snap.get_json(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &tomb_key)? else {
+        return Ok(None);
+    };
+    let Ok(tomb) = bm_core::compact_runtime::json::from_value::<LongTermMemoryTombstone>(tomb_val)
+    else {
+        return Ok(None);
+    };
+    let mut succ_revs = Vec::with_capacity(tomb.purged_control_revision_ids.len());
+    for rev_id in &tomb.purged_control_revision_ids {
+        let Ok(rev_key) = scoped_long_term_control_storage_key(
+            memory_space_id,
+            LONG_TERM_CONTROL_REVISION_NAMESPACE,
+            rev_id,
+        ) else {
+            return Ok(None);
+        };
+        let Some(rev_val) = snap.get_json(LONG_TERM_CONTROL_REVISION_NAMESPACE, &rev_key)? else {
+            return Ok(None);
+        };
+        let Ok(rev) =
+            bm_core::compact_runtime::json::from_value::<LongTermMemoryControlRevision>(rev_val)
+        else {
+            return Ok(None);
+        };
+        succ_revs.push(rev);
+    }
+    Ok(VerifiedPurgedCrossOwnerSuccessor::verify(ctrl, pred_mat, &tomb, &succ_revs).ok())
 }

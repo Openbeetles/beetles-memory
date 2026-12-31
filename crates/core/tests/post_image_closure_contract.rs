@@ -1144,6 +1144,7 @@ fn control_post_image_enforces_tier_b_source_governed_batch_bucketing_and_reject
             head: c1.head,
             retained_materials: vec![m1.clone()],
             transitions: Vec::new(),
+            prior_control_revision_ids: Vec::new(),
         },
         lease,
     )
@@ -1176,6 +1177,7 @@ fn control_post_image_enforces_tier_b_source_governed_batch_bucketing_and_reject
             head: c2.head,
             retained_materials: vec![m2.clone()],
             transitions: Vec::new(),
+            prior_control_revision_ids: Vec::new(),
         },
         lease,
     )

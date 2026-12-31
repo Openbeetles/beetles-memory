@@ -494,14 +494,24 @@ impl MemoryRuntime {
                         return Err(feedback_error(Key::ProducerAuthorityDenied));
                     }
                     if exact.owner_revision != current.material.owner_revision {
-                        let roots = view.json_docs::<bm_core::memory::LongTermMemoryVersionScopeManifest>(
-                            crate::runtime::recall_store::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)?;
-                        let root = roots.iter().find(|root| root.memory_space_id == self.config.memory_space_id
-                            && root.factual_owner_id == self.config.memory_space_id).ok_or_else(|| feedback_error(Key::RepairRequired))?;
-                        let heads = view.json_docs::<bm_core::memory::LongTermMemoryHeadManifest>(crate::runtime::recall_store::LONG_TERM_HEAD_MANIFEST_NAMESPACE)?;
-                        let controls = view.json_docs::<bm_core::memory::LongTermMemoryControlRevision>(bm_core::memory::LONG_TERM_CONTROL_REVISION_NAMESPACE)?;
-                        let historical = bm_core::memory::build_long_term_historical_recall_authority(root, &heads, &retained, &controls,
-                            &source_revision.owner_ref, exact.origin.valid_from, retention, budget.governed_state_budget.max_lineage_depth)?
+                        let closure = view
+                            .long_term_owner_closure(&source_revision.owner_ref)
+                            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+                        let mut heads = vec![(*closure.head).clone()];
+                        heads.extend(closure.dependency_heads.iter().cloned());
+                        let mut materials = closure.owner_materials.clone();
+                        materials.extend(closure.dependency_materials.iter().cloned());
+                        let historical = bm_core::memory::build_long_term_historical_recall_authority(
+                            &closure.scope_manifest,
+                            &heads,
+                            &materials,
+                            &closure.control_revisions,
+                            &source_revision.owner_ref,
+                            exact.origin.valid_from,
+                            retention,
+                            budget.governed_state_budget.max_lineage_depth,
+                            &closure.purged_successors,
+                        )?
                             .ok_or_else(|| feedback_error(Key::ProducerAuthorityDenied))?;
                         if historical.projection().material.owner_revision_ref() != *source_revision {
                             return Err(feedback_error(Key::ProducerAuthorityDenied));

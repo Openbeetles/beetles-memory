@@ -56,7 +56,7 @@ impl LongTermTombstoneScope {
         !matches!(self, Self::Chat(digest) if !is_control_sha256(digest))
     }
 
-    pub(super) fn permits(&self, space: &str, record: &str, chat: &str) -> bool {
+    pub(crate) fn permits(&self, space: &str, record: &str, chat: &str) -> bool {
         match self {
             Self::Chat(expected) => {
                 !chat.trim().is_empty() && *expected == commitment(space, record, chat)

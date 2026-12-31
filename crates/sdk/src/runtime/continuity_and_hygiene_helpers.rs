@@ -1330,10 +1330,22 @@ impl PlanningLongTermTransitionIntent {
         head: &LongTermMemoryHeadManifest,
         materials: &[LongTermMemoryVersionMaterial],
         transitions: &[bm_core::memory::GovernedOwnerTransition],
+        control_revisions: &[bm_core::memory::LongTermMemoryControlRevision],
         max_retained_revisions_per_owner: usize,
     ) -> Result<bm_core::memory::BoundVersionMutation> {
         let control_revision_intent =
             self.bind_scope(memory_space_id, mounted_subject_id, before, after)?;
+        let mut prior_revisions: Vec<(u64, String)> = control_revisions
+            .iter()
+            .filter(|revision| revision.transition.predecessor.owner_ref == head.owner_ref)
+            .map(|revision| {
+                (
+                    revision.transition.predecessor.owner_revision,
+                    revision.revision_id.clone(),
+                )
+            })
+            .collect();
+        prior_revisions.sort_by_key(|(owner_revision, _)| *owner_revision);
         let snapshot = bm_core::memory::LongTermVersionOwnerSnapshot {
             head: head.clone(),
             retained_materials: materials
@@ -1345,6 +1357,10 @@ impl PlanningLongTermTransitionIntent {
                 .iter()
                 .filter(|transition| transition.predecessor.owner_ref == head.owner_ref)
                 .cloned()
+                .collect(),
+            prior_control_revision_ids: prior_revisions
+                .into_iter()
+                .map(|(_, revision_id)| revision_id)
                 .collect(),
         };
         bm_core::memory::bind_long_term_version_mutation(

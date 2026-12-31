@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::memory::{
-    GovernedEvidenceDocument, LongTermMemoryVersionMaterial, MemoryFacetIndexDoc,
-    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryTurnDeliveryStatus,
-    TranscriptTurnHeader, MEMORY_FACET_INDEX_NAMESPACE, MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    GovernedEvidenceDocument, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
+    MemoryFacetIndexDoc, MemoryMutationOperationKind, MemoryMutationReceipt,
+    MemoryTurnDeliveryStatus, TranscriptTurnHeader, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    MEMORY_FACET_INDEX_NAMESPACE, MEMORY_MUTATION_RECEIPT_NAMESPACE,
 };
 use bm_core::{Error, Result};
 use serde_json::Value;
@@ -274,6 +275,15 @@ pub(crate) fn snapshot_doc_requires_private_export(namespace: &str, value: &Valu
             .map(|mat| {
                 !mat.privacy_class.projection_content_allowed()
                     || !mat.governed_content.perception_sources.is_empty()
+            })
+            .unwrap_or(true);
+        }
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
+            return bm_core::compact_runtime::json::from_value_ref::<LongTermMemoryTombstone>(
+                value,
+            )
+            .map(|tomb| {
+                !tomb.privacy_class.projection_content_allowed() || tomb.has_perception_sources
             })
             .unwrap_or(true);
         }

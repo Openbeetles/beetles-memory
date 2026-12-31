@@ -171,6 +171,7 @@ fn owner_snapshot(material: LongTermMemoryVersionMaterial) -> LongTermVersionOwn
         },
         retained_materials: vec![material],
         transitions: Vec::new(),
+        prior_control_revision_ids: Vec::new(),
     }
 }
 

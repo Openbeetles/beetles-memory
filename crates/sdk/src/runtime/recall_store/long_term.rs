@@ -8,10 +8,11 @@ use bm_core::memory::{
     long_term_version_head_key, long_term_version_material_key,
     long_term_version_scope_manifest_key, scoped_long_term_control_storage_key,
     select_long_term_version_as_of, ConversationKey, GovernedMemoryOwnerRef,
-    LongTermMemoryControlRevision, LongTermMemoryHeadManifest, LongTermMemoryVersionHeadBinding,
-    LongTermMemoryVersionMaterial, LongTermMemoryVersionReadProjection,
-    LongTermMemoryVersionScopeManifest, TranscriptEvidenceRef, TranscriptTurnHeader,
-    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    LongTermMemoryControlRevision, LongTermMemoryHeadManifest, LongTermMemoryTombstone,
+    LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
+    LongTermMemoryVersionReadProjection, LongTermMemoryVersionScopeManifest, TranscriptEvidenceRef,
+    TranscriptTurnHeader, VerifiedPurgedCrossOwnerSuccessor, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
 };
 use bm_core::{Error, Result};
 
@@ -36,6 +37,7 @@ pub(crate) struct MaterializedLongTermOwnerClosure {
     pub(crate) dependency_heads: Vec<LongTermMemoryHeadManifest>,
     pub(crate) dependency_materials: Vec<LongTermMemoryVersionMaterial>,
     pub(crate) control_revisions: Vec<LongTermMemoryControlRevision>,
+    pub(crate) purged_successors: Vec<VerifiedPurgedCrossOwnerSuccessor>,
 }
 
 pub(crate) use super::runtime_skills::{depends_on_feedback, MaterializedRuntimeSkillScopeClosure};
@@ -272,6 +274,7 @@ impl RecallReadContext<'_> {
             .collect::<Result<Vec<_>>>()?;
         let mut dependency_heads = BTreeMap::new();
         let mut dependency_materials = Vec::new();
+        let mut purged_successors = Vec::new();
         for (binding, revision) in transition_bindings.iter().zip(&control_revisions) {
             revision.validate_contract()?;
             let canonical_control_key = scoped_long_term_control_storage_key(
@@ -301,51 +304,144 @@ impl RecallReadContext<'_> {
                         &successor.owner_ref,
                         successor.owner_revision,
                     )?;
-                    let successor_material = self
-                        .read_json::<LongTermMemoryVersionMaterial>(
-                            LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                            &successor_key,
-                        )?
-                        .ok_or_else(|| {
-                            Error::config(
-                                "recall_long_term_owner_closure",
-                                "cross-owner successor material is missing",
-                            )
-                        })?;
-                    let successor_head_binding = root
-                        .head_bindings
-                        .iter()
-                        .find(|binding| binding.owner_ref == successor.owner_ref)
-                        .ok_or_else(|| {
-                            Error::config(
-                                "recall_long_term_owner_closure",
-                                "cross-owner successor head binding is missing",
-                            )
-                        })?;
                     let successor_head_key = long_term_version_head_key(
                         memory_space_id,
                         factual_owner_id,
                         &successor.owner_ref,
                     )?;
-                    if successor_head_binding.head_physical_key != successor_head_key {
-                        return Err(Error::config(
-                            "recall_long_term_owner_closure",
-                            "cross-owner successor head address drift",
-                        ));
-                    }
-                    let successor_head = self
-                        .read_json::<LongTermMemoryHeadManifest>(
-                            LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            &successor_head_key,
-                        )?
-                        .ok_or_else(|| {
-                            Error::config(
+                    if let Some(successor_head_binding) = root
+                        .head_bindings
+                        .iter()
+                        .find(|binding| binding.owner_ref == successor.owner_ref)
+                    {
+                        let successor_material = self
+                            .read_json::<LongTermMemoryVersionMaterial>(
+                                LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                                &successor_key,
+                            )?
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "recall_long_term_owner_closure",
+                                    "cross-owner successor material is missing",
+                                )
+                            })?;
+                        if successor_head_binding.head_physical_key != successor_head_key {
+                            return Err(Error::config(
                                 "recall_long_term_owner_closure",
-                                "cross-owner successor head is missing",
-                            )
-                        })?;
-                    dependency_heads.insert(successor.owner_ref.clone(), Box::new(successor_head));
-                    dependency_materials.push(successor_material);
+                                "cross-owner successor head address drift",
+                            ));
+                        }
+                        let successor_head = self
+                            .read_json::<LongTermMemoryHeadManifest>(
+                                LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                                &successor_head_key,
+                            )?
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "recall_long_term_owner_closure",
+                                    "cross-owner successor head is missing",
+                                )
+                            })?;
+                        dependency_heads
+                            .insert(successor.owner_ref.clone(), Box::new(successor_head));
+                        dependency_materials.push(successor_material);
+                    } else {
+                        if self
+                            .read_json_value(
+                                LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                                &successor_head_key,
+                            )?
+                            .is_some()
+                            || self
+                                .read_json_value(
+                                    LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                                    &successor_key,
+                                )?
+                                .is_some()
+                        {
+                            return Err(Error::config(
+                                "recall_long_term_owner_closure",
+                                "purged cross-owner successor retains live head or material",
+                            ));
+                        }
+                        let tombstone_key = scoped_long_term_control_storage_key(
+                            memory_space_id,
+                            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                            &successor.owner_ref.owner_id,
+                        )?;
+                        let tombstone = self
+                            .read_json::<LongTermMemoryTombstone>(
+                                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                                &tombstone_key,
+                            )?
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "recall_long_term_owner_closure",
+                                    "cross-owner successor material is missing",
+                                )
+                            })?;
+                        tombstone.validate_contract()?;
+                        let purged_addresses = tombstone
+                            .purged_control_revision_ids
+                            .iter()
+                            .map(|rev_id| {
+                                Ok((
+                                    LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                                    scoped_long_term_control_storage_key(
+                                        memory_space_id,
+                                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                                        rev_id,
+                                    )?,
+                                ))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        let purged_revisions = self
+                            .read_json_values(&purged_addresses)?
+                            .into_iter()
+                            .map(|((_, key), value)| {
+                                value
+                                    .ok_or_else(|| {
+                                        Error::config(
+                                            "recall_long_term_owner_closure",
+                                            format!(
+                                                "purged successor control revision is missing at {key}"
+                                            ),
+                                        )
+                                    })
+                                    .and_then(|value| {
+                                        bm_core::compact_runtime::json::from_value::<
+                                            LongTermMemoryControlRevision,
+                                        >(value)
+                                        .map_err(|error| {
+                                            Error::config(
+                                                "recall_long_term_owner_closure",
+                                                format!(
+                                                    "invalid purged successor control revision at {key}: {error}"
+                                                ),
+                                            )
+                                        })
+                                    })
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        let predecessor_material = owner_materials
+                            .iter()
+                            .find(|material| {
+                                material.owner_revision_ref() == revision.transition.predecessor
+                            })
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "recall_long_term_owner_closure",
+                                    "control predecessor material is missing",
+                                )
+                            })?;
+                        let proof = VerifiedPurgedCrossOwnerSuccessor::verify(
+                            revision,
+                            predecessor_material,
+                            &tombstone,
+                            &purged_revisions,
+                        )?;
+                        purged_successors.push(proof);
+                    }
                 }
             }
         }
@@ -353,6 +449,10 @@ impl RecallReadContext<'_> {
             .iter()
             .chain(&dependency_materials)
             .collect::<Vec<_>>();
+        let purged_by_predecessor = purged_successors
+            .iter()
+            .map(|proof| (proof.predecessor().clone(), proof))
+            .collect_btree_map();
         for revision in &control_revisions {
             let predecessor = all_materials
                 .iter()
@@ -374,12 +474,23 @@ impl RecallReadContext<'_> {
                         .find(|material| material.owner_revision_ref() == *successor)
                         .copied()
                 });
+            let purged = purged_by_predecessor
+                .get(&revision.transition.predecessor)
+                .copied();
+            let digest_ok = match (successor, purged) {
+                (Some(material), None) => {
+                    revision.successor_material_digest.as_deref()
+                        == Some(material.content_digest.as_str())
+                }
+                (None, Some(proof)) => proof.matches_control_revision(revision, predecessor),
+                (None, None) => revision.successor_material_digest.is_none(),
+                (Some(_), Some(_)) => false,
+            };
             if revision.predecessor_material_digest != predecessor.content_digest
-                || revision.successor_material_digest.as_deref()
-                    != successor.map(|material| material.content_digest.as_str())
+                || !digest_ok
                 || !revision
                     .transition
-                    .validate_contract(predecessor, successor)
+                    .validate_contract_with_purged_successor(predecessor, successor, purged)
                     .accepted
             {
                 return Err(Error::config(
@@ -400,6 +511,7 @@ impl RecallReadContext<'_> {
             dependency_heads: dependency_heads.into_values().map(|v| *v).collect(),
             dependency_materials,
             control_revisions,
+            purged_successors,
         };
         self.long_term_owner_closures
             .insert(owner_ref.clone(), closure.clone());
@@ -613,6 +725,7 @@ impl RecallReadContext<'_> {
                 .collect::<Vec<_>>(),
             as_of_time,
             max_retained_revisions_per_owner,
+            &closure.purged_successors,
         )
     }
 }

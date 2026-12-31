@@ -491,6 +491,28 @@ def check_sqlite_open_nofollow_and_ddl_idempotence(root: Path) -> list[str]:
     return errors
 
 
+def check_no_raw_control_revision_json_docs_in_runtime(root: Path) -> list[str]:
+    errors: list[str] = []
+    runtime_dir = root / "crates/sdk/src/runtime"
+    if not runtime_dir.is_dir():
+        return errors
+    pattern = re.compile(r"\bjson_docs\s*::<\s*[^>]*\bLongTermMemoryControlRevision\b")
+    for path in _walk_pruned(runtime_dir, RUST_SKIP_DIRS, ".rs"):
+        if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+            continue
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+        if "LongTermMemoryControlRevision" not in raw or "json_docs" not in raw:
+            continue
+        prod = strip_cfg_test_items(strip_rust_lexical(raw, keep_strings=False))
+        rel = path.relative_to(root).as_posix()
+        for m in pattern.finditer(prod):
+            lineno = prod.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"[raw-control-revision-scan] {rel}:{lineno} uses json_docs::<LongTermMemoryControlRevision> instead of materialized closure"
+            )
+    return errors
+
+
 ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("workspace_crate_coverage", check_workspace_crate_coverage),
     ("no_prod_placeholders", check_no_prod_placeholders),
@@ -506,6 +528,7 @@ ANTI_HALLUCINATION_CHECKS: list[tuple[str, object]] = [
     ("no_unbounded_hotpath_namespace_scans", check_no_unbounded_hotpath_namespace_scans),
     ("no_raw_mor_namespace_bypass", check_no_raw_mor_namespace_bypass),
     ("sqlite_open_nofollow_and_ddl_idempotence", check_sqlite_open_nofollow_and_ddl_idempotence),
+    ("no_raw_control_revision_json_docs_in_runtime", check_no_raw_control_revision_json_docs_in_runtime),
 ]
 
 

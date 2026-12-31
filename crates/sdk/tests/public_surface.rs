@@ -804,3 +804,10 @@ fn sdk_enforces_private_interfaces_gates_test_mods_and_prunes_ghost_surface() {
         );
     }
 }
+
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+#[test]
+fn memory_store_handle_exposes_compact_open_sqlite_publicly() {
+    let _fn_ptr: fn(&bm_sdk::MemoryStoreHandle) -> bm_sdk::Result<bm_sdk::SqliteCompactionReport> =
+        bm_sdk::MemoryStoreHandle::compact_open_sqlite;
+}

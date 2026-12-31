@@ -568,7 +568,22 @@ impl ScopedStoragePlatform {
     }
 
     pub(crate) fn compact_sqlite(&self) -> Result<SqliteCompactionReport> {
-        self.storage.compact_sqlite()
+        if self.config().backend() != StoreBackendKind::Sqlite {
+            return Err(Error::config_code(
+                "storage_maintenance",
+                "sqlite_maintenance_unsupported_on_backend",
+            ));
+        }
+        let Some(mount_guard) = self._sqlite_mount_guard.as_ref() else {
+            return Err(Error::config_code(
+                "storage_sqlite_maintenance",
+                "sqlite_compaction_requires_exclusive_handle",
+            ));
+        };
+        let _live_guard = acquire_sqlite_live_compaction_guard(&mount_guard.key, self.config())?;
+        let _tx_guard = self.lock_transaction("storage_sqlite_maintenance")?;
+        let hook = self.domain_maintenance_hook();
+        self.storage.compact_sqlite(Some(&hook))
     }
 }
 
@@ -715,6 +730,76 @@ pub(crate) fn acquire_sqlite_mount_guard(
                 }
             }
         }
+    }
+}
+
+pub(crate) struct SqliteLiveCompactionGuard {
+    key: PathBuf,
+}
+
+impl Drop for SqliteLiveCompactionGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = sqlite_lease_registry();
+        if let Ok(mut map) = lock.lock() {
+            if let Some(state) = map.get_mut(&self.key) {
+                state.maintenance_active = false;
+                if state.active_mounts == 0 {
+                    map.remove(&self.key);
+                }
+            }
+            cv.notify_all();
+        }
+    }
+}
+
+pub(crate) fn acquire_sqlite_live_compaction_guard(
+    key: &Path,
+    config: &StoreBackendConfig,
+) -> Result<SqliteLiveCompactionGuard> {
+    let key = key.to_path_buf();
+    let deadline = Instant::now().checked_add(config.lock_timeout());
+    let (lock, cv) = sqlite_lease_registry();
+    let mut map = lock
+        .lock()
+        .map_err(|_| Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned"))?;
+    loop {
+        let state = map.get(&key);
+        if state.is_some_and(|s| s.maintenance_active) {
+            match deadline {
+                None => {
+                    map = cv.wait(map).map_err(|_| {
+                        Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                    })?;
+                }
+                Some(dl) => {
+                    let Some(rem) = dl.checked_duration_since(Instant::now()) else {
+                        return Err(Error::config_code(
+                            "storage_sqlite_maintenance",
+                            "sqlite_maintenance_busy",
+                        ));
+                    };
+                    let (guard, wait_res) = cv.wait_timeout(map, rem).map_err(|_| {
+                        Error::config_code("storage_sqlite_maintenance", "sqlite_lease_poisoned")
+                    })?;
+                    map = guard;
+                    if wait_res.timed_out() && map.get(&key).is_some_and(|s| s.maintenance_active) {
+                        return Err(Error::config_code(
+                            "storage_sqlite_maintenance",
+                            "sqlite_maintenance_busy",
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        if state.map_or(0, |s| s.active_mounts) != 1 {
+            return Err(Error::config_code(
+                "storage_sqlite_maintenance",
+                "sqlite_compaction_requires_exclusive_handle",
+            ));
+        }
+        map.entry(key.clone()).or_default().maintenance_active = true;
+        return Ok(SqliteLiveCompactionGuard { key });
     }
 }
 

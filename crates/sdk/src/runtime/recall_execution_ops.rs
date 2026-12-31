@@ -636,15 +636,34 @@ impl MemoryRuntime {
                 let states = authorities
                     .into_iter()
                     .filter_map(|(owner_ref, authority)| {
-                        let decision = authority.lineage_materials().try_fold(
-                            MemorySubjectVisibilityDecision::Allowed,
-                            |prior, material| {
-                                if prior == MemorySubjectVisibilityDecision::Denied {
-                                    return Ok(prior);
-                                }
-                                self.material_visibility(material)
-                            },
-                        );
+                        let decision = authority
+                            .lineage_materials()
+                            .try_fold(
+                                MemorySubjectVisibilityDecision::Allowed,
+                                |prior, material| {
+                                    if prior == MemorySubjectVisibilityDecision::Denied {
+                                        return Ok(prior);
+                                    }
+                                    self.material_visibility(material)
+                                },
+                            )
+                            .and_then(|prior| {
+                                authority.purged_lineage_successors().iter().try_fold(
+                                    prior,
+                                    |prior, proof| {
+                                        if prior == MemorySubjectVisibilityDecision::Denied {
+                                            return Ok(prior);
+                                        }
+                                        if !proof.permits_chat(&self.config.scope.chat_id) {
+                                            return Ok(MemorySubjectVisibilityDecision::Denied);
+                                        }
+                                        self.subject_visibility_decision_for_subject(
+                                            proof.subject_visibility(),
+                                            &self.config.scoped_runtime.mounted_subject_id,
+                                        )
+                                    },
+                                )
+                            });
                         match decision {
                             Ok(MemorySubjectVisibilityDecision::Allowed) => {
                                 Some(Ok((owner_ref, authority)))

@@ -331,7 +331,10 @@ fn sqlite_wal_delete_raw_and_compact_purges_plaintext_and_sidecars() {
         )
         .expect("delete raw");
 
-    let compact = store.storage().compact_sqlite().expect("compact sqlite");
+    let compact = store
+        .storage()
+        .compact_sqlite(None)
+        .expect("compact sqlite");
     assert!(compact.checkpointed);
     drop(store);
 

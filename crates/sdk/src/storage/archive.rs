@@ -3,8 +3,8 @@
 use bm_core::memory::MemoryMutationReceipt;
 #[cfg(feature = "sqlite-store")]
 use bm_core::memory::{
-    GovernedEvidenceDocument, LongTermMemoryVersionMaterial, MemoryFacetIndexDoc,
-    MEMORY_FACET_INDEX_NAMESPACE,
+    GovernedEvidenceDocument, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
+    MemoryFacetIndexDoc, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, MEMORY_FACET_INDEX_NAMESPACE,
 };
 use bm_core::{Error, Result};
 use serde_json::Value;
@@ -107,6 +107,11 @@ pub(crate) fn per_document_json_included_in_archive(
         MEMORY_FACET_INDEX_NAMESPACE => {
             let doc: MemoryFacetIndexDoc = serde_json::from_value(value.clone()).map_err(bad)?;
             Ok(doc.privacy.projection_content_allowed())
+        }
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
+            let doc: LongTermMemoryTombstone =
+                serde_json::from_value(value.clone()).map_err(bad)?;
+            Ok(doc.privacy_class.projection_content_allowed() && !doc.has_perception_sources)
         }
         _ => Err(Error::config(
             STORAGE_ARCHIVE_STAGE,
