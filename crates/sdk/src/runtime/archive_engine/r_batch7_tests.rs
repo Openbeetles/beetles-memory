@@ -441,5 +441,62 @@ mod sqlite_f17 {
                 .as_deref(),
             Some(b"\xff\xd8\xff\xe0f17-b-pub".as_slice())
         );
+
+        // 4. Verify staging workspaces were completely cleaned up (zero leaked .bm-archive-* dirs)
+        // and consecutive streaming imports on the same live DB succeed cleanly.
+        let leaked_workspaces: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(".bm-archive-"))
+            })
+            .collect();
+        assert!(
+            leaked_workspaces.is_empty(),
+            "leaked archive staging workspaces: {leaked_workspaces:?}"
+        );
+        import_memory_space_stream(
+            &dst,
+            subj_scope(space, subj_a),
+            MemorySpacePrivateMaterialPolicy::IncludePrivate,
+            &priv_archive,
+            None,
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap();
+
+        // 5. Abandoned workspace with work sqlite DBs reclaims cleanly, while foreign files fail closed.
+        let reclaim_target = dir.join("reclaim-target.bmscope");
+        let abandoned = super::super::staging::Staging::new(&reclaim_target)
+            .unwrap()
+            .abandon_without_cleanup();
+        std::fs::write(
+            abandoned.join(super::super::paged_staging::EXPORT_WORK_DB_FILE),
+            b"tmp",
+        )
+        .unwrap();
+        std::fs::write(
+            abandoned.join(super::super::paged_staging::LIVE_RECONCILE_DB_FILE),
+            b"tmp",
+        )
+        .unwrap();
+        super::super::staging::reclaim_workspace_for(&reclaim_target).unwrap();
+        assert!(
+            !abandoned.exists(),
+            "work DB workspace must reclaim cleanly"
+        );
+
+        let foreign_target = dir.join("foreign-target.bmscope");
+        let foreign_ws = super::super::staging::Staging::new(&foreign_target)
+            .unwrap()
+            .abandon_without_cleanup();
+        std::fs::write(foreign_ws.join("unexpected-foreign.txt"), b"keep").unwrap();
+        super::super::staging::reclaim_workspace_for(&foreign_target).unwrap();
+        assert!(
+            foreign_ws.join("unexpected-foreign.txt").exists(),
+            "foreign file in workspace must fail closed and never be deleted"
+        );
     }
 }

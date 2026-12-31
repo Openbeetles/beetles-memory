@@ -90,10 +90,17 @@ pub(super) fn acquire_orphan(dir: &Path) -> io::Result<Option<fs::File>> {
     Ok((bytes == expected.as_bytes()).then_some(file))
 }
 
+use super::paged_staging::{EXPORT_WORK_DB_FILE, LIVE_RECONCILE_DB_FILE};
+
 fn owns_file(name: &str) -> bool {
+    let base = name
+        .strip_suffix("-journal")
+        .or_else(|| name.strip_suffix("-wal"))
+        .or_else(|| name.strip_suffix("-shm"))
+        .unwrap_or(name);
     if matches!(
-        name,
-        "payload" | "payload-journal" | "payload-wal" | "payload-shm"
+        base,
+        "payload" | EXPORT_WORK_DB_FILE | LIVE_RECONCILE_DB_FILE
     ) {
         return true;
     }
@@ -103,15 +110,24 @@ fn owns_file(name: &str) -> bool {
         .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+fn owns_lock_file(name: &str) -> bool {
+    name.strip_suffix(".bm-lock").is_some_and(|base| {
+        matches!(
+            base,
+            "payload" | EXPORT_WORK_DB_FILE | LIVE_RECONCILE_DB_FILE
+        )
+    })
+}
+
 pub(super) fn clear_payload(dir: &Path) -> io::Result<bool> {
     let mut owned = Vec::new();
-    let mut payload_lock = None;
+    let mut lock_files = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name() == MARKER {
             continue;
         }
-        if entry.file_name() == "payload.bm-lock" && entry.file_type()?.is_file() {
+        if entry.file_name().to_str().is_some_and(owns_lock_file) && entry.file_type()?.is_file() {
             let mut opts = fs::OpenOptions::new();
             opts.read(true).write(true);
             #[cfg(unix)]
@@ -123,7 +139,7 @@ pub(super) fn clear_payload(dir: &Path) -> io::Result<bool> {
             if file.metadata()?.len() != 0 || file.try_lock().is_err() {
                 return Ok(false);
             }
-            payload_lock = Some((entry.path(), file));
+            lock_files.push((entry.path(), file));
             continue;
         }
         if !entry.file_type()?.is_file() || !entry.file_name().to_str().is_some_and(owns_file) {
@@ -134,7 +150,7 @@ pub(super) fn clear_payload(dir: &Path) -> io::Result<bool> {
     for path in owned {
         fs::remove_file(path)?;
     }
-    if let Some((path, _file)) = payload_lock {
+    for (path, _file) in lock_files {
         fs::remove_file(path)?;
     }
     Ok(true)

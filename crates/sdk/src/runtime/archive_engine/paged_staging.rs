@@ -77,6 +77,10 @@ use super::types::{empty_v37_snapshot, ARCHIVE_STREAM_STAGE};
 
 /// Fixed cursor page size matching the bounded streaming memory contract.
 pub(crate) const ARCHIVE_SCAN_PAGE_SIZE: usize = 64;
+#[cfg(feature = "sqlite-store")]
+pub(super) const EXPORT_WORK_DB_FILE: &str = "export-work.sqlite3";
+#[cfg(feature = "sqlite-store")]
+pub(super) const LIVE_RECONCILE_DB_FILE: &str = "live-reconcile.sqlite3";
 
 /// Iterates every `(key, value)` in `namespace` using bounded 64-row key windows and batch reads.
 pub(crate) fn visit_json_namespace_paged(
@@ -514,7 +518,7 @@ pub(super) fn prepare_subject_export_work_sqlite(
     capacity: StoreCapacityBudget,
     budget: &RuntimeBudgetReport,
 ) -> Result<(MemoryStorage, ArchiveEventDisclosure, BTreeSet<String>)> {
-    let work = open_staging_work_sqlite(staging.workspace(), "export-work.sqlite3", platform)?;
+    let work = open_staging_work_sqlite(staging.workspace(), EXPORT_WORK_DB_FILE, platform)?;
     let summary = stage_scoped_json_into_work_sqlite(
         platform.storage(),
         &work,

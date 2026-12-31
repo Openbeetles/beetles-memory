@@ -43,6 +43,7 @@ use super::disclosure::{event_is_protected_owner, event_matches_archive_scope};
 use super::paged_staging::{
     collect_scoped_blob_keys_from_snapshot, open_staging_work_sqlite,
     stage_scoped_json_into_work_sqlite, visit_json_namespace_paged, StagedScopeSummary,
+    LIVE_RECONCILE_DB_FILE,
 };
 use super::snapshot_verify::validate_admitted_stream_in_snapshot;
 use super::staging::{validate_archive_destination_preflight, Staging};
@@ -422,7 +423,7 @@ pub(crate) fn import_memory_space_stream_with_guard(
     // Stage live target scope into a separate DeleteStrict work DB in 64-row pages so
     // reconciliation never loads full DB snapshots or sibling subjects into RAM.
     let live_work =
-        open_staging_work_sqlite(workspace.workspace(), "live-reconcile.sqlite3", platform)?;
+        open_staging_work_sqlite(workspace.workspace(), LIVE_RECONCILE_DB_FILE, platform)?;
     let live_summary = if scope.mounted_subject_id().is_some() {
         stage_scoped_json_into_work_sqlite(
             platform.storage(),
