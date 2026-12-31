@@ -1434,7 +1434,7 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
     let id_key = perception_source_fence_key(&space, &subject, None, &p_source).unwrap();
     let mut batch = WriteBatch::new("tx-r3-cas").with_mutation(Mutation::PutJson {
         namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
-        key: ep_key,
+        key: ep_key.clone(),
         value: serde_json::to_value(&ep).unwrap(),
     });
     let _ = p.storage().with_snapshot(|snap| {
@@ -1446,15 +1446,14 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
             None,
         )
     });
-    assert!(batch.preconditions.iter().any(|pr| matches!(
+    assert!(!batch.preconditions.iter().any(|pr| matches!(
         pr,
-        Precondition::JsonPrefixCount { namespace, prefix, expected_count: 0 }
-            if namespace == PERCEPTION_EPISODE_NAMESPACE && prefix.is_empty()
+        Precondition::JsonPrefixCount { prefix, .. } if prefix.is_empty()
     )));
     assert!(batch.preconditions.iter().any(|pr| matches!(
         pr,
-        Precondition::JsonPrefixCount { namespace, prefix, expected_count: 0 }
-            if namespace == PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE && prefix.is_empty()
+        Precondition::JsonAbsent { namespace, key }
+            if namespace == PERCEPTION_EPISODE_NAMESPACE && key == &ep_key
     )));
     assert!(batch.preconditions.iter().any(|pr| matches!(
         pr,
@@ -1526,9 +1525,10 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
 
     // 6. Soul revision <-> head/manifest symmetry on empty perception store (Round 3 MEDIUM fix).
     let scope_r4 = subject_soul_scope_key(&space, &subject, "soul-r3").unwrap();
+    let mat_r4_key = subject_soul_revision_material_key(&space, &subject, "soul-r3", 1, 1).unwrap();
     let mut mat_batch = WriteBatch::new("tx-r4-mat").with_mutation(Mutation::PutJson {
         namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.into(),
-        key: "soul-r3-mat-pin".into(),
+        key: mat_r4_key.clone(),
         value: serde_json::to_value(&soul_mat).unwrap(),
     });
     let _ = p.storage().with_snapshot(|snap| {
@@ -1559,7 +1559,7 @@ fn round3_strict_decode_soul_dangling_cas_fences_and_subject_authority_read() {
                 .with_privilege(WritePrivilege::SoulGovernance)
                 .with_mutation(Mutation::PutJson {
                     namespace: SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE.into(),
-                    key: "soul-r3-mat-stored".into(),
+                    key: mat_r4_key,
                     value: serde_json::to_value(&soul_mat).unwrap(),
                 }),
         )

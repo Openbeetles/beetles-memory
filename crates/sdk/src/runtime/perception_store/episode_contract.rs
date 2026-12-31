@@ -191,6 +191,34 @@ impl PerceptionEpisodeEvidenceV1 {
     }
 }
 
+pub(crate) fn perception_episode_owner_prefix(
+    memory_space_id: &str,
+    subject_id: &str,
+) -> Result<String> {
+    for value in [memory_space_id, subject_id] {
+        if value.is_empty() || value.len() > MAX_EPISODE_ID_LEN {
+            return Err(invalid(
+                "episode address contains an empty or overlong component",
+            ));
+        }
+    }
+    let bytes = bm_core::compact_runtime::json::to_vec(&(
+        "perception_episode_owner_v37",
+        memory_space_id,
+        subject_id,
+    ))
+    .map_err(|error| Error::invalid_input("perception_episode_key", error.to_string()))?;
+    let digest = Sha256::digest(bytes);
+    let mut prefix = String::with_capacity(36);
+    prefix.push_str("pe:");
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut prefix, "{byte:02x}");
+    }
+    prefix.push(':');
+    Ok(prefix)
+}
+
 pub(crate) fn perception_episode_storage_key(
     memory_space_id: &str,
     subject_id: &str,
@@ -198,17 +226,21 @@ pub(crate) fn perception_episode_storage_key(
     episode_id: &str,
 ) -> Result<String> {
     source.validate_contract()?;
-    for value in [memory_space_id, subject_id, episode_id] {
-        if value.is_empty() || value.len() > MAX_EPISODE_ID_LEN {
-            return Err(invalid(
-                "episode address contains an empty or overlong component",
-            ));
-        }
+    if episode_id.is_empty() || episode_id.len() > MAX_EPISODE_ID_LEN {
+        return Err(invalid(
+            "episode address contains an empty or overlong component",
+        ));
     }
-    let bytes =
-        bm_core::compact_runtime::json::to_vec(&(memory_space_id, subject_id, source, episode_id))
-            .map_err(|error| Error::invalid_input("perception_episode_key", error.to_string()))?;
-    Ok(format!("episode:sha256:{:x}", Sha256::digest(bytes)))
+    let mut out = perception_episode_owner_prefix(memory_space_id, subject_id)?;
+    let bytes = bm_core::compact_runtime::json::to_vec(&(source, episode_id))
+        .map_err(|error| Error::invalid_input("perception_episode_key", error.to_string()))?;
+    let digest = Sha256::digest(bytes);
+    out.reserve(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
 }
 
 pub(crate) fn perception_source_fence_key(

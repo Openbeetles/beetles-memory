@@ -53,6 +53,13 @@ LEGACY_STORE_RE = re.compile(
 HOTPATH_UNBOUNDED_SCAN_FILES: tuple[str, ...] = (
     "crates/sdk/src/runtime/soul_store/read_snapshot.rs",
     "crates/sdk/src/runtime/soul_store/pristine_verify.rs",
+    "crates/sdk/src/runtime/scoped_adapters/extended_validators.rs",
+    "crates/sdk/src/runtime/scoped_adapters/evidence_validators.rs",
+    "crates/sdk/src/runtime/scoped_adapters/evidence_post_image.rs",
+    "crates/sdk/src/runtime/perception_store/tx_validator.rs",
+    "crates/sdk/src/runtime/perception_store/tx_source_state.rs",
+    "crates/sdk/src/runtime/perception_store/tx_lineage_and_episodes.rs",
+    "crates/sdk/src/runtime/perception_store/episodes.rs",
 )
 HOTPATH_EMPTY_PREFIX_SCAN_RE = re.compile(r'\blist_json_prefix\s*\([^)]*,\s*""\s*\)')
 

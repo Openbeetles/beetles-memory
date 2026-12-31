@@ -23,7 +23,7 @@ use crate::VisualMemoryEntry;
 use super::authorization::{
     assert_episode_replay_allowed_in_snapshot, plan_source_episode_count_delta_in_snapshot,
 };
-use super::episode_contract::perception_episode_storage_key;
+use super::episode_contract::{perception_episode_owner_prefix, perception_episode_storage_key};
 use super::fences::admit_new_episode_in_snapshot;
 use super::replay_verify::validate_replay_owner_in_snapshot;
 use super::types::{PerceptionEpisodeEvidenceV1, PerceptionTurnEpisodeIntakeV1};
@@ -442,47 +442,109 @@ impl PerceptionStore {
         subject_incarnation: u64,
         relationship_id: Option<&str>,
     ) -> Result<Vec<VisualMemoryEntry>> {
+        let authority = self.storage.runtime_budget_authority();
+        let now_secs = crate::runtime::scoped_adapters::current_unix_secs();
+        let runtime_budget = crate::RuntimeBudgetLease::active_report_shared(&authority)
+            .unwrap_or_else(|| authority.current_report_shared(now_secs));
+        self.list_visual_memory_entries_with_budget(
+            &runtime_budget,
+            now_secs,
+            memory_space_id,
+            mounted_subject_id,
+            public_subject_id,
+            subject_incarnation,
+            relationship_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn list_visual_memory_entries_with_budget(
+        &self,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        now_secs: u64,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        public_subject_id: &str,
+        subject_incarnation: u64,
+        relationship_id: Option<&str>,
+    ) -> Result<Vec<VisualMemoryEntry>> {
+        if runtime_budget.resource_snapshot.stale {
+            return Err(Error::config_code(
+                "visual_memory_list",
+                "stale_runtime_resource_snapshot",
+            ));
+        }
+        runtime_budget.validate_for_admission(now_secs)?;
+        let capacity = crate::storage::config::StoreCapacityBudget::from_runtime_budget(
+            runtime_budget.store_budget,
+        );
+        let page_size = (capacity.snapshot_max_bytes / (24 * 1024))
+            .min(capacity.kv_max_entries / 2)
+            .clamp(1, 64);
+        let owner_prefix = perception_episode_owner_prefix(memory_space_id, mounted_subject_id)?;
         let mut entries = Vec::new();
         self.storage.with_snapshot(|snap| {
-            let docs = snap.list_json_prefix(PERCEPTION_EPISODE_NAMESPACE, "")?;
-            let tombstones: BTreeSet<String> = snap
-                .list_json_prefix(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, "")?
-                .into_iter()
-                .map(|(k, v)| {
-                    let tomb: super::types::PerceptionEpisodeTombstoneV1 =
-                        bm_core::compact_runtime::json::from_value(v)
-                            .map_err(|error| invalid(error.to_string()))?;
-                    tomb.validate_contract()?;
-                    if tomb.key()? != k {
-                        return Err(invalid("tombstone key mismatch"));
-                    }
-                    Ok(k)
-                })
-                .collect::<Result<_>>()?;
-            for (key, value) in docs {
-                let episode: PerceptionEpisodeEvidenceV1 =
-                    bm_core::compact_runtime::json::from_value(value)
-                        .map_err(|error| invalid(error.to_string()))?;
-                episode.validate_contract()?;
-                if episode.key()? != key {
-                    return Err(invalid("episode key mismatch"));
+            let mut after: Option<String> = None;
+            loop {
+                let page_keys = snap.list_json_keys_prefix_window(
+                    PERCEPTION_EPISODE_NAMESPACE,
+                    &owner_prefix,
+                    after.as_deref(),
+                    page_size,
+                )?;
+                if page_keys.is_empty() {
+                    break;
                 }
-                if tombstones.contains(&key)
-                    || episode.source.subject_incarnation != subject_incarnation
-                    || episode.memory_space_id != memory_space_id
-                    || episode.subject_id != mounted_subject_id
-                    || episode.relationship_id.as_deref() != relationship_id
-                {
+                after = page_keys.last().cloned();
+                let docs = snap.get_json_batch(PERCEPTION_EPISODE_NAMESPACE, &page_keys)?;
+                let mut matched = Vec::new();
+                for (key, value) in docs {
+                    let episode: PerceptionEpisodeEvidenceV1 =
+                        bm_core::compact_runtime::json::from_value(value)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    episode.validate_contract()?;
+                    if episode.key()? != key {
+                        return Err(invalid("episode key mismatch"));
+                    }
+                    if episode.source.subject_incarnation != subject_incarnation
+                        || episode.memory_space_id != memory_space_id
+                        || episode.subject_id != mounted_subject_id
+                        || episode.relationship_id.as_deref() != relationship_id
+                    {
+                        continue;
+                    }
+                    matched.push((key, episode));
+                }
+                if matched.is_empty() {
                     continue;
                 }
-                let mut source = episode.source_ref_validated()?;
-                source.subject_id = public_subject_id.into();
-                entries.push(VisualMemoryEntry {
-                    source,
-                    observed_at_unix_ms: episode.time.observed_at_unix_ms,
-                    observation: episode.observation.map(|observation| observation.text),
-                    media_available: episode.media.is_some(),
-                });
+                let matched_keys: Vec<String> = matched.iter().map(|(k, _)| k.clone()).collect();
+                let mut tombstones = BTreeSet::new();
+                for (tk, tv) in
+                    snap.get_json_batch(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &matched_keys)?
+                {
+                    let tomb: super::types::PerceptionEpisodeTombstoneV1 =
+                        bm_core::compact_runtime::json::from_value(tv)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    tomb.validate_contract()?;
+                    if tomb.key()? != tk {
+                        return Err(invalid("tombstone key mismatch"));
+                    }
+                    tombstones.insert(tk);
+                }
+                for (key, episode) in matched {
+                    if tombstones.contains(&key) {
+                        continue;
+                    }
+                    let mut source = episode.source_ref_validated()?;
+                    source.subject_id = public_subject_id.into();
+                    entries.push(VisualMemoryEntry {
+                        source,
+                        observed_at_unix_ms: episode.time.observed_at_unix_ms,
+                        observation: episode.observation.map(|observation| observation.text),
+                        media_available: episode.media.is_some(),
+                    });
+                }
             }
             Ok(())
         })?;

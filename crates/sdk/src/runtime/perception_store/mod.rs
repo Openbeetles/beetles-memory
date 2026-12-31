@@ -11,9 +11,14 @@ pub(crate) mod fences;
 pub(crate) mod graph_and_replay;
 pub(crate) mod replay_verify;
 pub(crate) mod turn_taint;
+mod tx_lineage_and_episodes;
+mod tx_source_state;
+pub(crate) mod tx_validator;
 pub(crate) mod types;
 pub(crate) mod withdrawal;
 
+#[cfg(test)]
+mod r_batch4_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -23,7 +28,6 @@ use bm_core::{Error, Result};
 
 use crate::storage::MemoryStorage;
 
-#[allow(unused_imports)]
 pub(crate) use crate::runtime::soul_store::read_verify::decode_episode_source_identity;
 pub(crate) use crate::storage::schema::PERCEPTION_MEDIA_NAMESPACE;
 
@@ -59,32 +63,21 @@ pub(crate) const PERCEPTION_JSON_NAMESPACES: [&str; 9] = [
     PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE,
 ];
 
-#[allow(unused_imports)]
 pub(crate) use archive_and_verify::{
-    project_perception_historical_authorization, project_perception_semantic_archive_doc,
-    rebuild_perception_archive_roots, validate_perception_store_image, PerceptionDomainVerifier,
+    project_perception_semantic_archive_doc, rebuild_perception_archive_roots,
 };
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use episode_contract::perception_turn_taint_key;
 pub(crate) use episode_contract::{
     perception_episode_storage_key, perception_media_storage_key, perception_source_commitment,
-    perception_source_fence_key, perception_turn_taint_key, policy_blocks_broad_visual,
+    perception_source_fence_key,
 };
-#[allow(unused_imports)]
-pub(crate) use episodes::{scoped_visual_media_owners, PerceptionEpisodeDeletionPlan};
-#[allow(unused_imports)]
-pub(crate) use graph_and_replay::{
-    perception_transaction_dependency_addresses, validate_perception_graph, verify_media_content,
-    verify_media_owner, EpisodeDependents,
-};
-#[allow(unused_imports)]
-pub(crate) use replay_verify::validate_transcript_external_visual_inventory;
-#[allow(unused_imports)]
+pub(crate) use episodes::scoped_visual_media_owners;
 pub(crate) use types::{
-    PerceptionDeliveryEvidenceV1, PerceptionEpisodeEvidenceV1, PerceptionEpisodeTombstoneV1,
-    PerceptionGenerationEpochV1, PerceptionHistoricalAuthorizationV1, PerceptionMediaOwnerRefV1,
-    PerceptionSourceAuthorizationV1, PerceptionSourceEpisodeCountV1, PerceptionSourceFenceV1,
-    PerceptionSourceRetentionBanV1, PerceptionTurnEpisodeIntakeV1, PerceptionTurnTaintInput,
-    PerceptionTurnTaintV1,
+    PerceptionDeliveryEvidenceV1, PerceptionEpisodeEvidenceV1, PerceptionHistoricalAuthorizationV1,
+    PerceptionMediaOwnerRefV1, PerceptionSourceAuthorizationV1, PerceptionSourceEpisodeCountV1,
+    PerceptionSourceFenceV1, PerceptionSourceRetentionBanV1, PerceptionTurnEpisodeIntakeV1,
+    PerceptionTurnTaintInput, PerceptionTurnTaintV1,
 };
 
 /// Domain repository for durable perception episodes, authorizations, fences, turn taints,

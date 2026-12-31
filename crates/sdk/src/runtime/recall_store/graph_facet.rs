@@ -385,6 +385,39 @@ pub(super) fn governed_image<T: DeserializeOwned>(
     })
 }
 
+pub(super) fn try_untouched_evidence_owner(
+    ev_manifest: &bm_core::memory::GovernedDocumentImage<
+        super::manifests::GovernedEvidenceSourceClaimManifest,
+    >,
+    memory_space_id: &str,
+    subject_id: &str,
+    owner_ref: &GovernedMemoryOwnerRef,
+    key: &str,
+) -> Option<bm_core::memory::MemoryGraphUntouchedEvidenceOwner> {
+    let (Some(bm), Some(am)) = (ev_manifest.before.as_ref(), ev_manifest.after.as_ref()) else {
+        return None;
+    };
+    if bm.memory_space_id != memory_space_id
+        || bm.mounted_subject_id != subject_id
+        || am.memory_space_id != memory_space_id
+        || am.mounted_subject_id != subject_id
+    {
+        return None;
+    }
+    let (Some(bb), Some(ab)) = (bm.binding_for_owner(key), am.binding_for_owner(key)) else {
+        return None;
+    };
+    if bb == ab && bb.document_id == owner_ref.owner_id && bb.validate().is_ok() {
+        Some(bm_core::memory::MemoryGraphUntouchedEvidenceOwner {
+            owner_ref: owner_ref.clone(),
+            owner_revision: bb.owner_revision,
+            projection_visible: bb.privacy.projection_content_allowed(),
+        })
+    } else {
+        None
+    }
+}
+
 pub(super) fn scoped_graph_after_keys(
     snap: &dyn StorageSnapshot,
     overlay: &BTreeMap<(String, String), Option<Value>>,
@@ -392,11 +425,16 @@ pub(super) fn scoped_graph_after_keys(
     scope_digest: &str,
 ) -> Result<BTreeSet<String>> {
     let prefix = format!("scope:{scope_digest}:doc:");
-    let mut keys: BTreeSet<String> = snap
-        .list_json_prefix(namespace, &prefix)?
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
+    let mut keys = BTreeSet::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = snap.list_json_keys_prefix_window(namespace, &prefix, after.as_deref(), 256)?;
+        if page.is_empty() {
+            break;
+        }
+        after = page.last().cloned();
+        keys.extend(page);
+    }
     for ((ns, k), val) in overlay {
         if ns == namespace && k.starts_with(&prefix) {
             if val.is_some() {

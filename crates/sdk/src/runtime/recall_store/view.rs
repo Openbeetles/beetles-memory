@@ -437,12 +437,13 @@ impl RecallReadView {
             return Ok(projected);
         }
         for source in &entry.perception_sources {
-            let key = perception_episode_key(
-                &source.memory_space_id,
-                &source.subject_id,
-                &source.source,
-                &source.episode_id,
-            )?;
+            let key =
+                crate::runtime::perception_store::episode_contract::perception_episode_storage_key(
+                    &source.memory_space_id,
+                    &source.subject_id,
+                    &source.source,
+                    &source.episode_id,
+                )?;
             if self
                 .json_value(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &key)
                 .is_some()
@@ -452,13 +453,11 @@ impl RecallReadView {
             let valid = self
                 .json_value(PERCEPTION_EPISODE_NAMESPACE, &key)
                 .is_some_and(|doc| {
-                    doc.get("memory_space_id")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(source.memory_space_id.as_str())
-                        && doc.get("subject_id").and_then(serde_json::Value::as_str)
-                            == Some(source.subject_id.as_str())
-                        && doc.get("episode_id").and_then(serde_json::Value::as_str)
-                            == Some(source.episode_id.as_str())
+                    crate::runtime::soul_store::read_verify::decode_episode_source_identity(doc)
+                        .ok()
+                        .map(|(r, _, _)| r)
+                        .as_ref()
+                        == Some(source)
                 });
             if !valid {
                 return Ok(projected.redact_perception_derived());
@@ -513,28 +512,16 @@ impl RecallReadView {
             "materialized recall view is immutable",
         ))
     }
-}
 
-pub(super) fn perception_episode_key(
-    memory_space_id: &str,
-    subject_id: &str,
-    source: &bm_core::memory::PerceptionSourceKey,
-    episode_id: &str,
-) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    source.validate_contract()?;
-    for value in [memory_space_id, subject_id, episode_id] {
-        if value.is_empty() || value.len() > 256 {
-            return Err(Error::invalid_input(
-                "perception_episode_key",
-                "episode address contains an empty or overlong component",
-            ));
+    #[cfg(test)]
+    pub(crate) fn from_test_json(
+        json: BTreeMap<(String, String), Option<serde_json::Value>>,
+    ) -> Self {
+        Self {
+            json,
+            ..Self::default()
         }
     }
-    let bytes =
-        bm_core::compact_runtime::json::to_vec(&(memory_space_id, subject_id, source, episode_id))
-            .map_err(|error| Error::invalid_input("perception_episode_key", error.to_string()))?;
-    Ok(format!("episode:sha256:{:x}", Sha256::digest(bytes)))
 }
 
 fn insert_exact<K, V>(

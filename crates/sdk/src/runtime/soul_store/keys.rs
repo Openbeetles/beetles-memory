@@ -7,9 +7,9 @@ use bm_core::memory::{
     relationship_source_space_prefix, scoped_governed_evidence_document_key,
     subject_soul_owner_prefix, subject_soul_subject_prefix, ConversationKey,
     MemoryMutationBusinessResult, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
-    MemoryMutationReceipt, PerceptionSourceKey, SubjectSoulLifecycleStateV1,
-    SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1, SubjectSoulOwnedDocumentV1,
-    SubjectSoulOwnerV1, SubjectSoulSourceRefV1, TranscriptTurnHeader, SUBJECT_SOUL_SCHEMA_VERSION,
+    MemoryMutationReceipt, SubjectSoulLifecycleStateV1, SubjectSoulMutationOutcomeV1,
+    SubjectSoulMutationReportV1, SubjectSoulOwnedDocumentV1, SubjectSoulOwnerV1,
+    SubjectSoulSourceRefV1, TranscriptTurnHeader, SUBJECT_SOUL_SCHEMA_VERSION,
 };
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -353,26 +353,7 @@ pub(crate) fn validate_soul_layer_doc(doc: &SubjectSoulOwnedDocumentV1) -> Resul
     Ok(())
 }
 
-pub(crate) fn perception_episode_storage_key(
-    memory_space_id: &str,
-    subject_id: &str,
-    source: &PerceptionSourceKey,
-    episode_id: &str,
-) -> Result<String> {
-    source.validate_contract()?;
-    for value in [memory_space_id, subject_id, episode_id] {
-        if value.is_empty() || value.len() > MAX_EPISODE_ID_LEN {
-            return Err(Error::invalid_input(
-                "perception_episode_key",
-                "episode address contains an empty or overlong component",
-            ));
-        }
-    }
-    let bytes =
-        bm_core::compact_runtime::json::to_vec(&(memory_space_id, subject_id, source, episode_id))
-            .map_err(|error| Error::invalid_input("perception_episode_key", error.to_string()))?;
-    Ok(format!("episode:sha256:{:x}", Sha256::digest(bytes)))
-}
+pub(crate) use crate::runtime::perception_store::episode_contract::perception_episode_storage_key;
 
 pub(crate) fn subject_soul_source_address(
     source: &SubjectSoulSourceRefV1,

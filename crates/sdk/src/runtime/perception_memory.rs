@@ -6,9 +6,7 @@ use crate::runtime::perception_store::{
     perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PERCEPTION_EPISODE_NAMESPACE,
     PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
 };
-#[allow(unused_imports)]
 use bm_core::compact_runtime::CompactBTreeExt;
-#[allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     derive_contextual_user_attribution, AttributionConfidence, PerceptionEpisodeSourceRef,
@@ -462,6 +460,8 @@ impl MemoryRuntime {
     /// must authenticate the human before calling this method.
     pub fn list_visual_memory(&self, requester_subject_id: &str) -> Result<Vec<VisualMemoryEntry>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        let report = self.runtime_budget();
+        let now_secs = crate::runtime::scoped_adapters::current_unix_secs();
         self.ensure_operation_visibility(
             "visual_memory.inspect",
             self.capabilities.long_term_control_inspect,
@@ -469,17 +469,21 @@ impl MemoryRuntime {
         self.require_visual_memory_requester(requester_subject_id)?;
         let platform = &self.config.store_platform;
         let mounted = self.subject_registry().active_ref(self.subject_id())?;
-        platform.perception_store().list_visual_memory_entries(
-            &self.config.memory_space_id,
-            &self.config.scoped_runtime.mounted_subject_id,
-            self.subject_id(),
-            mounted.incarnation,
-            self.config
-                .scoped_runtime
-                .relationship_scope
-                .as_ref()
-                .map(|scope| scope.relationship_id.as_str()),
-        )
+        platform
+            .perception_store()
+            .list_visual_memory_entries_with_budget(
+                &report,
+                now_secs,
+                &self.config.memory_space_id,
+                &self.config.scoped_runtime.mounted_subject_id,
+                self.subject_id(),
+                mounted.incarnation,
+                self.config
+                    .scoped_runtime
+                    .relationship_scope
+                    .as_ref()
+                    .map(|scope| scope.relationship_id.as_str()),
+            )
     }
 
     /// Explicit media read for a memory management UI. Ordinary projection and

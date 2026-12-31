@@ -360,7 +360,7 @@ pub(crate) fn validate_control_audit_closure_in_batch(
     if !control_mutated {
         return Ok(());
     }
-    validate_unique_governance_policies_in_batch(snap, batch)?;
+    validate_unique_governance_policies_in_batch(snap, &scope.memory_space_id, batch)?;
 
     let stage = "memory_write_transaction_control_audit_binding_invalid";
     let mut required_record_ids = BTreeSet::new();

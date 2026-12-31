@@ -6,6 +6,7 @@
 
 pub(crate) mod capsule_store;
 pub(crate) mod commit_validators;
+pub(crate) mod evidence_post_image;
 pub(crate) mod evidence_validators;
 pub(crate) mod extended_validators;
 pub(crate) mod facet_planner;
@@ -39,6 +40,8 @@ mod platform_tests;
 mod r_batch1_tests;
 #[cfg(test)]
 mod r_batch2_tests;
+#[cfg(test)]
+mod r_batch4_tests;
 #[cfg(test)]
 mod s3a3a_tests;
 #[cfg(test)]

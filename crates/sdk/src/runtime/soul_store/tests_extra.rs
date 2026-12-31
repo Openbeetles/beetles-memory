@@ -49,7 +49,7 @@ fn canonical_keys_match_independent_golden_literals_and_legacy_encoders() {
     const GOLDEN_REL_SCOPE_KEY: &str =
         "r:a4d2e2fd8ebbaf572df7c9e54df5859a:10280c51a28b597c5afec662e5a65d50:root";
     const GOLDEN_PERCEPTION_KEY: &str =
-        "episode:sha256:c9c265a7bfc3027300cdc6285aa081d48022bdf87ffcc5fd1777f2503057d800";
+        "pe:6974815d0ad352747b7cc1c546fd98a1:d1e30e482355dfe3e63f6c4dcf2938a9";
     const GOLDEN_SOUL_MAT_KEY: &str =
         "s:395daa2e8dad1dd3e2d3eed05e99a36d:013e3ec978cfcbf87457159216ae890c:mat:6977eaf24ec1fff1ceb0ecef64fd81a5";
     const GOLDEN_SOUL_TOMB_KEY: &str =

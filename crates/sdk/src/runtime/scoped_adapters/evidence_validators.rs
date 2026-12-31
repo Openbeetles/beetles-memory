@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::memory::{
     governed_evidence_source_ref_from_document, scoped_governed_evidence_document_key,
-    validate_governed_evidence_document, validate_governed_evidence_source_ref,
-    GovernedEvidenceDocument, GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane,
-    GovernedMemoryOwnerRef, MemoryLongTermGovernancePolicy, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    scoped_long_term_control_storage_prefix, validate_governed_evidence_document,
+    GovernedEvidenceDocument, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
+    MemoryLongTermGovernancePolicy, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleOperation, RuntimeLifecycleTrigger,
@@ -15,8 +15,7 @@ use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::runtime::recall_store::manifests::{
-    governed_evidence_source_claim_manifest_key, GovernedEvidenceOwnerClaimBinding,
-    GovernedEvidenceSourceClaimManifest, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+    governed_evidence_source_claim_manifest_key, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
 };
 use crate::runtime::soul_store::withdrawal::merge_json_preconditions;
@@ -109,6 +108,7 @@ pub(crate) fn validate_evidence_effect_address_closure_in_batch(
     snap: &dyn StorageSnapshot,
     scope: &StoreEventScope,
     batch: &mut WriteBatch,
+    max_scope_entries: usize,
 ) -> Result<()> {
     let stage = "memory_write_transaction_evidence_source_ref_closure_invalid";
     let mut actual_addresses = BTreeSet::new();
@@ -251,7 +251,12 @@ pub(crate) fn validate_evidence_effect_address_closure_in_batch(
             if !claim_fences.is_empty() {
                 merge_json_preconditions(&mut batch.preconditions, claim_fences)?;
             }
-            validate_evidence_post_image_closure(snap, scope, batch)?;
+            super::evidence_post_image::validate_evidence_post_image_closure(
+                snap,
+                scope,
+                batch,
+                max_scope_entries,
+            )?;
         }
         return Ok(());
     }
@@ -271,134 +276,6 @@ pub(crate) fn validate_evidence_effect_address_closure_in_batch(
             extra.join(",")
         ),
     ))
-}
-
-fn validate_evidence_post_image_closure(
-    snap: &dyn StorageSnapshot,
-    scope: &StoreEventScope,
-    batch: &WriteBatch,
-) -> Result<()> {
-    fn post_err(msg: impl std::fmt::Display) -> Error {
-        Error::config(
-            "memory_write_transaction_evidence_source_ref_post_image_invalid",
-            msg.to_string(),
-        )
-    }
-    for m in &batch.mutations {
-        let Mutation::PutJson {
-            namespace,
-            key,
-            value,
-        } = m
-        else {
-            continue;
-        };
-        if namespace != GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE {
-            continue;
-        }
-        let claim: GovernedEvidenceSourceRef =
-            bm_core::compact_runtime::json::from_value_ref(value).map_err(post_err)?;
-        if claim.memory_space_id != scope.memory_space_id
-            || claim.mounted_subject_id != scope.subject_id
-            || &claim.physical_key != key
-        {
-            return Err(post_err(
-                "governed evidence source claim scope or key mismatch",
-            ));
-        }
-    }
-    let overlay_ns = |ns: &str| -> Result<BTreeMap<String, Value>> {
-        let mut map: BTreeMap<String, Value> = snap.list_json_prefix(ns, "")?.into_iter().collect();
-        for m in &batch.mutations {
-            match m {
-                Mutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                } if namespace == ns => {
-                    map.insert(key.clone(), value.clone());
-                }
-                Mutation::DeleteJson { namespace, key }
-                | Mutation::DeleteJsonIfPresent { namespace, key }
-                    if namespace == ns =>
-                {
-                    map.remove(key);
-                }
-                _ => {}
-            }
-        }
-        Ok(map)
-    };
-    let raw_owners = overlay_ns(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)?;
-    let raw_claims = overlay_ns(GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE)?;
-    let raw_manifests = overlay_ns(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)?;
-
-    let mut owners = BTreeMap::<String, GovernedEvidenceDocument>::new();
-    for (k, v) in raw_owners {
-        let doc: GovernedEvidenceDocument =
-            bm_core::compact_runtime::json::from_value_ref(&v).map_err(post_err)?;
-        if doc.memory_space_id == scope.memory_space_id
-            && doc.mounted_subject_id == scope.subject_id
-        {
-            if k != doc.physical_key {
-                return Err(post_err("governed evidence document key mismatch"));
-            }
-            owners.insert(k, doc);
-        }
-    }
-    let mut claims = BTreeMap::<String, GovernedEvidenceSourceRef>::new();
-    for (k, v) in raw_claims {
-        let claim: GovernedEvidenceSourceRef =
-            bm_core::compact_runtime::json::from_value_ref(&v).map_err(post_err)?;
-        if claim.memory_space_id == scope.memory_space_id
-            && claim.mounted_subject_id == scope.subject_id
-        {
-            if k != claim.physical_key {
-                return Err(post_err("governed evidence source claim key mismatch"));
-            }
-            claims.insert(k, claim);
-        }
-    }
-    let mut expected_bindings = Vec::with_capacity(owners.len());
-    for doc in owners.values() {
-        let expected_claim = governed_evidence_source_ref_from_document(doc).map_err(post_err)?;
-        let Some(claim) = claims.get(&expected_claim.physical_key) else {
-            return Err(post_err(
-                "governed evidence document is missing its typed source claim",
-            ));
-        };
-        validate_governed_evidence_source_ref(doc, claim)
-            .map_err(|e| post_err(format!("{e:?}")))?;
-        expected_bindings.push(
-            GovernedEvidenceOwnerClaimBinding::from_document_claim(doc, claim).map_err(post_err)?,
-        );
-    }
-    if claims.len() != expected_bindings.len() {
-        return Err(post_err(
-            "governed evidence post-image contains orphan source claims",
-        ));
-    }
-    let manifest_key =
-        governed_evidence_source_claim_manifest_key(&scope.memory_space_id, &scope.subject_id)
-            .map_err(post_err)?;
-    let Some(raw_manifest) = raw_manifests.get(&manifest_key) else {
-        if expected_bindings.is_empty() {
-            return Ok(());
-        }
-        return Err(post_err(
-            "governed evidence scope is missing its source claim manifest",
-        ));
-    };
-    let manifest: GovernedEvidenceSourceClaimManifest =
-        bm_core::compact_runtime::json::from_value_ref(raw_manifest).map_err(post_err)?;
-    manifest
-        .validate_exact(
-            &scope.memory_space_id,
-            &scope.subject_id,
-            expected_bindings,
-            usize::MAX,
-        )
-        .map_err(post_err)
 }
 
 /// Validates that any `GovernedEvidenceDocument` mutation carries an exact bound
@@ -548,9 +425,11 @@ pub(crate) fn verify_preconditions_in_snapshot(
     Ok(())
 }
 
-/// Enforces logical identity uniqueness for all surviving `LONG_TERM_GOVERNANCE_POLICY_NAMESPACE` entries.
+/// Enforces logical identity uniqueness for all surviving `LONG_TERM_GOVERNANCE_POLICY_NAMESPACE`
+/// entries within `memory_space_id`.
 pub(crate) fn validate_unique_governance_policies_in_batch(
     snap: &dyn StorageSnapshot,
+    memory_space_id: &str,
     batch: &WriteBatch,
 ) -> Result<()> {
     let policy_mutated = batch.mutations.iter().any(|m| match m {
@@ -564,8 +443,12 @@ pub(crate) fn validate_unique_governance_policies_in_batch(
     if !policy_mutated {
         return Ok(());
     }
+    let prefix = scoped_long_term_control_storage_prefix(
+        memory_space_id,
+        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    )?;
     let mut after: BTreeMap<String, Value> = snap
-        .list_json_prefix(LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, "")?
+        .list_json_prefix(LONG_TERM_GOVERNANCE_POLICY_NAMESPACE, &prefix)?
         .into_iter()
         .collect();
     for mutation in &batch.mutations {

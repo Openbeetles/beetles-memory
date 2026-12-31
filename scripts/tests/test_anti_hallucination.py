@@ -305,10 +305,24 @@ class AntiHallucinationGateTests(unittest.TestCase):
                 'pub fn bad2(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
                 encoding="utf-8",
             )
+            ev_post = root / "crates/sdk/src/runtime/scoped_adapters/evidence_post_image.rs"
+            ev_post.parent.mkdir(parents=True, exist_ok=True)
+            ev_post.write_text(
+                'pub fn bad3(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
+            tx_val = root / "crates/sdk/src/runtime/perception_store/tx_validator.rs"
+            tx_val.parent.mkdir(parents=True, exist_ok=True)
+            tx_val.write_text(
+                'pub fn bad4(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
             errs = gate.check_no_unbounded_hotpath_namespace_scans(root)
-            self.assertEqual(len(errs), 2)
+            self.assertEqual(len(errs), 4)
             self.assertTrue(any("read_snapshot.rs:1" in e for e in errs))
             self.assertTrue(any("pristine_verify.rs:1" in e for e in errs))
+            self.assertTrue(any("evidence_post_image.rs:1" in e for e in errs))
+            self.assertTrue(any("tx_validator.rs:1" in e for e in errs))
 
     def test_no_raw_mor_namespace_bypass_catches_missing_guard_and_store_open(self) -> None:
         with tempfile.TemporaryDirectory() as td:

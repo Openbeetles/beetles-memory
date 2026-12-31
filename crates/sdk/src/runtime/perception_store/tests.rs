@@ -149,14 +149,18 @@ pub(super) fn sample_episode(
 #[test]
 fn golden_canonical_perception_key_vectors() {
     let src = sample_source();
+    let owner_prefix =
+        super::episode_contract::perception_episode_owner_prefix("space-p", "subj-p").unwrap();
+    assert_eq!(owner_prefix, "pe:0f4d6d390ada82014e8576c3a189e004:");
     let ep_key = perception_episode_storage_key("space-p", "subj-p", &src, "ep-1").unwrap();
+    assert!(ep_key.starts_with(&owner_prefix));
     assert_eq!(
         ep_key,
-        "episode:sha256:0a37c54e76839dca80101eab41a55f466e8bdd28685de60816207573fb926feb"
+        "pe:0f4d6d390ada82014e8576c3a189e004:0fe90ea47b6bf77cff956705270ff934"
     );
     assert_eq!(
         perception_media_storage_key(&ep_key),
-        "media:episode:sha256:0a37c54e76839dca80101eab41a55f466e8bdd28685de60816207573fb926feb"
+        "media:pe:0f4d6d390ada82014e8576c3a189e004:0fe90ea47b6bf77cff956705270ff934"
     );
     assert_eq!(
         perception_source_fence_key("space-p", "subj-p", None, &src).unwrap(),
@@ -664,6 +668,9 @@ fn validate_perception_store_image_checks_media_digest_and_orphans() {
         .blobs
         .get_mut(PERCEPTION_MEDIA_NAMESPACE)
         .unwrap()
-        .insert("media:episode:sha256:orphan".into(), vec![1, 2, 3]);
+        .insert(
+            "media:pe:00000000000000000000000000000000:ffffffffffffffffffffffffffffffff".into(),
+            vec![1, 2, 3],
+        );
     assert!(validate_perception_store_image(&orphan).is_err());
 }

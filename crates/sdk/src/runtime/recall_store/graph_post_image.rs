@@ -13,10 +13,9 @@ use bm_core::memory::{
     LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial, MemoryGraphBacklinkMembership,
     MemoryGraphEdge, MemoryGraphEdgeMembership, MemoryGraphNode, MemoryGraphNodeMembership,
     MemoryGraphPostImageClosure, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
-    MemoryGraphScopeManifest, MemoryGraphUntouchedEvidenceOwner, TranscriptTurnHeader,
-    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_BACKLINK_NAMESPACE,
-    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
-    MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
+    MemoryGraphScopeManifest, TranscriptTurnHeader, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
     MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
     MEMORY_GRAPH_REVISION_NAMESPACE,
 };
@@ -635,6 +634,22 @@ pub(crate) fn validate_governed_graph_post_image_in_batch(
                         memory_space_id,
                         &owner_ref.owner_id,
                     )?;
+                    let addr = (
+                        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                        key.clone(),
+                    );
+                    if !overlay.contains_key(&addr) {
+                        if let Some(untouched) = super::graph_facet::try_untouched_evidence_owner(
+                            &ev_manifest,
+                            memory_space_id,
+                            subject_id,
+                            &owner_ref,
+                            &key,
+                        ) {
+                            untouched_evidence_owners.push(untouched);
+                            continue;
+                        }
+                    }
                     let img = governed_image::<GovernedEvidenceDocument>(
                         snap,
                         &overlay,
@@ -643,40 +658,7 @@ pub(crate) fn validate_governed_graph_post_image_in_batch(
                         GRAPH_POST_IMAGE_STAGE,
                         &mut read_keys,
                     )?;
-                    if img.before.is_some() || img.after.is_some() {
-                        evidence_document_owners.push(img);
-                    } else if let (Some(bm), Some(am)) =
-                        (ev_manifest.before.as_ref(), ev_manifest.after.as_ref())
-                    {
-                        if bm.memory_space_id == memory_space_id
-                            && bm.mounted_subject_id == subject_id
-                            && am.memory_space_id == memory_space_id
-                            && am.mounted_subject_id == subject_id
-                        {
-                            if let (Some(bb), Some(ab)) =
-                                (bm.binding_for_owner(&key), am.binding_for_owner(&key))
-                            {
-                                if bb == ab
-                                    && bb.document_id == owner_ref.owner_id
-                                    && bb.validate().is_ok()
-                                {
-                                    untouched_evidence_owners.push(
-                                        MemoryGraphUntouchedEvidenceOwner {
-                                            owner_ref: owner_ref.clone(),
-                                            owner_revision: bb.owner_revision,
-                                            projection_visible: bb
-                                                .privacy
-                                                .projection_content_allowed(),
-                                        },
-                                    );
-                                    continue;
-                                }
-                            }
-                        }
-                        evidence_document_owners.push(img);
-                    } else {
-                        evidence_document_owners.push(img);
-                    }
+                    evidence_document_owners.push(img);
                 }
                 _ => {
                     return Err(Error::config(

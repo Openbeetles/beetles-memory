@@ -21,6 +21,7 @@ use bm_core::memory::{
 use bm_core::{Error, Result};
 use serde_json::Value;
 
+use crate::runtime::perception_store::episode_contract::perception_episode_storage_key;
 use crate::runtime::soul_store::read_verify::decode_episode_source_identity;
 use crate::storage::backend::StorageSnapshot;
 use crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
@@ -31,7 +32,6 @@ use super::graph_facet::{
     withdraws_source,
 };
 use super::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
-use super::view::perception_episode_key;
 use super::{
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
     PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
@@ -51,11 +51,6 @@ fn batch_withdraws_sources(batch: &WriteBatch) -> bool {
         Mutation::PutJson {
             namespace, value, ..
         } if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => withdraws_source(value),
-        Mutation::PutJson { namespace, .. }
-            if namespace == PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE =>
-        {
-            true
-        }
         _ => false,
     })
 }
@@ -108,7 +103,7 @@ pub(super) fn project_long_term_evidence_in_overlay(
 ) -> Result<LongTermMemoryEntry> {
     let mut entry = material.to_current_projection()?;
     for source in entry.perception_sources.clone() {
-        let key = perception_episode_key(
+        let key = perception_episode_storage_key(
             &source.memory_space_id,
             &source.subject_id,
             &source.source,

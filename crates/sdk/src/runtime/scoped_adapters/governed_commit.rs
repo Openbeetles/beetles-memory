@@ -396,7 +396,12 @@ impl ScopedStoragePlatform {
                 &plan.scope,
                 &mut batch,
             )?;
-            validate_evidence_effect_address_closure_in_batch(snap, &plan.scope, &mut batch)?;
+            validate_evidence_effect_address_closure_in_batch(
+                snap,
+                &plan.scope,
+                &mut batch,
+                operation_capacity.kv_max_entries,
+            )?;
             self.append_governed_evidence_soul_withdrawal_in_snapshot(
                 snap,
                 &plan.scope,

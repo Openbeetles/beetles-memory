@@ -314,6 +314,7 @@ impl MemoryRuntime {
                             context.read_json_value(MEMORY_FACET_INDEX_NAMESPACE, &facet)?;
                         }
                     }
+                    self.materialize_visual_long_term_sources(context, &report)?;
                     self.materialize_long_term_governed_evidence_sources(context, &report)?;
                     let view = context.take_materialized_view();
                     let bindings = match self.graph_owner_bindings_from_read_view(
