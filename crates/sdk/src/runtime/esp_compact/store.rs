@@ -520,6 +520,38 @@ impl CompactEspStore {
     }
 
     #[inline(never)]
+    pub fn list_keys_prefix(&self, namespace: &str, prefix: &str) -> Result<Vec<String>> {
+        let _guard = self.authority_guard()?;
+        if let Some(pages) = &self.core.flash {
+            let limit = self.read_output_budget()?;
+            return pages.keys(namespace, prefix, limit);
+        }
+        use std::ops::Bound::{Included, Unbounded};
+        let start = Included((namespace.to_owned(), prefix.to_owned()));
+        let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state
+            .json
+            .range((start, Unbounded))
+            .take_while(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
+            .map(|((_, key), _)| key.clone())
+            .collect())
+    }
+
+    #[cfg(test)]
+    pub(super) fn flash_keys_with_limit(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        byte_limit: usize,
+    ) -> Result<Vec<String>> {
+        self.core
+            .flash
+            .as_ref()
+            .expect("flash backend required")
+            .keys(namespace, prefix, byte_limit)
+    }
+
+    #[inline(never)]
     pub fn state_digest(&self) -> Result<String> {
         let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {

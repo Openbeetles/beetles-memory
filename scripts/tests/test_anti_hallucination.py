@@ -341,10 +341,24 @@ class AntiHallucinationGateTests(unittest.TestCase):
             esp = root / "crates/sdk/src/runtime/esp_compact/store.rs"
             esp.parent.mkdir(parents=True)
             esp.write_text('pub fn open() { let _ = "store-open-1"; }\n', encoding="utf-8")
+            esp_soul = root / "crates/sdk/src/runtime/esp_compact/soul_lifecycle.rs"
+            esp_soul.write_text('pub fn fake() { let _ = format!("mor:{}", 1); }\n', encoding="utf-8")
+            esp_rel = root / "crates/sdk/src/runtime/esp_compact/soul_relationship.rs"
+            esp_rel.write_text(
+                'pub fn fake_wrapped(x: &str) {\n'
+                '    let _ = format!(\n'
+                '        "mor:{}",\n'
+                '        x\n'
+                '    );\n'
+                '}\n',
+                encoding="utf-8",
+            )
             errs = gate.check_no_raw_mor_namespace_bypass(root)
-            self.assertEqual(len(errs), 2)
+            self.assertEqual(len(errs), 4)
             self.assertTrue(any("validate_write_batch" in e for e in errs))
             self.assertTrue(any("store-open-" in e for e in errs))
+            self.assertTrue(any("soul_lifecycle.rs:1" in e for e in errs))
+            self.assertTrue(any("soul_relationship.rs:2" in e for e in errs))
 
     def test_sqlite_open_nofollow_and_ddl_idempotence_catches_missing_clauses(self) -> None:
         with tempfile.TemporaryDirectory() as td:

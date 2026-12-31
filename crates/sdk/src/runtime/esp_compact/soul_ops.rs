@@ -4,36 +4,27 @@
 //! and `PrivateGarden` (`pg_doc`) with 100% fidelity across all Soul & Subject Memory dimensions.
 
 use bm_core::memory::{
-    compile_subject_soul_founding_core, plan_relationship_source_control,
-    render_subject_soul_constitutional_block, subject_soul_lifecycle_intent_digest_v1,
-    subject_soul_provision_intent_digest_v1, system_governor_subject_id, MemoryMutationEffect,
-    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    RelationshipDisclosureCeilingV1, RelationshipSourceConstitutionV1,
-    RelationshipSourceControlAuthorityV1, RelationshipSourceControlErrorKeyV1,
-    RelationshipSourceControlIntentV1, RelationshipSourceControlOutcomeV1,
-    RelationshipSourceControlReportV1, RelationshipSourceExpectedStateV1,
-    RelationshipSourceReadRequestV1, RelationshipSourceReadSelectorV1,
-    RelationshipSourceScopeManifestV1, SoulConstitutionalRootV1, SoulTurnSourceAdmissionV1,
-    SoulTurnSourcePurposeV1, SubjectKind, SubjectLifecycleState, SubjectSoulConstitutionalViewV1,
-    SubjectSoulExpectedStateV1, SubjectSoulLifecycleActionV1, SubjectSoulLifecycleAuthorityV1,
-    SubjectSoulLifecycleErrorKey, SubjectSoulLifecycleMutationRequestV1,
-    SubjectSoulLifecycleStateV1, SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1,
-    SubjectSoulOperatorSafeExportV1, SubjectSoulOwnerV1, SubjectSoulProvisionIntentV1,
-    SubjectSoulReadOutcomeV1, SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1,
-    SubjectSoulReadViewV1, SubjectSoulRevisionOriginV1, SubjectSoulRevisionProvenanceV1,
-    SubjectSoulSourceAuthorityV1, SubjectSoulSourceReadAvailabilityV1, SubjectSoulTerminalActionV1,
-    SubjectSoulTerminatedGenerationV1, VerifiedSubjectSoulReadViewV1,
+    compile_subject_soul_founding_core, render_subject_soul_constitutional_block,
+    subject_soul_provision_intent_digest_v1, MemoryMutationEffect, MemoryMutationOperationIdentity,
+    MemoryMutationOperationKind, MemoryMutationReceipt, RelationshipDisclosureCeilingV1,
+    SoulConstitutionalRootV1, SoulTurnSourceAdmissionV1, SoulTurnSourcePurposeV1, SubjectKind,
+    SubjectLifecycleState, SubjectSoulConstitutionalViewV1, SubjectSoulExpectedStateV1,
+    SubjectSoulLifecycleErrorKey, SubjectSoulLifecycleStateV1, SubjectSoulMutationOutcomeV1,
+    SubjectSoulMutationReportV1, SubjectSoulOperatorSafeExportV1, SubjectSoulOwnerV1,
+    SubjectSoulProvisionIntentV1, SubjectSoulReadOutcomeV1, SubjectSoulReadRequestV1,
+    SubjectSoulReadSelectorV1, SubjectSoulReadViewV1, SubjectSoulRevisionOriginV1,
+    SubjectSoulRevisionProvenanceV1, SubjectSoulSourceAuthorityV1,
+    SubjectSoulSourceReadAvailabilityV1, SubjectSoulTerminatedGenerationV1,
+    VerifiedSubjectSoulReadViewV1,
 };
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ops::{
-    RelationshipSourceReadReportV1, RelationshipSourceSdkError, RelationshipSourceSdkOperation,
-    RelationshipSourceSdkResult, SoulGovernanceSdkErrorDisposition,
-    SubjectSoulGovernedDisclosureDispositionV1, SubjectSoulGovernedDisclosureReportV1,
-    SubjectSoulGovernedDisclosureRequestV1, SubjectSoulSdkError, SubjectSoulSdkOperation,
-    SubjectSoulSdkResult,
+    SoulGovernanceSdkErrorDisposition, SubjectSoulGovernedDisclosureDispositionV1,
+    SubjectSoulGovernedDisclosureReportV1, SubjectSoulGovernedDisclosureRequestV1,
+    SubjectSoulSdkError, SubjectSoulSdkOperation, SubjectSoulSdkResult,
 };
 use crate::storage::types::{MemoryStoreEvent, MemoryStoreEventKind};
 
@@ -63,13 +54,6 @@ pub(super) struct CompactSoulConstitutionalStateV1 {
     pub root: SoulConstitutionalRootV1,
     pub terminated_generations: Vec<SubjectSoulTerminatedGenerationV1>,
     pub updated_at: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredRelationshipSourceRoot {
-    source: RelationshipSourceConstitutionV1,
-    manifest: RelationshipSourceScopeManifestV1,
 }
 
 pub(super) fn bare_hex_sha256(domain: &str, parts: &[&[u8]]) -> String {
@@ -257,6 +241,19 @@ impl MemoryRuntime {
             .map_err(|e| Error::config("subject_soul_render", e.to_string()))
     }
 
+    pub(super) fn soul_ensure_authority(
+        &self,
+        op: SubjectSoulSdkOperation,
+    ) -> SubjectSoulSdkResult<()> {
+        self.ensure_subject_authority().map_err(|_| {
+            soul_sdk_err(
+                op,
+                SubjectSoulLifecycleErrorKey::AuthorityDenied,
+                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
+            )
+        })
+    }
+
     #[inline(never)]
     pub fn read_subject_soul(
         &self,
@@ -266,6 +263,7 @@ impl MemoryRuntime {
         self.bind_soul_target(&mut request.target_subject_id);
         self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Read;
+        self.soul_ensure_authority(op)?;
         request
             .validate_contract()
             .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?;
@@ -520,6 +518,7 @@ impl MemoryRuntime {
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
         self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Provision;
+        self.soul_ensure_authority(op)?;
         intent
             .validate_canonical()
             .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?;
@@ -598,6 +597,13 @@ impl MemoryRuntime {
                     SoulGovernanceSdkErrorDisposition::OperationConflict,
                 )
             })?;
+        let _guard = self.config.store.transcript_guard().map_err(|_| {
+            soul_sdk_err(
+                op,
+                SubjectSoulLifecycleErrorKey::RepairRequired,
+                SoulGovernanceSdkErrorDisposition::RepairRequired,
+            )
+        })?;
         if let Some(existing_mor) = self.config.store.read_mor_receipt(&mor_id).map_err(|_| {
             soul_sdk_err(
                 op,
@@ -831,568 +837,5 @@ impl MemoryRuntime {
             safe_event_ref: Some(ev_ref),
         });
         Ok(Box::new((tx_id, vec![r1, r2], ev, report)))
-    }
-
-    pub fn archive_subject_soul_self_governed(
-        &self,
-        operation_id: impl Into<String>,
-        expected_state: SubjectSoulExpectedStateV1,
-    ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
-        self.shared_runtime_budget();
-        self.mutate_subject_soul_inner(SubjectSoulLifecycleMutationRequestV1 {
-            operation_id: operation_id.into(),
-            target_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
-            expected_state,
-            authority: SubjectSoulLifecycleAuthorityV1::SelfGovernance {
-                capability_digest: self.self_governance_capability_digest(),
-            },
-            action: SubjectSoulLifecycleActionV1::Archive,
-        })
-    }
-
-    pub fn restore_subject_soul_self_governed(
-        &self,
-        operation_id: impl Into<String>,
-        expected_state: SubjectSoulExpectedStateV1,
-    ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
-        self.shared_runtime_budget();
-        self.mutate_subject_soul_inner(SubjectSoulLifecycleMutationRequestV1 {
-            operation_id: operation_id.into(),
-            target_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
-            expected_state,
-            authority: SubjectSoulLifecycleAuthorityV1::SelfGovernance {
-                capability_digest: self.self_governance_capability_digest(),
-            },
-            action: SubjectSoulLifecycleActionV1::Restore,
-        })
-    }
-
-    #[inline(never)]
-    pub fn mutate_subject_soul(
-        &self,
-        request: SubjectSoulLifecycleMutationRequestV1,
-    ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
-        let mut request = request;
-        self.bind_lifecycle_target(&mut request);
-        self.shared_runtime_budget();
-        if matches!(
-            request.authority,
-            SubjectSoulLifecycleAuthorityV1::SelfGovernance { .. }
-        ) {
-            return Err(soul_sdk_err(
-                Self::op_for_soul_action(&request.action),
-                SubjectSoulLifecycleErrorKey::AuthorityDenied,
-                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-            ));
-        }
-        self.mutate_subject_soul_inner(request)
-    }
-
-    fn op_for_soul_action(action: &SubjectSoulLifecycleActionV1) -> SubjectSoulSdkOperation {
-        match action {
-            SubjectSoulLifecycleActionV1::Archive => SubjectSoulSdkOperation::Archive,
-            SubjectSoulLifecycleActionV1::Restore => SubjectSoulSdkOperation::Restore,
-            SubjectSoulLifecycleActionV1::Reset { .. } => SubjectSoulSdkOperation::Reset,
-            SubjectSoulLifecycleActionV1::Reseed { .. } => SubjectSoulSdkOperation::Reseed,
-            SubjectSoulLifecycleActionV1::Delete { .. } => SubjectSoulSdkOperation::Delete,
-        }
-    }
-
-    #[inline(never)]
-    fn mutate_subject_soul_inner(
-        &self,
-        request: SubjectSoulLifecycleMutationRequestV1,
-    ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
-        let op = Self::op_for_soul_action(&request.action);
-        request
-            .validate_contract()
-            .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?;
-        let owner = self.mounted_soul_owner(op)?;
-        if request.target_subject_id != owner.subject_id {
-            return Err(soul_sdk_err(
-                op,
-                SubjectSoulLifecycleErrorKey::TargetNotMounted,
-                SoulGovernanceSdkErrorDisposition::RegistryRejected,
-            ));
-        }
-        let actor_id = match &request.authority {
-            SubjectSoulLifecycleAuthorityV1::SelfGovernance { capability_digest } => {
-                if capability_digest != &self.self_governance_capability_digest() {
-                    return Err(soul_sdk_err(
-                        op,
-                        SubjectSoulLifecycleErrorKey::AuthorityDenied,
-                        SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-                    ));
-                }
-                owner.subject_id.clone()
-            }
-            SubjectSoulLifecycleAuthorityV1::Maintenance {
-                system_actor_subject_id,
-            } => {
-                if system_actor_subject_id
-                    != &system_governor_subject_id(&self.config.identity.owner_id)
-                {
-                    return Err(soul_sdk_err(
-                        op,
-                        SubjectSoulLifecycleErrorKey::AuthorityDenied,
-                        SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-                    ));
-                }
-                system_actor_subject_id.clone()
-            }
-            SubjectSoulLifecycleAuthorityV1::Destructive {
-                system_actor_subject_id,
-                ..
-            } => system_actor_subject_id.clone(),
-            SubjectSoulLifecycleAuthorityV1::Provision { .. } => {
-                return Err(soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::AuthorityDenied,
-                    SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-                ));
-            }
-        };
-        let mut st = self
-            .load_soul_const(&owner)
-            .map_err(|_| {
-                soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::RepairRequired,
-                    SoulGovernanceSdkErrorDisposition::RepairRequired,
-                )
-            })?
-            .ok_or_else(|| {
-                soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::GenerationConflict,
-                    SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                )
-            })?;
-        let SubjectSoulExpectedStateV1::Exact {
-            generation,
-            revision,
-            lifecycle_state,
-            head_digest,
-            manifest_digest,
-        } = &request.expected_state
-        else {
-            return Err(soul_sdk_err(
-                op,
-                SubjectSoulLifecycleErrorKey::GenerationConflict,
-                SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            ));
-        };
-        if st.generation != *generation
-            || st.revision != *revision
-            || st.state != *lifecycle_state
-            || st.head_digest != *head_digest
-            || st.manifest_digest != *manifest_digest
-        {
-            return Err(soul_sdk_err(
-                op,
-                SubjectSoulLifecycleErrorKey::GenerationConflict,
-                SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            ));
-        }
-        let now = self.config.clock.now_secs().max(1);
-        let state_before = st.state;
-        let intent_hex = subject_soul_lifecycle_intent_digest_v1(&owner, &request)
-            .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?;
-        match &request.action {
-            SubjectSoulLifecycleActionV1::Archive => {
-                if st.state != SubjectSoulLifecycleStateV1::Active {
-                    return Err(soul_sdk_err(
-                        op,
-                        SubjectSoulLifecycleErrorKey::Archived,
-                        SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                    ));
-                }
-                st.state = SubjectSoulLifecycleStateV1::Archived;
-            }
-            SubjectSoulLifecycleActionV1::Restore => {
-                if st.state != SubjectSoulLifecycleStateV1::Archived {
-                    return Err(soul_sdk_err(
-                        op,
-                        SubjectSoulLifecycleErrorKey::GenerationConflict,
-                        SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                    ));
-                }
-                st.state = SubjectSoulLifecycleStateV1::Active;
-            }
-            SubjectSoulLifecycleActionV1::Reset { .. } => {
-                let old_gen = st.generation;
-                let next_gen = old_gen + 1;
-                st.terminated_generations
-                    .push(SubjectSoulTerminatedGenerationV1 {
-                        generation: old_gen,
-                        terminal_revision: st.revision,
-                        terminal_material_digest: st.material_digest.take(),
-                        terminal_action: SubjectSoulTerminalActionV1::Reset,
-                        tombstone_digest: bare_hex_sha256("soul_tomb", &[intent_hex.as_bytes()]),
-                        terminated_at: now,
-                        current_generation: next_gen,
-                        current_state: SubjectSoulLifecycleStateV1::Unseeded,
-                    });
-                st.generation = next_gen;
-                st.state = SubjectSoulLifecycleStateV1::Unseeded;
-                st.revision = None;
-                st.origin = None;
-                st.provenance = None;
-                st.root = SoulConstitutionalRootV1::default();
-            }
-            SubjectSoulLifecycleActionV1::Delete { .. } => {
-                let cur_gen = st.generation;
-                st.terminated_generations
-                    .push(SubjectSoulTerminatedGenerationV1 {
-                        generation: cur_gen,
-                        terminal_revision: st.revision,
-                        terminal_material_digest: st.material_digest.take(),
-                        terminal_action: SubjectSoulTerminalActionV1::Delete,
-                        tombstone_digest: bare_hex_sha256("soul_tomb", &[intent_hex.as_bytes()]),
-                        terminated_at: now,
-                        current_generation: cur_gen,
-                        current_state: SubjectSoulLifecycleStateV1::Deleted,
-                    });
-                for item in &mut st.terminated_generations {
-                    item.current_generation = cur_gen;
-                    item.current_state = SubjectSoulLifecycleStateV1::Deleted;
-                }
-                st.state = SubjectSoulLifecycleStateV1::Deleted;
-                st.revision = None;
-                st.origin = None;
-                st.provenance = None;
-                st.root = SoulConstitutionalRootV1::default();
-            }
-            SubjectSoulLifecycleActionV1::Reseed {
-                charter,
-                source_asserted_at,
-                ..
-            } => {
-                let SubjectSoulLifecycleAuthorityV1::Destructive {
-                    human_confirmation, ..
-                } = &request.authority
-                else {
-                    return Err(soul_sdk_err(
-                        op,
-                        SubjectSoulLifecycleErrorKey::AuthorityDenied,
-                        SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-                    ));
-                };
-                let core = Box::new(
-                    compile_subject_soul_founding_core(charter, now)
-                        .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?,
-                );
-                let old_gen = st.generation;
-                let next_gen = old_gen + 1;
-                st.terminated_generations
-                    .push(SubjectSoulTerminatedGenerationV1 {
-                        generation: old_gen,
-                        terminal_revision: st.revision,
-                        terminal_material_digest: st.material_digest.take(),
-                        terminal_action: SubjectSoulTerminalActionV1::Reseed,
-                        tombstone_digest: bare_hex_sha256("soul_tomb", &[intent_hex.as_bytes()]),
-                        terminated_at: now,
-                        current_generation: next_gen,
-                        current_state: SubjectSoulLifecycleStateV1::Active,
-                    });
-                for item in &mut st.terminated_generations {
-                    item.current_generation = next_gen;
-                    item.current_state = SubjectSoulLifecycleStateV1::Active;
-                }
-                let core_bytes = bm_core::compact_runtime::json::to_vec(&*core).unwrap_or_default();
-                let mat =
-                    bare_hex_sha256("soul_material_v1", &[&core_bytes, intent_hex.as_bytes()]);
-                st.generation = next_gen;
-                st.state = SubjectSoulLifecycleStateV1::Active;
-                st.revision = Some(1);
-                st.origin = Some(SubjectSoulRevisionOriginV1::HumanFoundingCharter);
-                st.provenance = Some(SubjectSoulRevisionProvenanceV1 {
-                    origin: SubjectSoulRevisionOriginV1::HumanFoundingCharter,
-                    source_authority: SubjectSoulSourceAuthorityV1::ActiveHumanUser,
-                    source_subject_id: human_confirmation.human_subject_id.clone(),
-                    source_asserted_at: *source_asserted_at,
-                    recorded_at: now,
-                    operation_ref: Some(request.operation_id.clone()),
-                    proposal_ref: None,
-                    source_refs: Vec::new(),
-                });
-                st.material_digest = Some(mat);
-                st.root.self_authored_core = Some(core);
-            }
-        }
-        let _ = actor_id;
-        self.commit_soul_lifecycle_mutation(&owner, st, state_before, &intent_hex, now, op)
-    }
-
-    #[inline(never)]
-    fn commit_soul_lifecycle_mutation(
-        &self,
-        owner: &SubjectSoulOwnerV1,
-        mut st: Box<CompactSoulConstitutionalStateV1>,
-        state_before: SubjectSoulLifecycleStateV1,
-        intent_hex: &str,
-        now: u64,
-        op: SubjectSoulSdkOperation,
-    ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
-        st.updated_at = now;
-        st.manifest_digest = bare_hex_sha256(
-            "soul_manifest_v1",
-            &[intent_hex.as_bytes(), &now.to_be_bytes()],
-        );
-        st.head_digest = bare_hex_sha256(
-            "soul_head_v1",
-            &[st.manifest_digest.as_bytes(), &st.generation.to_be_bytes()],
-        );
-        let tx_id = format!(
-            "sha256:{}",
-            bare_hex_sha256("soul_mut_tx", &[intent_hex.as_bytes()])
-        );
-        let key = Self::soul_const_key(owner);
-        let rec =
-            CompactEspStore::put_json_serialized(NS_SOUL_CONST, &key, &*st).map_err(|_| {
-                soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::RepairRequired,
-                    SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-                )
-            })?;
-        let ev_ref = format!("ev-soul-mut-{}", &intent_hex[..16]);
-        let ev = MemoryStoreEvent::new(
-            &ev_ref,
-            MemoryStoreEventKind::MemoryControl,
-            self.config.store.event_scope().clone(),
-            now,
-        )
-        .with_plane(NS_SOUL_CONST)
-        .with_record_key(&key);
-        self.config
-            .store
-            .commit_records(&tx_id, vec![rec], vec![ev])
-            .map_err(|_| {
-                soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::CapacityExceeded,
-                    SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-                )
-            })?;
-        Ok(SubjectSoulMutationReportV1 {
-            outcome: SubjectSoulMutationOutcomeV1::Committed,
-            state_before,
-            state_after: st.state,
-            generation: st.generation,
-            revision: st.revision,
-            head_digest: Some(st.head_digest),
-            transaction_id: Some(tx_id),
-            durable_receipt_ref: Some(format!("mor:{}", &intent_hex[..24])),
-            replayed: false,
-            safe_event_ref: Some(ev_ref),
-        })
-    }
-
-    pub fn relationship_source_pristine_expected_state(
-        &self,
-        relationship_id: &str,
-    ) -> RelationshipSourceSdkResult<RelationshipSourceExpectedStateV1> {
-        self.shared_runtime_budget();
-        let rel = relationship_id.trim();
-        if rel.is_empty() {
-            return Err(RelationshipSourceSdkError {
-                operation: RelationshipSourceSdkOperation::Control,
-                key: RelationshipSourceControlErrorKeyV1::TargetMismatch,
-                disposition: SoulGovernanceSdkErrorDisposition::ContractRejected,
-            });
-        }
-        let key = format!(
-            "rs:{}",
-            &bare_hex_sha256(
-                "rel_src",
-                &[self.config.memory_space_id.as_bytes(), rel.as_bytes()]
-            )[..24]
-        );
-        if self
-            .config
-            .store
-            .get_raw(NS_REL_SRC, &key)
-            .map_err(|_| RelationshipSourceSdkError {
-                operation: RelationshipSourceSdkOperation::Control,
-                key: RelationshipSourceControlErrorKeyV1::RepairRequired,
-                disposition: SoulGovernanceSdkErrorDisposition::RepairRequired,
-            })?
-            .is_some()
-        {
-            return Err(RelationshipSourceSdkError {
-                operation: RelationshipSourceSdkOperation::Control,
-                key: RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                disposition: SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            });
-        }
-        Ok(RelationshipSourceExpectedStateV1::PristineAbsent)
-    }
-
-    pub fn control_relationship_source(
-        &self,
-        intent: RelationshipSourceControlIntentV1,
-    ) -> RelationshipSourceSdkResult<RelationshipSourceControlReportV1> {
-        self.shared_runtime_budget();
-        let op = RelationshipSourceSdkOperation::Control;
-        if !matches!(
-            intent.authority,
-            RelationshipSourceControlAuthorityV1::HumanUser { .. }
-        ) {
-            return Err(RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::AuthorityDenied,
-                disposition: SoulGovernanceSdkErrorDisposition::AuthorityRejected,
-            });
-        }
-        intent
-            .validate_contract()
-            .map_err(|_| RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::InvalidClauseMutation,
-                disposition: SoulGovernanceSdkErrorDisposition::ContractRejected,
-            })?;
-        let key = format!(
-            "rs:{}",
-            &bare_hex_sha256(
-                "rel_src",
-                &[
-                    intent.memory_space_id.as_bytes(),
-                    intent.relationship_id.as_bytes()
-                ]
-            )[..24]
-        );
-        let prior = self
-            .config
-            .store
-            .get_json_boxed::<StoredRelationshipSourceRoot>(NS_REL_SRC, &key)
-            .map_err(|_| RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::RepairRequired,
-                disposition: SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-            })?;
-        let now = self.config.clock.now_secs().max(1);
-        let plan = plan_relationship_source_control(
-            &intent,
-            prior.as_ref().map(|p| &p.source),
-            prior.as_ref().map(|p| &p.manifest),
-            now,
-        )
-        .map_err(|_| RelationshipSourceSdkError {
-            operation: op,
-            key: RelationshipSourceControlErrorKeyV1::RevisionConflict,
-            disposition: SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-        })?;
-        let stored = StoredRelationshipSourceRoot {
-            source: plan.post_source.clone(),
-            manifest: plan.post_manifest.clone(),
-        };
-        let rec =
-            CompactEspStore::put_json_serialized(NS_REL_SRC, &key, &stored).map_err(|_| {
-                RelationshipSourceSdkError {
-                    operation: op,
-                    key: RelationshipSourceControlErrorKeyV1::RepairRequired,
-                    disposition: SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-                }
-            })?;
-        let tx_id = format!("sha256:{}", &plan.intent_digest);
-        self.config
-            .store
-            .commit_records(&tx_id, vec![rec], Vec::new())
-            .map_err(|_| RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::CapacityExceeded,
-                disposition: SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-            })?;
-        Ok(RelationshipSourceControlReportV1 {
-            outcome: RelationshipSourceControlOutcomeV1::Committed,
-            action: plan.action,
-            revision: plan.post_source.revision,
-            state: plan.post_source.state,
-            source_digest: plan.post_source.content_digest,
-            manifest_digest: plan.post_manifest.closure_digest,
-            intent_digest: plan.intent_digest,
-            transaction_id: tx_id,
-            durable_receipt_ref: format!(
-                "mor:{}",
-                &stored.source.content_digest[..24.min(stored.source.content_digest.len())]
-            ),
-            replayed: false,
-            safe_event_ref: format!("ev-rel-{}", stored.source.revision),
-        })
-    }
-
-    pub fn read_relationship_source(
-        &self,
-        request: RelationshipSourceReadRequestV1,
-    ) -> RelationshipSourceSdkResult<RelationshipSourceReadReportV1> {
-        self.shared_runtime_budget();
-        let op = RelationshipSourceSdkOperation::Read;
-        request
-            .validate_contract()
-            .map_err(|_| RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::TargetMismatch,
-                disposition: SoulGovernanceSdkErrorDisposition::ContractRejected,
-            })?;
-        let key = format!(
-            "rs:{}",
-            &bare_hex_sha256(
-                "rel_src",
-                &[
-                    request.memory_space_id.as_bytes(),
-                    request.relationship_id.as_bytes()
-                ]
-            )[..24]
-        );
-        let stored: StoredRelationshipSourceRoot = self
-            .config
-            .store
-            .get_json(NS_REL_SRC, &key)
-            .ok()
-            .flatten()
-            .ok_or(RelationshipSourceSdkError {
-                operation: op,
-                key: RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                disposition: SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            })?;
-        if let RelationshipSourceReadSelectorV1::Exact {
-            revision,
-            ref source_digest,
-        } = request.selector
-        {
-            if stored.source.revision != revision || &stored.source.content_digest != source_digest
-            {
-                return Err(RelationshipSourceSdkError {
-                    operation: op,
-                    key: RelationshipSourceControlErrorKeyV1::RevisionConflict,
-                    disposition: SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-                });
-            }
-        }
-        Ok(RelationshipSourceReadReportV1 {
-            memory_space_id: stored.source.memory_space_id,
-            relationship_id: stored.source.relationship_id,
-            mounted_subject_id: stored.source.mounted_subject_id,
-            counterparty_subject_ids: stored.source.counterparty_subject_ids,
-            selected_revision: stored.source.revision,
-            selected_state: stored.source.state,
-            selected_source_digest: stored.source.content_digest,
-            current_revision: stored.manifest.current_revision,
-            current_state: Some(stored.source.state),
-            current_source_digest: stored.manifest.current_digest,
-            current_manifest_digest: stored.manifest.closure_digest,
-            immutable_read_state_digest: format!(
-                "sha256:{}",
-                self.config
-                    .store
-                    .state_digest()
-                    .map_err(|_| RelationshipSourceSdkError {
-                        operation: op,
-                        key: RelationshipSourceControlErrorKeyV1::RepairRequired,
-                        disposition: SoulGovernanceSdkErrorDisposition::RepairRequired
-                    })?
-            ),
-        })
     }
 }

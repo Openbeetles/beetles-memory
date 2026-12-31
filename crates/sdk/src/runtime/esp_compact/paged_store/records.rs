@@ -166,6 +166,31 @@ impl Pages {
         })
     }
 
+    #[inline(never)]
+    pub(in super::super) fn keys(
+        &self,
+        ns: &str,
+        prefix: &str,
+        byte_limit: usize,
+    ) -> Result<Vec<String>> {
+        let base = address(ns, prefix)?;
+        let cut = base.len() - prefix.len();
+        self.with_root(|root| {
+            let mut out = Vec::new();
+            let mut left = byte_limit;
+            self.scan(root, &base, None, |key, _| {
+                let k = std::str::from_utf8(&key[cut..])
+                    .map_err(|_| corrupt("logical_key_not_utf8"))?;
+                left = left
+                    .checked_sub(k.len() + std::mem::size_of::<String>())
+                    .ok_or_else(|| capacity("page_results_exceed_working_set"))?;
+                out.push(k.to_owned());
+                Ok(true)
+            })?;
+            Ok(out)
+        })
+    }
+
     pub(in super::super) fn state_digest(&self) -> Result<String> {
         self.with_root(|root| Ok(format!("{:x}", Sha256::digest(root.encode()))))
     }

@@ -16,8 +16,14 @@ mod long_term_skill_ops;
 mod paged_store;
 mod projection_recall;
 mod skill_access;
+mod soul_lifecycle;
+#[cfg(test)]
+mod soul_lifecycle_flash_tests;
+#[cfg(test)]
+mod soul_lifecycle_tests;
 mod soul_lineage;
 mod soul_ops;
+mod soul_relationship;
 pub mod store;
 mod transcript_head;
 mod transcript_pages;

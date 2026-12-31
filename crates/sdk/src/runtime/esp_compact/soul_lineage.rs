@@ -33,16 +33,52 @@ struct Sourced<T> {
     value: T,
 }
 
-pub(super) fn inward_key(partition: &FactPartition) -> String {
-    format!("si:{}", partition.digest())
-}
-fn rel_key(partition: &FactPartition, relationship: &str) -> String {
+pub(super) fn soul_subject_prefix(space: &str, subject: &str) -> String {
     format!(
-        "sr:{}",
-        bare_hex_sha256(
-            "compact_soul_relationship_v3",
+        "s:{}:",
+        &bare_hex_sha256(
+            "compact_esp_soul_subject_v37",
+            &[space.as_bytes(), subject.as_bytes()]
+        )[..16]
+    )
+}
+
+fn partition_soul_prefix(partition: &FactPartition) -> String {
+    let mounted = partition.scope().mounted();
+    soul_subject_prefix(&mounted.space_id, &mounted.subject_id)
+}
+
+pub(super) fn inward_key(partition: &FactPartition) -> String {
+    format!(
+        "{}si:{}",
+        partition_soul_prefix(partition),
+        &partition.digest()[..22]
+    )
+}
+
+pub(super) fn rel_key(partition: &FactPartition, relationship: &str) -> String {
+    format!(
+        "{}sr:{}",
+        partition_soul_prefix(partition),
+        &bare_hex_sha256(
+            "compact_soul_relationship_v37",
             &[partition.digest().as_bytes(), relationship.as_bytes()]
-        )
+        )[..22]
+    )
+}
+
+pub(super) fn private_garden_key(partition: &FactPartition, soul_id: &str, path: &str) -> String {
+    format!(
+        "{}pg:{}",
+        partition_soul_prefix(partition),
+        &bare_hex_sha256(
+            "compact_garden_source_v37",
+            &[
+                partition.digest().as_bytes(),
+                soul_id.as_bytes(),
+                path.as_bytes()
+            ]
+        )[..22]
     )
 }
 
@@ -189,17 +225,7 @@ impl MemoryRuntime {
             .and_then(|r| r.soul_source_admission.as_ref())
             .ok_or_else(|| Error::config_code("private_garden", "missing_soul_owner"))?
             .owner;
-        let key = format!(
-            "pg:{}",
-            bare_hex_sha256(
-                "compact_garden_source",
-                &[
-                    partition.digest().as_bytes(),
-                    owner.soul_id.as_bytes(),
-                    path.as_bytes()
-                ]
-            )
-        );
+        let key = private_garden_key(&partition, &owner.soul_id, &path);
         let prior = self
             .config
             .store

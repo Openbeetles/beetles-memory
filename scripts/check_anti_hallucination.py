@@ -419,6 +419,14 @@ def check_no_raw_mor_namespace_bypass(root: Path) -> list[str]:
                 lineno = prod.count("\n", 0, idx) + 1
                 rel = path.relative_to(root).as_posix()
                 errors.append(f"[raw-mor-bypass] {rel}:{lineno} contains forbidden 'store-open-' write")
+            rel = path.relative_to(root).as_posix()
+            if rel.startswith("crates/sdk/src/runtime/esp_compact/"):
+                m = re.search(r'\bformat!\s*\(\s*"mor:', prod)
+                if m:
+                    lineno = prod.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"[raw-mor-bypass] {rel}:{lineno} synthesizes fake MOR receipt via format!(\"mor:\")"
+                    )
     return errors
 
 

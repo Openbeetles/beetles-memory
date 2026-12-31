@@ -360,7 +360,8 @@ impl ProceduralReconciliationTriggerV1 {
                             && identity.memory_space_id() == scope.memory_space_id
                             && match identity.operation_kind() {
                                 MemoryMutationOperationKind::Write => true,
-                                MemoryMutationOperationKind::LongTermControl { .. } => {
+                                MemoryMutationOperationKind::LongTermControl { .. }
+                                | MemoryMutationOperationKind::SoulRevision => {
                                     changes.iter().all(|change| {
                                         change.owner_ref.owner_plane
                                             == crate::memory::GovernedMemoryOwnerPlane::LongTerm
