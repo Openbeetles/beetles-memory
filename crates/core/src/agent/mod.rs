@@ -268,10 +268,6 @@ fn task_step_recent_outcome_fallback(step: &TaskStep) -> Option<&str> {
 
 pub trait ActiveWorkStore: Send + Sync {
     fn get(&self, chat_id: &str) -> Result<Option<ActiveWorkRecord>>;
-    fn set(&self, chat_id: &str, record: &ActiveWorkRecord) -> Result<()>;
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Ok(())
-    }
 }
 
 pub fn load_active_work_for_chat(

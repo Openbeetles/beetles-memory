@@ -125,12 +125,6 @@ pub struct ContinuitySnapshotImportContext<'a> {
     pub long_term_memory_store: &'a dyn LongTermMemoryReadStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
     pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
-    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
-    pub self_authored_core_store: &'a dyn ScopedRecordStore<SelfAuthoredCore>,
-    pub core_revision_ledger_store: &'a dyn ScopedRecordStore<CoreRevisionLedger>,
-    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
-    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
-    pub relationship_portfolio_store: &'a dyn ScopedRecordStore<RelationshipPortfolio>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,12 +133,6 @@ pub struct ContinuitySnapshotImportOutcome {
     #[serde(default)]
     pub manifest: ContinuitySnapshotManifest,
     pub summary_restored: bool,
-    pub self_model_restored: bool,
-    pub self_authored_core_restored: bool,
-    pub core_revision_ledger_restored: bool,
-    pub self_continuity_restored: bool,
-    pub relationship_constitution_restored: bool,
-    pub relationship_portfolio_restored: bool,
     pub execution_state_restored: bool,
     #[serde(default)]
     pub long_term_write_outcome: SharedMemoryWriteOutcome,
@@ -177,12 +165,6 @@ pub struct ContinuitySnapshotSummaryWrite {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContinuitySnapshotImportWriteSet {
     pub summary: Option<ContinuitySnapshotSummaryWrite>,
-    pub self_model: Option<ContinuitySnapshotPlannedWrite<SelfModel>>,
-    pub self_authored_core: Option<ContinuitySnapshotPlannedWrite<SelfAuthoredCore>>,
-    pub core_revision_ledger: Option<ContinuitySnapshotPlannedWrite<CoreRevisionLedger>>,
-    pub self_continuity: Option<ContinuitySnapshotPlannedWrite<SelfContinuity>>,
-    pub relationship_constitution: Option<ContinuitySnapshotPlannedWrite<RelationshipConstitution>>,
-    pub relationship_portfolio: Option<ContinuitySnapshotPlannedWrite<RelationshipPortfolio>>,
     pub execution_state: Option<ContinuitySnapshotPlannedWrite<ExecutionState>>,
 }
 
@@ -256,36 +238,6 @@ pub fn coalesce_continuity_snapshot_import_plans(plans: &mut [ContinuitySnapshot
         }
     }
 
-    retain_newest!(
-        self_model,
-        self_model_restored,
-        |write: &ContinuitySnapshotPlannedWrite<SelfModel>| write.next.updated_at
-    );
-    retain_newest!(
-        self_authored_core,
-        self_authored_core_restored,
-        |write: &ContinuitySnapshotPlannedWrite<SelfAuthoredCore>| write.next.updated_at
-    );
-    retain_newest!(
-        core_revision_ledger,
-        core_revision_ledger_restored,
-        |write: &ContinuitySnapshotPlannedWrite<CoreRevisionLedger>| write.next.updated_at
-    );
-    retain_newest!(
-        self_continuity,
-        self_continuity_restored,
-        |write: &ContinuitySnapshotPlannedWrite<SelfContinuity>| write.next.updated_at
-    );
-    retain_newest!(
-        relationship_constitution,
-        relationship_constitution_restored,
-        |write: &ContinuitySnapshotPlannedWrite<RelationshipConstitution>| write.next.updated_at
-    );
-    retain_newest!(
-        relationship_portfolio,
-        relationship_portfolio_restored,
-        |write: &ContinuitySnapshotPlannedWrite<RelationshipPortfolio>| write.next.updated_at
-    );
     retain_newest!(
         execution_state,
         execution_state_restored,
@@ -379,7 +331,6 @@ pub fn plan_continuity_snapshot_import(
 ) -> Result<ContinuitySnapshotImportPlan> {
     validate_snapshot_scope_binding(snapshot, target_chat_id, &governance_context)?;
     let manifest = snapshot_manifest(snapshot);
-    let target_subject_id = snapshot.subject_id.as_str();
     let selected = select_import_long_term_memory(snapshot, target_chat_id, mode);
     let drafts = selected
         .iter()
@@ -473,194 +424,6 @@ pub fn plan_continuity_snapshot_import(
             "session_summary",
             "skipped",
             "snapshot did not include a non-empty summary",
-        ));
-    }
-    if let Some(self_model) = snapshot.self_model.as_ref() {
-        let observed = ctx.self_model_store.get(target_subject_id)?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= self_model.updated_at);
-        if should_restore {
-            writes.self_model = Some(ContinuitySnapshotPlannedWrite {
-                key: target_subject_id.to_string(),
-                observed,
-                next: self_model.clone(),
-            });
-            outcome.self_model_restored = true;
-            outcome.decisions.push(import_decision(
-                "self_model",
-                "restored",
-                "snapshot self_model is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "self_model",
-                "skipped",
-                "local self_model is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "self_model",
-            "skipped",
-            "snapshot did not include self_model",
-        ));
-    }
-    if let Some(self_authored_core) = snapshot.self_authored_core.as_ref() {
-        let observed = ctx.self_authored_core_store.get(target_subject_id)?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= self_authored_core.updated_at);
-        if should_restore {
-            writes.self_authored_core = Some(ContinuitySnapshotPlannedWrite {
-                key: target_subject_id.to_string(),
-                observed,
-                next: self_authored_core.clone(),
-            });
-            outcome.self_authored_core_restored = true;
-            outcome.decisions.push(import_decision(
-                "self_authored_core",
-                "restored",
-                "snapshot self_authored_core is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "self_authored_core",
-                "skipped",
-                "local self_authored_core is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "self_authored_core",
-            "skipped",
-            "snapshot did not include self_authored_core",
-        ));
-    }
-    if let Some(core_revision_ledger) = snapshot.core_revision_ledger.as_ref() {
-        let observed = ctx.core_revision_ledger_store.get(target_subject_id)?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= core_revision_ledger.updated_at);
-        if should_restore {
-            writes.core_revision_ledger = Some(ContinuitySnapshotPlannedWrite {
-                key: target_subject_id.to_string(),
-                observed,
-                next: core_revision_ledger.clone(),
-            });
-            outcome.core_revision_ledger_restored = true;
-            outcome.decisions.push(import_decision(
-                "core_revision_ledger",
-                "restored",
-                "snapshot core revision ledger is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "core_revision_ledger",
-                "skipped",
-                "local core revision ledger is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "core_revision_ledger",
-            "skipped",
-            "snapshot did not include core revision ledger",
-        ));
-    }
-    if let Some(self_continuity) = snapshot.self_continuity.as_ref() {
-        let observed = ctx.self_continuity_store.get(target_subject_id)?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= self_continuity.updated_at);
-        if should_restore {
-            writes.self_continuity = Some(ContinuitySnapshotPlannedWrite {
-                key: target_subject_id.to_string(),
-                observed,
-                next: self_continuity.clone(),
-            });
-            outcome.self_continuity_restored = true;
-            outcome.decisions.push(import_decision(
-                "self_continuity",
-                "restored",
-                "snapshot self_continuity is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "self_continuity",
-                "skipped",
-                "local self_continuity is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "self_continuity",
-            "skipped",
-            "snapshot did not include self_continuity",
-        ));
-    }
-    if let Some(relationship_constitution) = snapshot.relationship_constitution.as_ref() {
-        let observed = ctx
-            .relationship_constitution_store
-            .get(relationship_constitution.scope_id.as_str())?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= relationship_constitution.updated_at);
-        if should_restore {
-            writes.relationship_constitution = Some(ContinuitySnapshotPlannedWrite {
-                key: relationship_constitution.scope_id.clone(),
-                observed,
-                next: relationship_constitution.clone(),
-            });
-            outcome.relationship_constitution_restored = true;
-            outcome.decisions.push(import_decision(
-                "relationship_constitution",
-                "restored",
-                "snapshot relationship constitution is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "relationship_constitution",
-                "skipped",
-                "local relationship constitution is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "relationship_constitution",
-            "skipped",
-            "snapshot did not include relationship constitution",
-        ));
-    }
-    if let Some(relationship_portfolio) = snapshot.relationship_portfolio.as_ref() {
-        let observed = ctx.relationship_portfolio_store.get(target_subject_id)?;
-        let should_restore = observed
-            .as_ref()
-            .is_none_or(|existing| existing.updated_at <= relationship_portfolio.updated_at);
-        if should_restore {
-            writes.relationship_portfolio = Some(ContinuitySnapshotPlannedWrite {
-                key: target_subject_id.to_string(),
-                observed,
-                next: relationship_portfolio.clone(),
-            });
-            outcome.relationship_portfolio_restored = true;
-            outcome.decisions.push(import_decision(
-                "relationship_portfolio",
-                "restored",
-                "snapshot relationship portfolio is newer than local state or local state was missing",
-            ));
-        } else {
-            outcome.decisions.push(import_decision(
-                "relationship_portfolio",
-                "skipped",
-                "local relationship portfolio is newer than the snapshot",
-            ));
-        }
-    } else {
-        outcome.decisions.push(import_decision(
-            "relationship_portfolio",
-            "skipped",
-            "snapshot did not include relationship portfolio",
         ));
     }
     if matches!(mode, ContinuitySnapshotImportMode::FullRestore) {
@@ -772,12 +535,6 @@ pub(crate) fn import_continuity_snapshot(
             long_term_memory_store: ctx.long_term_memory_store,
             session_summary_store: ctx.session_summary_store,
             execution_state_store: ctx.execution_state_store,
-            self_model_store: ctx.self_model_store,
-            self_authored_core_store: ctx.self_authored_core_store,
-            core_revision_ledger_store: ctx.core_revision_ledger_store,
-            self_continuity_store: ctx.self_continuity_store,
-            relationship_constitution_store: ctx.relationship_constitution_store,
-            relationship_portfolio_store: ctx.relationship_portfolio_store,
         },
         target_chat_id,
         snapshot,
@@ -796,23 +553,9 @@ pub(crate) fn import_continuity_snapshot(
     // Legacy `session_summary` namespace is retired in Store v32 (compaction checkpoints are
     // locally derived and never imported across stores); skip legacy summary writes cleanly.
     let _ = &plan.writes.summary;
-    macro_rules! apply_write {
-        ($field:ident, $store:expr) => {
-            if let Some(write) = plan.writes.$field.as_ref() {
-                $store.set(&write.key, &write.next)?;
-            }
-        };
+    if let Some(write) = plan.writes.execution_state.as_ref() {
+        ctx.execution_state_store.set(&write.key, &write.next)?;
     }
-    apply_write!(self_model, ctx.self_model_store);
-    apply_write!(self_authored_core, ctx.self_authored_core_store);
-    apply_write!(core_revision_ledger, ctx.core_revision_ledger_store);
-    apply_write!(self_continuity, ctx.self_continuity_store);
-    apply_write!(
-        relationship_constitution,
-        ctx.relationship_constitution_store
-    );
-    apply_write!(relationship_portfolio, ctx.relationship_portfolio_store);
-    apply_write!(execution_state, ctx.execution_state_store);
     Ok(plan.outcome)
 }
 

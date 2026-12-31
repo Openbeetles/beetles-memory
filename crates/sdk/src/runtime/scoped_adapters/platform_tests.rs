@@ -9,27 +9,22 @@ use bm_core::memory::authorization::SubjectAuthorityRoot;
 use bm_core::memory::{
     long_term_version_head_key, long_term_version_material_key,
     long_term_version_scope_manifest_key, plan_long_term_memory_upsert,
-    scoped_long_term_control_storage_key, AutonomyStrategy, CanonicalTurnDelta,
-    ContinuityCapsuleDraft, ContinuityCapsuleKind, ContinuityCapsuleScopeKind,
-    ContinuityCapsuleStore, ConversationKey, ConversationScope, ConversationTranscriptStore,
-    CoreRevisionLedger, DerivedMemoryPlane, DerivedMemoryRef, ExecutionState, FeltSignificance,
-    HostRefVisibility, IngressKind, InnerConflict, InnerLife, LongTermControlOperation,
+    scoped_long_term_control_storage_key, CanonicalTurnDelta, ContinuityCapsuleDraft,
+    ContinuityCapsuleKind, ContinuityCapsuleScopeKind, ContinuityCapsuleStore, ConversationKey,
+    ConversationScope, ConversationTranscriptStore, DerivedMemoryPlane, DerivedMemoryRef,
+    ExecutionState, HostRefVisibility, IngressKind, LongTermControlOperation,
     LongTermMemoryControlReadStore, LongTermMemoryDraft, LongTermMemoryEntryPlan,
     LongTermMemoryExtractionState, LongTermMemoryHeadManifest, LongTermMemoryKind,
     LongTermMemoryProvenance, LongTermMemoryReadStore, LongTermMemoryRetainedRevisionDigest,
     LongTermMemoryTombstone, LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
     LongTermMemoryVersionScopeManifest, LongTermTombstoneScope, MemoryEvidenceAuthority,
     MemoryPrivacyClass, MemorySubjectVisibilityPolicy, MemoryTurnDeliveryStatus,
-    MemoryTurnProtocol, MemoryTurnSource, MentalPrivacyState, OuterVoice, PrivateDocWorkspace,
-    PrivateGardenStore, RelationshipConstitution, RelationshipPortfolio, RelationshipTopology,
-    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionSummaryStore,
-    SubjectDescriptor, SubjectRegistry, TemperamentContinuity, TranscriptAppendIntent,
-    TranscriptAssistantMessage, TranscriptAttrEnvelope, TranscriptAttrGovernance,
-    TranscriptAttrRedactionPolicy, TranscriptAttrScope, TranscriptAttrSource,
-    TranscriptAttrSourceKind, TranscriptAttrTarget, TranscriptAttrValueKind,
+    MemoryTurnProtocol, MemoryTurnSource, SessionSummaryStore, SubjectDescriptor, SubjectRegistry,
+    TranscriptAppendIntent, TranscriptAssistantMessage, TranscriptAttrEnvelope,
+    TranscriptAttrGovernance, TranscriptAttrRedactionPolicy, TranscriptAttrScope,
+    TranscriptAttrSource, TranscriptAttrSourceKind, TranscriptAttrTarget, TranscriptAttrValueKind,
     TranscriptConversationAlias, TranscriptEvidenceRef, TranscriptInputMessage,
-    TranscriptTurnRecord, TurnContinuityEvidence, TurnContinuityEvidenceStore, TurnLedger,
-    TurnLedgerStore, WorldSense, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+    TranscriptTurnRecord, WorldSense, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
     LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
 };
 use bm_core::platform::Platform;
@@ -451,8 +446,7 @@ fn continuity_capsules_and_task_stores_maintain_recall_indexes_and_bridges() {
         1
     );
     let active_work = ActiveWorkStore::get(&p, "chat-1").unwrap().unwrap();
-    assert!(ActiveWorkStore::set(&p, "chat-1", &active_work).is_err());
-    assert!(ActiveWorkStore::clear(&p, "chat-1").is_err());
+    assert_eq!(active_work.title, "Verify Storage");
 
     // Move run to chat-2 -> old chat-1 index cleared, chat-2 populated
     run_rec.run.source_chat_id = "chat-2".into();
@@ -567,74 +561,8 @@ fn continuity_capsules_and_task_stores_maintain_recall_indexes_and_bridges() {
 }
 
 #[test]
-fn all_19_sealed_and_retired_traits_fail_closed() {
+fn retired_task_and_session_summary_bridges_fail_closed() {
     let p = open_in_memory_platform();
-
-    fn assert_sealed_soul_store<T>(p: &ScopedStoragePlatform)
-    where
-        T: Default + PartialEq + std::fmt::Debug,
-        ScopedStoragePlatform: ScopedRecordStore<T>,
-    {
-        assert_eq!(ScopedRecordStore::<T>::get(p, "k").unwrap(), None);
-        let set_err = ScopedRecordStore::<T>::set(p, "k", &T::default()).unwrap_err();
-        assert!(set_err.to_string().contains("verified_soul_view_required"));
-        let clear_err = ScopedRecordStore::<T>::clear(p, "k").unwrap_err();
-        assert!(clear_err
-            .to_string()
-            .contains("verified_soul_view_required"));
-    }
-
-    // 14 sealed Soul ScopedRecordStore<T> layers
-    assert_sealed_soul_store::<SelfModel>(&p);
-    assert_sealed_soul_store::<SelfAuthoredCore>(&p);
-    assert_sealed_soul_store::<CoreRevisionLedger>(&p);
-    assert_sealed_soul_store::<SelfContinuity>(&p);
-    assert_sealed_soul_store::<RelationshipPortfolio>(&p);
-    assert_sealed_soul_store::<RelationshipTopology>(&p);
-    assert_sealed_soul_store::<OuterVoice>(&p);
-    assert_sealed_soul_store::<AutonomyStrategy>(&p);
-    assert_sealed_soul_store::<InnerLife>(&p);
-    assert_sealed_soul_store::<FeltSignificance>(&p);
-    assert_sealed_soul_store::<TemperamentContinuity>(&p);
-    assert_sealed_soul_store::<InnerConflict>(&p);
-    assert_sealed_soul_store::<MentalPrivacyState>(&p);
-    assert_sealed_soul_store::<PrivateDocWorkspace>(&p);
-
-    // Retired RelationshipConstitution layer
-    assert_eq!(
-        ScopedRecordStore::<RelationshipConstitution>::get(&p, "k").unwrap(),
-        None
-    );
-    let rc_set_err = ScopedRecordStore::<RelationshipConstitution>::set(
-        &p,
-        "k",
-        &RelationshipConstitution::default(),
-    )
-    .unwrap_err();
-    assert!(rc_set_err
-        .to_string()
-        .contains("relationship_source_constitutions"));
-    let rc_clear_err = ScopedRecordStore::<RelationshipConstitution>::clear(&p, "k").unwrap_err();
-    assert!(rc_clear_err
-        .to_string()
-        .contains("relationship_source_constitutions"));
-
-    // PrivateGardenStore: all 5 methods fail closed
-    assert!(PrivateGardenStore::list(&p, "subject:a", 10).is_err());
-    assert!(PrivateGardenStore::read(&p, "subject:a", "a.md").is_err());
-    assert!(PrivateGardenStore::write(&p, "subject:a", "a.md", "hi", 1).is_err());
-    assert!(PrivateGardenStore::move_doc(&p, "subject:a", "a.md", "b.md", 1).is_err());
-    assert!(PrivateGardenStore::delete(&p, "subject:a", "a.md").is_err());
-
-    // TurnContinuityEvidenceStore
-    assert!(TurnContinuityEvidenceStore::list_recent(&p, "chat-1", 5)
-        .unwrap()
-        .is_empty());
-    assert!(
-        TurnContinuityEvidenceStore::append(&p, "chat-1", &TurnContinuityEvidence::default())
-            .is_err()
-    );
-    assert!(TurnContinuityEvidenceStore::clear(&p, "chat-1").is_err());
 
     // TaskStore
     assert!(TaskStore::list(&p, "cli", "chat-1", TaskQuery::default())
@@ -660,9 +588,7 @@ fn all_19_sealed_and_retired_traits_fail_closed() {
     assert!(TaskStore::delete(&p, "cli", "chat-1", "t1").is_err());
     assert!(TaskStore::mark_due_notified(&p, &task, 2).is_err());
 
-    // TurnLedgerStore & SessionSummaryStore direct writes fail closed
-    assert!(TurnLedgerStore::set(&p, "chat-1", &TurnLedger::default()).is_err());
-    assert!(TurnLedgerStore::clear(&p, "chat-1").is_err());
+    // SessionSummaryStore direct writes fail closed
     assert!(SessionSummaryStore::set(&p, "chat-1", "s").is_err());
     assert!(SessionSummaryStore::set_with_count(&p, "chat-1", "s", 1).is_err());
 

@@ -240,14 +240,6 @@ mod tests {
             Ok(None)
         }
 
-        fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-            Ok(())
-        }
-
-        fn clear(&self, _chat_id: &str) -> Result<()> {
-            Ok(())
-        }
-
         fn list_recent(&self, _chat_id: &str, limit: usize) -> Result<Vec<TurnLedger>> {
             let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner()).clone();
             items.truncate(limit);

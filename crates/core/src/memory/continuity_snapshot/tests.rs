@@ -387,12 +387,6 @@ fn import_planning_rejects_cross_subject_snapshot_before_store_reads() {
             long_term_memory_store: &long_term_store,
             session_summary_store: &summary_store,
             execution_state_store: &StubExecutionStateStore::default(),
-            self_model_store: &StubSelfModelStore::default(),
-            self_authored_core_store: &StubSelfAuthoredCoreStore::default(),
-            core_revision_ledger_store: &StubCoreRevisionLedgerStore::default(),
-            self_continuity_store: &StubSelfContinuityStore::default(),
-            relationship_constitution_store: &StubRelationshipConstitutionStore::default(),
-            relationship_portfolio_store: &StubRelationshipPortfolioStore::default(),
         },
         "chat-old",
         &snapshot,
@@ -452,12 +446,6 @@ fn import_planning_rejects_cross_memory_space_before_store_reads() {
             long_term_memory_store: &long_term_store,
             session_summary_store: &summary_store,
             execution_state_store: &StubExecutionStateStore::default(),
-            self_model_store: &StubSelfModelStore::default(),
-            self_authored_core_store: &StubSelfAuthoredCoreStore::default(),
-            core_revision_ledger_store: &StubCoreRevisionLedgerStore::default(),
-            self_continuity_store: &StubSelfContinuityStore::default(),
-            relationship_constitution_store: &StubRelationshipConstitutionStore::default(),
-            relationship_portfolio_store: &StubRelationshipPortfolioStore::default(),
         },
         "chat-a",
         &snapshot,
@@ -517,12 +505,6 @@ fn import_planning_rejects_cross_chat_scope_before_store_reads() {
             long_term_memory_store: &long_term_store,
             session_summary_store: &summary_store,
             execution_state_store: &StubExecutionStateStore::default(),
-            self_model_store: &StubSelfModelStore::default(),
-            self_authored_core_store: &StubSelfAuthoredCoreStore::default(),
-            core_revision_ledger_store: &StubCoreRevisionLedgerStore::default(),
-            self_continuity_store: &StubSelfContinuityStore::default(),
-            relationship_constitution_store: &StubRelationshipConstitutionStore::default(),
-            relationship_portfolio_store: &StubRelationshipPortfolioStore::default(),
         },
         "chat-target",
         &snapshot,
@@ -601,12 +583,6 @@ fn recovery_export_rejects_noncanonical_subject_before_store_reads() {
 fn full_restore_import_restores_execution_state() {
     let store = StubLongTermMemoryStore::default();
     let execution_state_store = StubExecutionStateStore::default();
-    let self_model_store = StubSelfModelStore::default();
-    let self_authored_core_store = StubSelfAuthoredCoreStore::default();
-    let core_revision_ledger_store = StubCoreRevisionLedgerStore::default();
-    let self_continuity_store = StubSelfContinuityStore::default();
-    let relationship_constitution_store = StubRelationshipConstitutionStore::default();
-    let relationship_portfolio_store = StubRelationshipPortfolioStore::default();
     let relationship_scope_id =
         crate::memory::relationship_scope_id(TEST_SUBJECT_ID, "chat_channel", "chat-1");
     let snapshot = ContinuitySnapshot {
@@ -728,12 +704,6 @@ fn full_restore_import_restores_execution_state() {
             long_term_memory_store: &store,
             session_summary_store: &StubSummaryStore::default(),
             execution_state_store: &execution_state_store,
-            self_model_store: &self_model_store,
-            self_authored_core_store: &self_authored_core_store,
-            core_revision_ledger_store: &core_revision_ledger_store,
-            self_continuity_store: &self_continuity_store,
-            relationship_constitution_store: &relationship_constitution_store,
-            relationship_portfolio_store: &relationship_portfolio_store,
         },
         &store,
         "chat-1",
@@ -742,13 +712,15 @@ fn full_restore_import_restores_execution_state() {
     )
     .unwrap();
     assert_eq!(outcome.long_term_imported, 1);
-    assert!(outcome.self_model_restored);
-    assert!(outcome.self_authored_core_restored);
-    assert!(outcome.core_revision_ledger_restored);
-    assert!(outcome.self_continuity_restored);
-    assert!(outcome.relationship_constitution_restored);
-    assert!(outcome.relationship_portfolio_restored);
     assert!(outcome.execution_state_restored);
+    assert_eq!(
+        execution_state_store
+            .get("chat-1")
+            .unwrap()
+            .expect("execution state restored")
+            .goal,
+        "finish migration"
+    );
     assert_eq!(
         outcome.long_term_write_outcome.source,
         SharedMemoryWriteSource::SnapshotImport
@@ -764,12 +736,6 @@ fn full_restore_import_restores_summary_text() {
             long_term_memory_store: &long_term_store,
             session_summary_store: &summary_store,
             execution_state_store: &StubExecutionStateStore::default(),
-            self_model_store: &StubSelfModelStore::default(),
-            self_authored_core_store: &StubSelfAuthoredCoreStore::default(),
-            core_revision_ledger_store: &StubCoreRevisionLedgerStore::default(),
-            self_continuity_store: &StubSelfContinuityStore::default(),
-            relationship_constitution_store: &StubRelationshipConstitutionStore::default(),
-            relationship_portfolio_store: &StubRelationshipPortfolioStore::default(),
         },
         &long_term_store,
         "chat-new",
@@ -813,12 +779,6 @@ fn full_restore_import_does_not_override_newer_local_summary() {
             long_term_memory_store: &long_term_store,
             session_summary_store: &summary_store,
             execution_state_store: &StubExecutionStateStore::default(),
-            self_model_store: &StubSelfModelStore::default(),
-            self_authored_core_store: &StubSelfAuthoredCoreStore::default(),
-            core_revision_ledger_store: &StubCoreRevisionLedgerStore::default(),
-            self_continuity_store: &StubSelfContinuityStore::default(),
-            relationship_constitution_store: &StubRelationshipConstitutionStore::default(),
-            relationship_portfolio_store: &StubRelationshipPortfolioStore::default(),
         },
         &long_term_store,
         "chat-new",

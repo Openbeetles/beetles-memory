@@ -352,6 +352,13 @@ impl SkillStorage for StubSkillStorage {
     }
 }
 
+impl StubTurnLedgerStore {
+    fn set(&self, _chat_id: &str, ledger: &TurnLedger) -> Result<()> {
+        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = Some(ledger.clone());
+        Ok(())
+    }
+}
+
 impl TurnLedgerStore for StubTurnLedgerStore {
     fn get(&self, _chat_id: &str) -> Result<Option<TurnLedger>> {
         Ok(self
@@ -359,16 +366,6 @@ impl TurnLedgerStore for StubTurnLedgerStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone())
-    }
-
-    fn set(&self, _chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = Some(ledger.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
     }
 }
 
@@ -379,16 +376,6 @@ impl TurnLedgerStore for CountingTurnLedgerStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone())
-    }
-
-    fn set(&self, _chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = Some(ledger.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
     }
 
     fn list_recent(&self, _chat_id: &str, _limit: usize) -> Result<Vec<TurnLedger>> {
@@ -403,14 +390,6 @@ impl TurnLedgerStore for ErrorTurnLedgerStore {
             "turn_ledger_read",
             "ledger unreadable",
         ))
-    }
-
-    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Ok(())
     }
 
     fn list_recent(&self, _chat_id: &str, _limit: usize) -> Result<Vec<TurnLedger>> {
@@ -530,16 +509,6 @@ impl ActiveWorkStore for StubActiveWorkStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone())
-    }
-
-    fn set(&self, _chat_id: &str, record: &ActiveWorkRecord) -> Result<()> {
-        *self.record.lock().unwrap_or_else(|e| e.into_inner()) = Some(record.clone());
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        *self.record.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        Ok(())
     }
 }
 

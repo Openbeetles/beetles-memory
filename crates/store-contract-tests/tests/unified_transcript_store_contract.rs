@@ -1287,8 +1287,6 @@ fn private_non_visual_archive_carries_transcript_blobs_and_excludes_open_turns()
 
 #[test]
 fn v32_rejects_all_seven_retired_legacy_namespaces_on_in_memory_and_sqlite() {
-    use bm_core::agent::{ActiveWorkKind, ActiveWorkRecord, ForegroundWorkStatus};
-    use bm_core::memory::{TurnContinuityEvidence, TurnLedger, TurnLedgerStatus};
     use bm_core::platform::Platform;
     use bm_core::task::{TaskItem, TaskStatus};
     use bm_sdk::nonproduction_replay_harness::{ReplayGovernedBatch, ReplayGovernedMutation};
@@ -1360,40 +1358,6 @@ fn v32_rejects_all_seven_retired_legacy_namespaces_on_in_memory_and_sqlite() {
     assert!(mem_platform
         .session_summary_store()
         .set("chat-a", "legacy summary")
-        .is_err());
-    assert!(mem_platform
-        .turn_ledger_store()
-        .set(
-            "chat-a",
-            &TurnLedger {
-                req_id: "req-1".into(),
-                status: TurnLedgerStatus::Answered,
-                ..TurnLedger::default()
-            }
-        )
-        .is_err());
-    assert!(mem_platform
-        .active_work_store()
-        .set(
-            "chat-a",
-            &ActiveWorkRecord {
-                kind: ActiveWorkKind::TaskExecution,
-                title: "legacy".into(),
-                status: ForegroundWorkStatus::Running,
-                continuity_open: true,
-                blocks_background_llm: true,
-                progress_summary: "step".into(),
-                blocker: String::new(),
-                next_action: String::new(),
-                recent_outcome: String::new(),
-                active_artifact_refs: Vec::new(),
-                updated_at: 100,
-            }
-        )
-        .is_err());
-    assert!(mem_platform
-        .turn_continuity_evidence_store()
-        .append("chat-a", &TurnContinuityEvidence::default())
         .is_err());
     assert!(mem_platform
         .task_store()

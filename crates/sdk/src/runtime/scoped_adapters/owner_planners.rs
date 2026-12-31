@@ -358,27 +358,16 @@ impl ScopedStoragePlatform {
     ) -> Result<(Vec<Mutation>, Vec<Precondition>)> {
         let mut mutations = Vec::new();
         let mut preconditions = Vec::new();
-        macro_rules! push_write {
-            ($field:ident, $namespace:literal) => {
-                if let Some(write) = plan.writes.$field.as_ref() {
-                    push_continuity_write(
-                        &mut mutations,
-                        &mut preconditions,
-                        $namespace,
-                        &write.key,
-                        write.observed.as_ref(),
-                        &write.next,
-                    )?;
-                }
-            };
+        if let Some(write) = plan.writes.execution_state.as_ref() {
+            push_continuity_write(
+                &mut mutations,
+                &mut preconditions,
+                "execution_state",
+                &write.key,
+                write.observed.as_ref(),
+                &write.next,
+            )?;
         }
-        push_write!(self_model, "self_model");
-        push_write!(self_authored_core, "self_authored_core");
-        push_write!(core_revision_ledger, "core_revision_ledger");
-        push_write!(self_continuity, "self_continuity");
-        push_write!(relationship_constitution, "relationship_constitution");
-        push_write!(relationship_portfolio, "relationship_portfolio");
-        push_write!(execution_state, "execution_state");
         Ok((mutations, preconditions))
     }
 

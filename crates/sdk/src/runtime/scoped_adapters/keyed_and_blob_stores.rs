@@ -1,14 +1,9 @@
-//! Scoped adapters for active keyed/blob stores and all 19 sealed/retired fail-closed
-//! `bm_core` store traits over `MemoryStorage`.
+//! Scoped adapters for active keyed/blob stores over `MemoryStorage`.
 
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
-    AutonomyStrategy, CoreRevisionLedger, ExecutionState, FeltSignificance, InnerConflict,
-    InnerLife, LongTermMemoryExtractionState, MemoryStore, MentalPrivacyState, OuterVoice,
-    PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord, PrivateGardenStore,
-    RelationshipConstitution, RelationshipPortfolio, RelationshipTopology, RemindAtStore,
-    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, TemperamentContinuity,
-    TurnContinuityEvidence, TurnContinuityEvidenceStore, WorldSense,
+    ExecutionState, LongTermMemoryExtractionState, MemoryStore, RemindAtStore, ScopedRecordStore,
+    WorldSense,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 use bm_core::memory::{SessionMessage, SessionStore};
@@ -213,190 +208,31 @@ impl MemoryStore for ScopedStoragePlatform {
     }
 }
 
-enum PlatformScopedRecordPolicy {
-    DirectJson(&'static str),
-    SealedSoulView(&'static str),
-    RetiredNamespace {
-        stage: &'static str,
-        message: &'static str,
-    },
-}
-
 trait PlatformScopedRecord: Serialize + DeserializeOwned {
-    const POLICY: PlatformScopedRecordPolicy;
+    const NAMESPACE: &'static str;
 }
 
 impl PlatformScopedRecord for ExecutionState {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::DirectJson("execution_state");
+    const NAMESPACE: &'static str = "execution_state";
 }
 impl PlatformScopedRecord for LongTermMemoryExtractionState {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::DirectJson("long_term_extraction_state");
+    const NAMESPACE: &'static str = "long_term_extraction_state";
 }
 impl PlatformScopedRecord for WorldSense {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::DirectJson("world_sense");
-}
-impl PlatformScopedRecord for SelfModel {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("self_model");
-}
-impl PlatformScopedRecord for SelfAuthoredCore {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("self_authored_core");
-}
-impl PlatformScopedRecord for CoreRevisionLedger {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("core_revision_ledger");
-}
-impl PlatformScopedRecord for SelfContinuity {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("self_continuity");
-}
-impl PlatformScopedRecord for RelationshipPortfolio {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("relationship_portfolio");
-}
-impl PlatformScopedRecord for RelationshipTopology {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("relationship_topology");
-}
-impl PlatformScopedRecord for OuterVoice {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("outer_voice");
-}
-impl PlatformScopedRecord for AutonomyStrategy {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("autonomy_strategy");
-}
-impl PlatformScopedRecord for InnerLife {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("inner_life");
-}
-impl PlatformScopedRecord for FeltSignificance {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("felt_significance");
-}
-impl PlatformScopedRecord for TemperamentContinuity {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("temperament_continuity");
-}
-impl PlatformScopedRecord for InnerConflict {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("inner_conflict");
-}
-impl PlatformScopedRecord for MentalPrivacyState {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("mental_privacy");
-}
-impl PlatformScopedRecord for PrivateDocWorkspace {
-    const POLICY: PlatformScopedRecordPolicy =
-        PlatformScopedRecordPolicy::SealedSoulView("private_doc");
-}
-impl PlatformScopedRecord for RelationshipConstitution {
-    const POLICY: PlatformScopedRecordPolicy = PlatformScopedRecordPolicy::RetiredNamespace {
-        stage: "relationship_constitution",
-        message: "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
-    };
+    const NAMESPACE: &'static str = "world_sense";
 }
 
 impl<T: PlatformScopedRecord> ScopedRecordStore<T> for ScopedStoragePlatform {
     fn get(&self, key: &str) -> Result<Option<T>> {
-        match T::POLICY {
-            PlatformScopedRecordPolicy::DirectJson(namespace) => self.json_get(namespace, key),
-            PlatformScopedRecordPolicy::SealedSoulView(_)
-            | PlatformScopedRecordPolicy::RetiredNamespace { .. } => Ok(None),
-        }
+        self.json_get(T::NAMESPACE, key)
     }
 
     fn set(&self, key: &str, value: &T) -> Result<()> {
-        match T::POLICY {
-            PlatformScopedRecordPolicy::DirectJson(namespace) => {
-                self.json_put(namespace, key, value)
-            }
-            PlatformScopedRecordPolicy::SealedSoulView(namespace) => {
-                Err(Error::config_code(namespace, "verified_soul_view_required"))
-            }
-            PlatformScopedRecordPolicy::RetiredNamespace { stage, message } => {
-                Err(Error::config(stage, message))
-            }
-        }
+        self.json_put(T::NAMESPACE, key, value)
     }
 
     fn clear(&self, key: &str) -> Result<()> {
-        match T::POLICY {
-            PlatformScopedRecordPolicy::DirectJson(namespace) => {
-                self.json_delete(namespace, key).map(|_| ())
-            }
-            PlatformScopedRecordPolicy::SealedSoulView(namespace) => {
-                Err(Error::config_code(namespace, "verified_soul_view_required"))
-            }
-            PlatformScopedRecordPolicy::RetiredNamespace { stage, message } => {
-                Err(Error::config(stage, message))
-            }
-        }
-    }
-}
-
-fn missing_garden_authority<T>() -> Result<T> {
-    Err(Error::config_code(
-        "private_garden",
-        "verified_soul_view_required",
-    ))
-}
-
-impl PrivateGardenStore for ScopedStoragePlatform {
-    fn list(&self, _subject: &str, _limit: usize) -> Result<Vec<PrivateGardenDocRecord>> {
-        missing_garden_authority()
-    }
-
-    fn read(&self, _subject: &str, _path: &str) -> Result<Option<PrivateGardenDoc>> {
-        missing_garden_authority()
-    }
-
-    fn write(
-        &self,
-        _subject: &str,
-        _path: &str,
-        _content: &str,
-        _now: u64,
-    ) -> Result<PrivateGardenDocRecord> {
-        missing_garden_authority()
-    }
-
-    fn move_doc(
-        &self,
-        _subject: &str,
-        _from: &str,
-        _to: &str,
-        _now: u64,
-    ) -> Result<Option<PrivateGardenDocRecord>> {
-        missing_garden_authority()
-    }
-
-    fn delete(&self, _subject: &str, _path: &str) -> Result<bool> {
-        missing_garden_authority()
-    }
-}
-
-impl TurnContinuityEvidenceStore for ScopedStoragePlatform {
-    fn append(&self, _chat_id: &str, _evidence: &TurnContinuityEvidence) -> Result<()> {
-        Err(Error::config(
-            "turn_continuity_evidence",
-            "legacy turn_continuity_evidence namespace retired; use soul_turn_persona_evidence",
-        ))
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Err(Error::config(
-            "turn_continuity_evidence",
-            "legacy turn_continuity_evidence namespace retired; use soul_turn_persona_evidence",
-        ))
-    }
-
-    fn list_recent(&self, _chat_id: &str, _limit: usize) -> Result<Vec<TurnContinuityEvidence>> {
-        Ok(Vec::new())
+        self.json_delete(T::NAMESPACE, key).map(|_| ())
     }
 }
 

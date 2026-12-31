@@ -414,22 +414,6 @@ pub(super) fn semantic_report_from_maintenance(
     }
 }
 
-pub(super) const REL_PATH_DEFERRED_GOVERNANCE_JOBS: &str = "memory/governance_jobs/pending.json";
-
-pub(super) fn reject_legacy_governance_queue(platform: &dyn Platform) -> Result<()> {
-    if platform
-        .state_fs()
-        .read(REL_PATH_DEFERRED_GOVERNANCE_JOBS)?
-        .is_some_and(|bytes| !bytes.is_empty())
-    {
-        return Err(Error::config(
-            "post_turn_governance_legacy_queue",
-            "legacy_governance_queue_reset_required",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in bytes {

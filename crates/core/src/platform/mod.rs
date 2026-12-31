@@ -1,12 +1,9 @@
 use crate::agent::ActiveWorkStore;
 use crate::error::Result;
 use crate::memory::{
-    AutonomyStrategy, ContinuityCapsuleStore, ConversationTranscriptStore, CoreRevisionLedger,
-    ExecutionState, FeltSignificance, InnerConflict, InnerLife, LongTermMemoryExtractionState,
-    MemoryStore, MentalPrivacyState, OuterVoice, PrivateDocWorkspace, PrivateGardenStore,
-    RelationshipConstitution, RelationshipPortfolio, RelationshipTopology, RemindAtStore,
-    ScopedRecordStore, SelfAuthoredCore, SelfContinuity, SelfModel, SessionSummaryStore,
-    TemperamentContinuity, TurnContinuityEvidenceStore, TurnLedgerStore, WorldSense,
+    ContinuityCapsuleStore, ConversationTranscriptStore, ExecutionState,
+    LongTermMemoryExtractionState, MemoryStore, RemindAtStore, ScopedRecordStore,
+    SessionSummaryStore, TurnLedgerStore, WorldSense,
 };
 use crate::task::TaskStore;
 use crate::task_execution::{TaskArtifactStore, TaskLearningStore, TaskRunStore};
@@ -95,27 +92,8 @@ pub trait Platform: Send + Sync {
     ) -> Arc<dyn ScopedRecordStore<LongTermMemoryExtractionState>>;
     fn continuity_capsule_store(&self) -> Arc<dyn ContinuityCapsuleStore>;
     fn turn_ledger_store(&self) -> Arc<dyn TurnLedgerStore>;
-    fn self_model_store(&self) -> Arc<dyn ScopedRecordStore<SelfModel>>;
-    fn self_authored_core_store(&self) -> Arc<dyn ScopedRecordStore<SelfAuthoredCore>>;
-    fn core_revision_ledger_store(&self) -> Arc<dyn ScopedRecordStore<CoreRevisionLedger>>;
-    fn self_continuity_store(&self) -> Arc<dyn ScopedRecordStore<SelfContinuity>>;
-    fn relationship_constitution_store(
-        &self,
-    ) -> Arc<dyn ScopedRecordStore<RelationshipConstitution>>;
-    fn relationship_portfolio_store(&self) -> Arc<dyn ScopedRecordStore<RelationshipPortfolio>>;
-    fn relationship_topology_store(&self) -> Arc<dyn ScopedRecordStore<RelationshipTopology>>;
     fn execution_state_store(&self) -> Arc<dyn ScopedRecordStore<ExecutionState>>;
     fn world_sense_store(&self) -> Arc<dyn ScopedRecordStore<WorldSense>>;
-    fn outer_voice_store(&self) -> Arc<dyn ScopedRecordStore<OuterVoice>>;
-    fn autonomy_strategy_store(&self) -> Arc<dyn ScopedRecordStore<AutonomyStrategy>>;
-    fn inner_life_store(&self) -> Arc<dyn ScopedRecordStore<InnerLife>>;
-    fn felt_significance_store(&self) -> Arc<dyn ScopedRecordStore<FeltSignificance>>;
-    fn temperament_continuity_store(&self) -> Arc<dyn ScopedRecordStore<TemperamentContinuity>>;
-    fn inner_conflict_store(&self) -> Arc<dyn ScopedRecordStore<InnerConflict>>;
-    fn mental_privacy_store(&self) -> Arc<dyn ScopedRecordStore<MentalPrivacyState>>;
-    fn private_doc_store(&self) -> Arc<dyn ScopedRecordStore<PrivateDocWorkspace>>;
-    fn private_garden_store(&self) -> Arc<dyn PrivateGardenStore>;
-    fn turn_continuity_evidence_store(&self) -> Arc<dyn TurnContinuityEvidenceStore>;
     fn remind_at_store(&self) -> Arc<dyn RemindAtStore>;
     fn task_store(&self) -> Arc<dyn TaskStore>;
     fn task_run_store(&self) -> Arc<dyn TaskRunStore>;

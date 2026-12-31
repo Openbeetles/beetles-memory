@@ -584,14 +584,6 @@ mod tests {
         fn get(&self, _chat_id: &str) -> Result<Option<TurnLedger>> {
             Ok(None)
         }
-
-        fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-            Ok(())
-        }
-
-        fn clear(&self, _chat_id: &str) -> Result<()> {
-            Ok(())
-        }
     }
 
     impl SessionSummaryStore for StubSessionSummaryStore {
@@ -687,16 +679,6 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone())
-        }
-
-        fn set(&self, _chat_id: &str, record: &ActiveWorkRecord) -> Result<()> {
-            *self.record.lock().unwrap_or_else(|e| e.into_inner()) = Some(record.clone());
-            Ok(())
-        }
-
-        fn clear(&self, _chat_id: &str) -> Result<()> {
-            *self.record.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            Ok(())
         }
     }
 

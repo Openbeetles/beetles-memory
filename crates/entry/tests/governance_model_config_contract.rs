@@ -271,54 +271,6 @@ fn concurrent_updates_reread_latest_revision_under_the_file_lock() {
 }
 
 #[test]
-fn legacy_single_sidecar_requires_explicit_reset_without_mutation() {
-    let path = temp_store("legacy");
-    let legacy_path = append_suffix(&path, ".memory-governance-model.json");
-    let revision_root = append_suffix(&path, ".memory-governance-model");
-    let legacy_bytes = br#"{"schemaVersion":2,"bindingId":"old-global-sidecar"}"#;
-    fs::write(&legacy_path, legacy_bytes).expect("legacy fixture");
-    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
-        .expect("SQLite store")
-        .with_fsync(false);
-
-    let error = match EntryRuntime::open(EntryRuntimeConfig {
-        identity: EntryIdentity {
-            agent_id: "governance-config-agent".to_string(),
-            owner_id: "owner-default".to_string(),
-        },
-        scope: EntryScope {
-            conversation_id: None,
-            channel: "console".to_string(),
-            chat_id: "local-console".to_string(),
-        },
-        store,
-        transports: EntryTransportConfig::all_disabled(),
-        auth: EntryAuthConfig::disabled_for_local(),
-        idempotency: EntryIdempotencyConfig { max_keys: 32 },
-        privacy: MemoryPrivacyPolicy::standard_private_boundary(),
-        capability: MemoryCapabilityPolicy::strict_profile(),
-    }) {
-        Ok(_) => panic!("legacy sidecar must fail closed"),
-        Err(error) => error,
-    };
-    match error {
-        Error::Config { message, stage } => {
-            assert_eq!(stage, "entry_governance_model");
-            assert_eq!(message, "legacy_reset_required");
-        }
-        other => panic!("unexpected error: {other}"),
-    }
-    assert_eq!(
-        fs::read(&legacy_path).expect("legacy remains"),
-        legacy_bytes
-    );
-    assert!(!revision_root.exists());
-
-    let _ = fs::remove_file(&path);
-    fs::remove_file(legacy_path).expect("cleanup legacy fixture");
-}
-
-#[test]
 fn auth_mode_allows_unauthenticated_loopback_and_rejects_remote_endpoints() {
     let runtime = default_runtime(
         StoreBackendConfig::in_memory(support::host_production_profile())

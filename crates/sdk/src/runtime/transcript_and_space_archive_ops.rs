@@ -572,7 +572,6 @@ impl MemoryRuntime {
         )?;
         let session_summary_store = platform.session_summary_store();
         let execution_state_store = platform.execution_state_store();
-        let rejecting_soul_store = RejectingContinuitySoulImportStore;
         let mut snapshot_plans = Vec::with_capacity(recovery_plan.ordered_snapshots.len());
         for snapshot in &recovery_plan.ordered_snapshots {
             let snapshot = continuity_snapshot_without_soul_owned_layers(snapshot);
@@ -603,12 +602,6 @@ impl MemoryRuntime {
                     long_term_memory_store: &planning_long_term,
                     session_summary_store: session_summary_store.as_ref(),
                     execution_state_store: execution_state_store.as_ref(),
-                    self_model_store: &rejecting_soul_store,
-                    self_authored_core_store: &rejecting_soul_store,
-                    core_revision_ledger_store: &rejecting_soul_store,
-                    self_continuity_store: &rejecting_soul_store,
-                    relationship_constitution_store: &rejecting_soul_store,
-                    relationship_portfolio_store: &rejecting_soul_store,
                 },
                 target_chat_id,
                 &snapshot,

@@ -122,7 +122,6 @@ struct StoredGovernanceModelBinding {
 }
 
 struct PersistentBindingPaths {
-    legacy_path: PathBuf,
     binding_dir: PathBuf,
 }
 
@@ -159,15 +158,6 @@ impl EntryGovernanceModelStore {
     ) -> Result<Self> {
         let binding_id = binding_id(source_owner_id, source_config_id, profile);
         let paths = governance_model_paths(store, &binding_id);
-        if paths
-            .as_ref()
-            .is_some_and(|paths| paths.legacy_path.exists())
-        {
-            return Err(Error::config(
-                "entry_governance_model",
-                "legacy_reset_required",
-            ));
-        }
         let (binding, file_fingerprint) = match paths.as_ref() {
             Some(paths) => match scan_latest_revision_path(&paths.binding_dir)? {
                 Some((revision, path)) => {
@@ -601,13 +591,11 @@ fn governance_model_paths(
         return None;
     }
     let data_path = store.data_path()?;
-    let legacy_path = append_suffix(data_path, ".memory-governance-model.json");
     let root = append_suffix(data_path, ".memory-governance-model");
     let binding_name = binding_id
         .strip_prefix("governance-model:")
         .unwrap_or(binding_id);
     Some(PersistentBindingPaths {
-        legacy_path,
         binding_dir: root.join(binding_name),
     })
 }

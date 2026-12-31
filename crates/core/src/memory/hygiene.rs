@@ -703,14 +703,6 @@ mod tests {
         fn get(&self, _chat_id: &str) -> Result<Option<TurnLedger>> {
             Ok(None)
         }
-
-        fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-            Ok(())
-        }
-
-        fn clear(&self, _chat_id: &str) -> Result<()> {
-            Ok(())
-        }
     }
 
     #[derive(Default)]

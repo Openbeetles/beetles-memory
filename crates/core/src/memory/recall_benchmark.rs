@@ -266,14 +266,6 @@ mod tests {
                 ..TurnLedger::default()
             }))
         }
-
-        fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-            Ok(())
-        }
-
-        fn clear(&self, _chat_id: &str) -> Result<()> {
-            Ok(())
-        }
     }
 
     #[derive(Default)]

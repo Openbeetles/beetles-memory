@@ -161,14 +161,7 @@ fn in_memory_store_platform_covers_core_runtime_paths() {
 
     let _ = platform.active_work_store();
     let _ = platform.execution_state_store();
-    let _ = platform.self_model_store();
-    let _ = platform.self_authored_core_store();
-    let _ = platform.core_revision_ledger_store();
-    let _ = platform.relationship_constitution_store();
-    let _ = platform.relationship_portfolio_store();
-    let _ = platform.relationship_topology_store();
-    let _ = platform.private_doc_store();
-    let _ = platform.private_garden_store();
+    let _ = platform.world_sense_store();
     let _ = platform.task_store();
     let _ = platform.task_run_store();
     let _ = platform.task_artifact_store();

@@ -288,7 +288,6 @@ impl MemoryRuntime {
         MemoryConsolidationReport,
         MemoryProceduralLearningIntentReport,
     )> {
-        reject_legacy_governance_queue(self.config.platform.as_ref())?;
         let transcript_commit = transcript_commit.ok_or_else(|| {
             Error::config(
                 "post_turn_governance_intent",
@@ -1377,7 +1376,6 @@ impl MemoryRuntime {
         request: MemoryGovernanceReconcileRequest,
     ) -> Result<MemoryGovernanceReconcileReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        reject_legacy_governance_queue(self.config.platform.as_ref())?;
         const MAX_RECONCILIATION_TURNS: usize = 32;
         if request.limit == 0 || request.limit > MAX_RECONCILIATION_TURNS {
             return Err(Error::invalid_input(
@@ -1628,7 +1626,6 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobClaimRequest,
     ) -> Result<MemoryGovernanceJobClaimReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        reject_legacy_governance_queue(self.config.platform.as_ref())?;
         let store_platform = &self.config.store_platform;
         let before = store_platform
             .governance_store()

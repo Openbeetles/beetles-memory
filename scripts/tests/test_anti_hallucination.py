@@ -263,6 +263,14 @@ class AntiHallucinationGateTests(unittest.TestCase):
                 "bm_archive_generations",
                 "bm_snapshot_manifest",
                 "reclaim_retired_archive_batch",
+                "SealedSoulView",
+                "RejectingContinuitySoulImportStore",
+                "sealed_soul_store_write_error",
+                "legacy_governance_queue_reset_required",
+                "legacy_reset_required",
+                "retired_bridges",
+                "legacy_relationship_constitution_error",
+                "legacy_turn_continuity_evidence_error",
             ]
             (root / "crates/core/src/regress.rs").write_text(
                 "\n".join(f"const S{i}: &str = \"{sym}\";" for i, sym in enumerate(symbols[:6]))

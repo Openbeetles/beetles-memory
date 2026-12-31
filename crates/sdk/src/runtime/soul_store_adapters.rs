@@ -440,34 +440,6 @@ pub(super) struct ProceduralFeedbackApplicationPlan {
     pub(super) changed_count: u32,
 }
 
-/// Generic continuity recovery is deliberately outside the Subject Soul lifecycle owner.
-/// Any attempt by the generic importer to inspect or restore a protected Soul layer must fail
-/// before a Store read or mutation can escape this sealed boundary.
-pub(super) struct RejectingContinuitySoulImportStore;
-
-impl RejectingContinuitySoulImportStore {
-    pub(super) fn reject<T>() -> Result<T> {
-        Err(Error::config(
-            "continuity_snapshot_soul_boundary",
-            "generic continuity import must not read or restore Subject Soul state",
-        ))
-    }
-}
-
-impl<T> ScopedRecordStore<T> for RejectingContinuitySoulImportStore {
-    fn get(&self, _key: &str) -> Result<Option<T>> {
-        Self::reject()
-    }
-
-    fn set(&self, _key: &str, _value: &T) -> Result<()> {
-        Self::reject()
-    }
-
-    fn clear(&self, _key: &str) -> Result<()> {
-        Self::reject()
-    }
-}
-
 pub(super) fn continuity_snapshot_plan_changed(plan: &ContinuitySnapshotImportPlan) -> bool {
     continuity_snapshot_plan_changed_count(plan) > 0
 }
@@ -500,12 +472,6 @@ pub(super) fn continuity_snapshot_plan_changed_count(plan: &ContinuitySnapshotIm
     plan.accepted_long_term_entries
         .len()
         .saturating_add(usize::from(plan.writes.summary.is_some()))
-        .saturating_add(usize::from(plan.writes.self_model.is_some()))
-        .saturating_add(usize::from(plan.writes.self_authored_core.is_some()))
-        .saturating_add(usize::from(plan.writes.core_revision_ledger.is_some()))
-        .saturating_add(usize::from(plan.writes.self_continuity.is_some()))
-        .saturating_add(usize::from(plan.writes.relationship_constitution.is_some()))
-        .saturating_add(usize::from(plan.writes.relationship_portfolio.is_some()))
         .saturating_add(usize::from(plan.writes.execution_state.is_some()))
 }
 
@@ -519,24 +485,6 @@ pub(super) fn continuity_snapshot_restored_layers(
         }
         for (present, layer) in [
             (plan.writes.summary.is_some(), "session_summary"),
-            (plan.writes.self_model.is_some(), "self_model"),
-            (
-                plan.writes.self_authored_core.is_some(),
-                "self_authored_core",
-            ),
-            (
-                plan.writes.core_revision_ledger.is_some(),
-                "core_revision_ledger",
-            ),
-            (plan.writes.self_continuity.is_some(), "self_continuity"),
-            (
-                plan.writes.relationship_constitution.is_some(),
-                "relationship_constitution",
-            ),
-            (
-                plan.writes.relationship_portfolio.is_some(),
-                "relationship_portfolio",
-            ),
             (plan.writes.execution_state.is_some(), "execution_state"),
         ] {
             if present {

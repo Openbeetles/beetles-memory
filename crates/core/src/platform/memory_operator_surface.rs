@@ -1,13 +1,17 @@
 //! Shared memory/operator surface for HTTP and CLI.
 
 use crate::memory::{
-    compile_subject_shell, derive_personality_runtime_governance_gate_from_inspection,
-    inspect_personality_governance, select_active_continuity_snapshot_chat_ids,
-    select_personality_governance_targets, ContinuitySnapshotManifest, CrossPlaneRerankResult,
-    FeltSignificance, InnerConflict, IntelligenceReplayInspection, LongTermMemoryReadStore,
-    PersonalityGovernanceInspection, PersonalityGovernanceInspectionInput,
+    compile_relationship_constitutional_runtime_input_v1, compile_subject_shell,
+    compile_subject_soul_relationship_runtime_view_v1,
+    derive_personality_runtime_governance_gate_from_inspection, inspect_personality_governance,
+    select_active_continuity_snapshot_chat_ids, select_personality_governance_targets,
+    ContinuitySnapshotManifest, CoreRevisionLedger, CrossPlaneRerankResult, FeltSignificance,
+    InnerConflict, IntelligenceReplayInspection, LongTermMemoryReadStore, MentalPrivacyState,
+    OuterVoice, PersonalityGovernanceInspection, PersonalityGovernanceInspectionInput,
     PersonalityRuntimeGovernanceGate, PromptRecallIntent, RecallSelectionReport,
-    SubjectShellCompileInput, TemperamentContinuity,
+    RelationshipPortfolio, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
+    SelfContinuity, SelfModel, SubjectShellCompileInput, SubjectSoulRelationshipRuntimeReadStore,
+    TemperamentContinuity, TurnContinuityEvidenceStore,
 };
 use crate::skills::is_runtime_skill_name;
 use crate::Platform;
@@ -207,10 +211,28 @@ type MemoryOperatorPolicyViewBundle = (
     Option<crate::memory::TurnSoulFeedbackLedger>,
 );
 
+pub struct MemoryOperatorSoulStores<'a> {
+    pub self_model_store: &'a dyn ScopedRecordStore<SelfModel>,
+    pub self_authored_core_store: &'a dyn ScopedRecordStore<SelfAuthoredCore>,
+    pub core_revision_ledger_store: &'a dyn ScopedRecordStore<CoreRevisionLedger>,
+    pub self_continuity_store: &'a dyn ScopedRecordStore<SelfContinuity>,
+    pub relationship_constitution_store: &'a dyn SubjectSoulRelationshipRuntimeReadStore,
+    pub relationship_portfolio_store: &'a dyn ScopedRecordStore<RelationshipPortfolio>,
+    pub relationship_topology_store: &'a dyn ScopedRecordStore<RelationshipTopology>,
+    pub outer_voice_store: &'a dyn ScopedRecordStore<OuterVoice>,
+    pub mental_privacy_store: &'a dyn ScopedRecordStore<MentalPrivacyState>,
+    pub felt_significance_store: &'a dyn ScopedRecordStore<FeltSignificance>,
+    pub temperament_continuity_store: &'a dyn ScopedRecordStore<TemperamentContinuity>,
+    pub inner_conflict_store: &'a dyn ScopedRecordStore<InnerConflict>,
+    pub turn_continuity_evidence_store: &'a dyn TurnContinuityEvidenceStore,
+    pub soul_repair_reason: Option<String>,
+}
+
 pub fn build_memory_operator_surface_with_capabilities(
     platform: &dyn Platform,
     requested_subject_id: &str,
     long_term_store: &dyn LongTermMemoryReadStore,
+    soul_stores: &MemoryOperatorSoulStores<'_>,
     continuity_snapshot_supported: bool,
     trace_input: Option<&MemoryOperatorTraceInput>,
 ) -> crate::error::Result<MemoryOperatorSurfaceSummary> {
@@ -239,11 +261,11 @@ pub fn build_memory_operator_surface_with_capabilities(
         .into_iter()
         .filter(|name| name.ends_with(".json"))
         .count();
-    let self_model = platform.self_model_store().get(subject_id)?;
-    let self_authored_core = platform.self_authored_core_store().get(subject_id)?;
-    let self_continuity = platform.self_continuity_store().get(subject_id)?;
-    let relationship_portfolio = platform.relationship_portfolio_store().get(subject_id)?;
-    let relationship_topology = platform.relationship_topology_store().get(subject_id)?;
+    let self_model = soul_stores.self_model_store.get(subject_id)?;
+    let self_authored_core = soul_stores.self_authored_core_store.get(subject_id)?;
+    let self_continuity = soul_stores.self_continuity_store.get(subject_id)?;
+    let relationship_portfolio = soul_stores.relationship_portfolio_store.get(subject_id)?;
+    let relationship_topology = soul_stores.relationship_topology_store.get(subject_id)?;
     let personality_targets = select_personality_governance_targets(
         self_continuity.as_ref(),
         relationship_portfolio.as_ref(),
@@ -254,9 +276,9 @@ pub fn build_memory_operator_surface_with_capabilities(
     let active_relationship_target = personality_targets.first().map(convert_relationship_target);
     let active_chat_targets = select_active_continuity_snapshot_chat_ids(
         subject_id,
-        platform.self_continuity_store().as_ref(),
-        platform.relationship_portfolio_store().as_ref(),
-        platform.relationship_topology_store().as_ref(),
+        soul_stores.self_continuity_store,
+        soul_stores.relationship_portfolio_store,
+        soul_stores.relationship_topology_store,
         trace_input.map(|trace| trace.inspection_target.chat_id.as_str()),
         now_secs,
         OPERATOR_SURFACE_ACTIVE_WINDOW_SECS,
@@ -269,7 +291,13 @@ pub fn build_memory_operator_surface_with_capabilities(
         relationship_constitution,
         recent_persona_evidence,
         latest_turn_soul_feedback,
-    ) = build_policy_view(platform, subject_id, now_secs, personality_targets.first())?;
+    ) = build_policy_view(
+        platform,
+        soul_stores,
+        subject_id,
+        now_secs,
+        personality_targets.first(),
+    )?;
     let forge_summary =
         crate::load_idle_memory_forge_operator_summary(platform.state_fs().as_ref())?;
     let topology_entry = relationship_topology.as_ref().and_then(|topology| {
@@ -283,8 +311,8 @@ pub fn build_memory_operator_surface_with_capabilities(
     let active_outer_voice = policy_target
         .as_ref()
         .and_then(|target| {
-            platform
-                .outer_voice_store()
+            soul_stores
+                .outer_voice_store
                 .get(target.scope_id.as_str())
                 .ok()
         })
@@ -300,8 +328,8 @@ pub fn build_memory_operator_surface_with_capabilities(
     let boundary_persona_updated_at = policy_target
         .as_ref()
         .and_then(|target| {
-            platform
-                .mental_privacy_store()
+            soul_stores
+                .mental_privacy_store
                 .get(target.scope_id.as_str())
                 .ok()
         })
@@ -312,18 +340,18 @@ pub fn build_memory_operator_surface_with_capabilities(
                 .map(|entry| entry.last_mental_privacy_at)
                 .unwrap_or_default()
         });
-    let felt_significance = platform
-        .felt_significance_store()
+    let felt_significance = soul_stores
+        .felt_significance_store
         .get(subject_id)
         .ok()
         .flatten();
-    let temperament_continuity = platform
-        .temperament_continuity_store()
+    let temperament_continuity = soul_stores
+        .temperament_continuity_store
         .get(subject_id)
         .ok()
         .flatten();
-    let inner_conflict = platform
-        .inner_conflict_store()
+    let inner_conflict = soul_stores
+        .inner_conflict_store
         .get(subject_id)
         .ok()
         .flatten();
@@ -373,7 +401,7 @@ pub fn build_memory_operator_surface_with_capabilities(
         && temperament_continuity_present
         && subjective_projection_present;
 
-    Ok(MemoryOperatorSurfaceSummary {
+    let mut summary = MemoryOperatorSurfaceSummary {
         program_memory_view: MemoryOperatorProgramMemoryView {
             memory_system_kind: memory_system_kind.as_str().to_string(),
             runtime_skill_count,
@@ -540,9 +568,9 @@ pub fn build_memory_operator_surface_with_capabilities(
             reasons: personality_governance.repair_plan.reasons.clone(),
             continuity_snapshot_targets: select_active_continuity_snapshot_chat_ids(
                 subject_id,
-                platform.self_continuity_store().as_ref(),
-                platform.relationship_portfolio_store().as_ref(),
-                platform.relationship_topology_store().as_ref(),
+                soul_stores.self_continuity_store,
+                soul_stores.relationship_portfolio_store,
+                soul_stores.relationship_topology_store,
                 policy_target.as_ref().map(|target| target.chat_id.as_str()),
                 now_secs,
                 OPERATOR_SURFACE_ACTIVE_WINDOW_SECS,
@@ -570,7 +598,20 @@ pub fn build_memory_operator_surface_with_capabilities(
             personality_governance: Box::new(personality_governance),
             runtime_governance_gate: Box::new(runtime_governance_gate),
         }),
-    })
+    };
+    if let Some(reason) = soul_stores.soul_repair_reason.as_deref() {
+        summary
+            .soul_governance_view
+            .runtime_governance_repair_needed = true;
+        summary
+            .soul_governance_view
+            .runtime_governance_primary_action = "repair_subject_soul".to_string();
+        summary.repair.repair_needed = true;
+        summary.repair.primary_action = "repair_subject_soul".to_string();
+        summary.repair.reasons.push(reason.to_string());
+        summary.diff.outstanding.push(reason.to_string());
+    }
+    Ok(summary)
 }
 
 fn subject_state_projection_present(
@@ -679,6 +720,7 @@ pub fn render_memory_operator_surface_text(surface: &MemoryOperatorSurfaceSummar
 
 fn build_policy_view(
     platform: &dyn Platform,
+    soul_stores: &MemoryOperatorSoulStores<'_>,
     subject_id: &str,
     now_secs: u64,
     target: Option<&crate::memory::RelationshipSelectionTarget>,
@@ -688,17 +730,40 @@ fn build_policy_view(
         let gate = derive_personality_runtime_governance_gate_from_inspection(&inspection);
         return Ok((None, inspection, gate, None, None, None));
     };
-    let self_authored_core = platform.self_authored_core_store().get(subject_id)?;
-    let core_revision_ledger = platform.core_revision_ledger_store().get(subject_id)?;
-    let relationship_constitution = platform
-        .relationship_constitution_store()
+    let self_authored_core = soul_stores.self_authored_core_store.get(subject_id)?;
+    let core_revision_ledger = soul_stores.core_revision_ledger_store.get(subject_id)?;
+    let mental_privacy_state = soul_stores
+        .mental_privacy_store
         .get(target.scope_id.as_str())?;
-    let relationship_topology = platform.relationship_topology_store().get(subject_id)?;
-    let recent_persona_evidence = platform
-        .turn_continuity_evidence_store()
+    let relationship_constitution = soul_stores
+        .relationship_constitution_store
+        .get(subject_id, target.scope_id.as_str())?
+        .map(|input| {
+            compile_subject_soul_relationship_runtime_view_v1(
+                subject_id,
+                &input,
+                mental_privacy_state.as_ref(),
+            )
+            .map(|view| {
+                compile_relationship_constitutional_runtime_input_v1(
+                    &view,
+                    target.scope_id.as_str(),
+                    target.channel.as_str(),
+                    target.chat_id.as_str(),
+                    now_secs,
+                )
+            })
+            .map_err(|error| {
+                crate::Error::config("memory_operator_surface_relationship", error.to_string())
+            })
+        })
+        .transpose()?;
+    let relationship_topology = soul_stores.relationship_topology_store.get(subject_id)?;
+    let recent_persona_evidence = soul_stores
+        .turn_continuity_evidence_store
         .recent_persona_evidence(target.scope_id.as_str())?;
-    let subject_persona_evidence = platform
-        .turn_continuity_evidence_store()
+    let subject_persona_evidence = soul_stores
+        .turn_continuity_evidence_store
         .recent_subject_persona_evidence(subject_id)?;
     let latest_turn_soul_feedback = platform
         .turn_ledger_store()

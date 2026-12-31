@@ -171,14 +171,6 @@ impl TurnLedgerStore for PlanningWriteSpy {
     fn get(&self, scope_id: &str) -> BeetleResult<Option<crate::memory::TurnLedger>> {
         self.get_typed("turn_ledger", scope_id)
     }
-
-    fn set(&self, scope_id: &str, value: &crate::memory::TurnLedger) -> BeetleResult<()> {
-        self.set_typed("turn_ledger", scope_id, value)
-    }
-
-    fn clear(&self, scope_id: &str) -> BeetleResult<()> {
-        self.clear_typed("turn_ledger", scope_id)
-    }
 }
 
 impl SessionStore for PlanningWriteSpy {

@@ -34,7 +34,6 @@ impl MemoryRuntime {
             });
         }
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        reject_legacy_governance_queue(self.config.platform.as_ref())?;
         // The learning port supplies the model for the authorized binding.
         // Never route that job through a separately mounted subject model.
         let governance_llm = llm.ok_or_else(|| {
@@ -909,11 +908,41 @@ impl MemoryRuntime {
             self.config.clock.now_secs(),
         );
         let deferred_governance = self.deferred_governance_report()?;
+        let (verified_soul_stores, verified_soul_read, soul_repair_reason) =
+            self.load_verified_soul_for_inspect()?;
+        let relationship_constitution_store = VerifiedSubjectSoulRelationshipRuntimeStore {
+            mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
+            verified: verified_soul_read.as_ref().filter(|read| {
+                read.head.as_ref().is_none_or(|head| {
+                    matches!(
+                        head.state,
+                        SubjectSoulLifecycleStateV1::Unseeded | SubjectSoulLifecycleStateV1::Active
+                    )
+                })
+            }),
+        };
+        let soul_stores = bm_core::platform::MemoryOperatorSoulStores {
+            self_model_store: &verified_soul_stores,
+            self_authored_core_store: &verified_soul_stores,
+            core_revision_ledger_store: &verified_soul_stores,
+            self_continuity_store: &verified_soul_stores,
+            relationship_constitution_store: &relationship_constitution_store,
+            relationship_portfolio_store: &verified_soul_stores,
+            relationship_topology_store: &verified_soul_stores,
+            outer_voice_store: &verified_soul_stores,
+            mental_privacy_store: &verified_soul_stores,
+            felt_significance_store: &verified_soul_stores,
+            temperament_continuity_store: &verified_soul_stores,
+            inner_conflict_store: &verified_soul_stores,
+            turn_continuity_evidence_store: &verified_soul_stores.persona,
+            soul_repair_reason,
+        };
         self.audit("inspect", true, "inspection_completed");
         let surface = bm_core::platform::build_memory_operator_surface_with_capabilities(
             platform,
             &self.config.scoped_runtime.mounted_subject_id,
             &long_term_memory_store,
+            &soul_stores,
             self.capabilities.export.visible || self.capabilities.import.visible,
             None,
         )?;
@@ -944,6 +973,177 @@ impl MemoryRuntime {
             operator_action_report,
             lifecycle_report,
         })
+    }
+
+    fn load_verified_soul_for_inspect(
+        &self,
+    ) -> Result<(
+        VerifiedSubjectSoulProjectionStores,
+        Option<SubjectSoulVerifiedStoreRead>,
+        Option<String>,
+    )> {
+        let mounted = &self.config.scoped_runtime.mounted_subject_id;
+        self.ensure_soul_authority(SubjectSoulSdkOperation::Read)
+            .map_err(|_| Error::config("memory_inspect", "subject authority denied"))?;
+        let owner = match self.subject_soul_owner_for_mounted(SubjectSoulSdkOperation::Read) {
+            Ok(owner) => owner,
+            Err(err)
+                if err.key == SubjectSoulLifecycleErrorKey::AuthorityDenied
+                    || err.disposition == SoulGovernanceSdkErrorDisposition::AuthorityRejected =>
+            {
+                return Err(Error::config("memory_inspect", "subject authority denied"));
+            }
+            Err(err)
+                if err.key == SubjectSoulLifecycleErrorKey::TargetMustBeActiveAgentPersona
+                    && self
+                        .config
+                        .subject_registry
+                        .subject(mounted)
+                        .is_some_and(|s| s.kind != SubjectKind::AgentPersona) =>
+            {
+                return Ok((
+                    VerifiedSubjectSoulProjectionStores::empty(mounted),
+                    None,
+                    None,
+                ));
+            }
+            Err(err)
+                if err.key == SubjectSoulLifecycleErrorKey::RepairRequired
+                    || err.disposition == SoulGovernanceSdkErrorDisposition::RepairRequired =>
+            {
+                return Ok((
+                    VerifiedSubjectSoulProjectionStores::empty(mounted),
+                    None,
+                    Some(format!("subject_soul_repair_required:{:?}", err.key)),
+                ));
+            }
+            Err(err) => {
+                return Err(Error::config(
+                    "memory_inspect",
+                    format!("subject soul owner lookup failed: {:?}", err.key),
+                ));
+            }
+        };
+        let active_relationship_id = self
+            .config
+            .scoped_runtime
+            .relationship_scope
+            .as_ref()
+            .map(|scope| scope.relationship_id.as_str());
+        let read_result = self
+            .config
+            .store_platform
+            .soul_store()
+            .read_verified_subject_soul_for_autonomous_cycle(
+                &owner.memory_space_id,
+                &owner.soul_id,
+                &SubjectSoulReadRequestV1 {
+                    target_subject_id: owner.subject_id.clone(),
+                    selector: SubjectSoulReadSelectorV1::Current,
+                    view: SubjectSoulReadViewV1::RuntimePrivate,
+                },
+                active_relationship_id,
+                &self.runtime_budget(),
+            )
+            .map_err(|error| map_subject_soul_store_failure(SubjectSoulSdkOperation::Read, error));
+        match read_result {
+            Ok(read) => {
+                let source_hold_reason = match &read.outcome {
+                    SubjectSoulReadOutcomeV1::Verified { view }
+                        if view.state == SubjectSoulLifecycleStateV1::Active =>
+                    {
+                        match &view.source_read_availability {
+                            bm_core::memory::SubjectSoulSourceReadAvailabilityV1::Available => None,
+                            bm_core::memory::SubjectSoulSourceReadAvailabilityV1::RevisionSourceWithdrawn => {
+                                Some("subject_soul_repair_required:RevisionSourceWithdrawn".to_string())
+                            }
+                            bm_core::memory::SubjectSoulSourceReadAvailabilityV1::SourceReviewPending { .. } => {
+                                Some("subject_soul_repair_required:SourceReviewPending".to_string())
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                let allowed = read.head.as_ref().is_none_or(|head| {
+                    matches!(
+                        head.state,
+                        SubjectSoulLifecycleStateV1::Unseeded | SubjectSoulLifecycleStateV1::Active
+                    )
+                }) && source_hold_reason.is_none()
+                    && match &read.outcome {
+                        SubjectSoulReadOutcomeV1::Verified { view } => {
+                            view.source_read_availability.permits_content()
+                        }
+                        SubjectSoulReadOutcomeV1::ImplicitUnseeded { .. } => true,
+                        _ => false,
+                    };
+                let core = match &read.outcome {
+                    SubjectSoulReadOutcomeV1::Verified { view }
+                        if allowed && view.state == SubjectSoulLifecycleStateV1::Active =>
+                    {
+                        view.runtime_private_core.clone()
+                    }
+                    _ => None,
+                };
+                let include_layers = allowed
+                    && matches!(
+                        &read.outcome,
+                        SubjectSoulReadOutcomeV1::Verified { view }
+                            if view.state == SubjectSoulLifecycleStateV1::Active
+                    );
+                match VerifiedSubjectSoulProjectionStores::from_verified_read(
+                    mounted,
+                    &owner,
+                    &read,
+                    include_layers,
+                    core,
+                ) {
+                    Ok(stores) => Ok((stores, Some(read), source_hold_reason)),
+                    Err(err) => Ok((
+                        VerifiedSubjectSoulProjectionStores::empty(mounted),
+                        None,
+                        Some(format!("subject_soul_repair_required:{err}")),
+                    )),
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.key,
+                    SubjectSoulLifecycleErrorKey::RepairRequired
+                        | SubjectSoulLifecycleErrorKey::SourceReviewRequired
+                        | SubjectSoulLifecycleErrorKey::RevisionSourceWithdrawn
+                        | SubjectSoulLifecycleErrorKey::InvalidFoundingCharter
+                ) || err.disposition == SoulGovernanceSdkErrorDisposition::RepairRequired =>
+            {
+                Ok((
+                    VerifiedSubjectSoulProjectionStores::empty(mounted),
+                    None,
+                    Some(format!("subject_soul_repair_required:{:?}", err.key)),
+                ))
+            }
+            Err(err)
+                if err.key == SubjectSoulLifecycleErrorKey::AuthorityDenied
+                    || err.disposition == SoulGovernanceSdkErrorDisposition::AuthorityRejected =>
+            {
+                Err(Error::config("memory_inspect", "subject authority denied"))
+            }
+            Err(err)
+                if matches!(
+                    err.key,
+                    SubjectSoulLifecycleErrorKey::Archived | SubjectSoulLifecycleErrorKey::Deleted
+                ) =>
+            {
+                Ok((
+                    VerifiedSubjectSoulProjectionStores::empty(mounted),
+                    None,
+                    None,
+                ))
+            }
+            Err(err) => Err(Error::config(
+                "memory_inspect",
+                format!("verified subject soul read failed: {:?}", err.key),
+            )),
+        }
     }
 
     pub fn replay(&self, request: MemoryReplayRequest) -> Result<MemoryReplayReport> {

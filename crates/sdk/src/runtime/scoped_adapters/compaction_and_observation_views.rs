@@ -1,4 +1,4 @@
-//! Retired read-bridges (`ActiveWorkStore`, `TurnLedgerStore`, `SessionSummaryStore`)
+//! Read-only observation views (`ActiveWorkStore`, `TurnLedgerStore`, `SessionSummaryStore`)
 //! and atomic `MaintenanceSummary` compaction writer over `MemoryStorage`.
 
 use std::sync::Arc;
@@ -154,20 +154,6 @@ impl ActiveWorkStore for ScopedStoragePlatform {
             TaskRunStore::list_active_for_chat(self, &self.event_scope().channel, chat_id, 1)?;
         Ok(runs.first().and_then(ActiveWorkRecord::from_task_run))
     }
-
-    fn set(&self, _chat_id: &str, _record: &ActiveWorkRecord) -> Result<()> {
-        Err(Error::config(
-            "active_work",
-            "legacy active_work namespace retired; use task_run",
-        ))
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Err(Error::config(
-            "active_work",
-            "legacy active_work namespace retired; use task_run",
-        ))
-    }
 }
 
 impl TurnLedgerStore for ScopedStoragePlatform {
@@ -181,20 +167,6 @@ impl TurnLedgerStore for ScopedStoragePlatform {
             1,
         )?;
         Ok(recent.into_iter().next())
-    }
-
-    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-        Err(Error::config(
-            "turn_ledger",
-            "legacy turn_ledger namespace retired; use finish_turn execution_observation",
-        ))
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Err(Error::config(
-            "turn_ledger",
-            "legacy turn_ledger namespace retired; use finish_turn execution_observation",
-        ))
     }
 
     fn list_recent(&self, chat_id: &str, limit: usize) -> Result<Vec<TurnLedger>> {

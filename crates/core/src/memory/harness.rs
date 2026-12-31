@@ -270,22 +270,6 @@ impl TurnLedgerStore for HarnessTurnLedgerStore {
             .get(chat_id)
             .cloned())
     }
-
-    fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-        self.ledgers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(chat_id.to_string(), ledger.clone());
-        Ok(())
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.ledgers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(chat_id);
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -522,12 +506,6 @@ struct EmptyActiveWorkStore;
 impl ActiveWorkStore for EmptyActiveWorkStore {
     fn get(&self, _chat_id: &str) -> Result<Option<ActiveWorkRecord>> {
         Ok(None)
-    }
-    fn set(&self, _chat_id: &str, _record: &ActiveWorkRecord) -> Result<()> {
-        Ok(())
-    }
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Ok(())
     }
 }
 

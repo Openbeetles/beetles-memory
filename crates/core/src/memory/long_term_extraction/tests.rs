@@ -130,14 +130,6 @@ impl TurnLedgerStore for StubTurnLedgerStore {
     fn get(&self, _chat_id: &str) -> Result<Option<TurnLedger>> {
         Ok(self.ledger.clone())
     }
-
-    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-        Ok(())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Default)]

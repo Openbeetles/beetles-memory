@@ -240,22 +240,3 @@ pub(crate) fn compute_snapshot_state_digest(
     }
     format!("{:x}", hasher.finalize())
 }
-
-/// Sealed legacy direct-store rejection helpers (preserving `soul_keyed_stores.rs` contract).
-pub(crate) fn sealed_soul_store_write_error(namespace: &'static str) -> Error {
-    Error::config_code(namespace, "verified_soul_view_required")
-}
-
-pub(crate) fn legacy_relationship_constitution_error() -> Error {
-    Error::config(
-        "relationship_constitution",
-        "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
-    )
-}
-
-pub(crate) fn legacy_turn_continuity_evidence_error() -> Error {
-    Error::config(
-        "turn_continuity_evidence",
-        "legacy turn_continuity_evidence namespace retired; use soul_turn_persona_evidence",
-    )
-}

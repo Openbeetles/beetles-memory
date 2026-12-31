@@ -123,14 +123,6 @@ impl TurnLedgerStore for StubTurnLedgerStore {
             .get(chat_id)
             .cloned())
     }
-
-    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-        unreachable!()
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        unreachable!()
-    }
 }
 
 #[test]

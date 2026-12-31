@@ -693,8 +693,6 @@ pub struct TurnLedger {
 
 pub trait TurnLedgerStore: Send + Sync {
     fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>>;
-    fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()>;
-    fn clear(&self, chat_id: &str) -> Result<()>;
     fn list_recent(&self, chat_id: &str, limit: usize) -> Result<Vec<TurnLedger>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -725,6 +723,22 @@ impl VolatileTurnLedgerStore {
             values: Mutex::new(HashMap::new()),
         }
     }
+    pub fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
+        let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
+        if !values.contains_key(chat_id) && values.len() >= self.max_chats {
+            values.clear();
+        }
+        values.insert(chat_id.to_string(), ledger.clone());
+        Ok(())
+    }
+
+    pub fn clear(&self, chat_id: &str) -> Result<()> {
+        self.values
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(chat_id);
+        Ok(())
+    }
 }
 
 impl TurnLedgerStore for VolatileTurnLedgerStore {
@@ -735,23 +749,6 @@ impl TurnLedgerStore for VolatileTurnLedgerStore {
             .unwrap_or_else(|e| e.into_inner())
             .get(chat_id)
             .cloned())
-    }
-
-    fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-        let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
-        if !values.contains_key(chat_id) && values.len() >= self.max_chats {
-            values.clear();
-        }
-        values.insert(chat_id.to_string(), ledger.clone());
-        Ok(())
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.values
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(chat_id);
-        Ok(())
     }
 }
 

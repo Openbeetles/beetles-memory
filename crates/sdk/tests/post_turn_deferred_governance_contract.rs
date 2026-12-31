@@ -7,7 +7,6 @@ use std::sync::{Arc, Barrier};
 #[cfg(feature = "sqlite-store")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bm_core::platform::Platform as _;
 use bm_sdk::{
     default_agent_subject_id, default_memory_space_id, primary_human_subject_id,
     AgentToolDescriptor, AgentToolRegistrySnapshot, AgentToolUsageFeedbackV3,
@@ -2565,60 +2564,6 @@ fn active_lease_renewal_is_fenced_by_owner_epoch_and_strict_deadline() {
         })
         .expect_err("renew must strictly extend");
     assert_eq!(non_extending.stage(), "post_turn_governance_renew");
-}
-
-#[test]
-fn legacy_raw_turn_queue_requires_explicit_reset_and_is_never_auto_consumed() {
-    let profile = support::host_test_profile();
-    let platform = empty_store_platform(profile);
-    platform
-        .initialize_subject_registry(deferred_registry())
-        .unwrap();
-    platform
-        .replay_harness()
-        .state_fs()
-        .write(
-            "memory/governance_jobs/pending.json",
-            br#"[{"turn":{"raw":"must-not-migrate"}}]"#,
-        )
-        .expect("seed legacy queue");
-    let runtime = test_runtime_with_scope_and_subject(
-        platform.clone(),
-        profile,
-        "llm.gateway",
-        "chat-a",
-        "subject-default",
-    );
-    let error = runtime
-        .finalize_turn_with_inline_governance(
-            None,
-            None,
-            finalize_request(
-                "subject-default",
-                "window-a",
-                "turn-legacy-reset",
-                "不得迁移旧队列",
-            ),
-        )
-        .err()
-        .expect("legacy queue must block V2 worker readiness");
-    assert!(error
-        .to_string()
-        .contains("legacy_governance_queue_reset_required"));
-    let snapshot = platform
-        .replay_harness()
-        .export_store_snapshot()
-        .expect("snapshot");
-    assert!(!snapshot.json.contains_key("post_turn_governance_jobs"));
-    assert_eq!(
-        platform
-            .replay_harness()
-            .state_fs()
-            .read("memory/governance_jobs/pending.json")
-            .expect("read legacy queue")
-            .as_deref(),
-        Some(br#"[{"turn":{"raw":"must-not-migrate"}}]"#.as_slice())
-    );
 }
 
 #[test]

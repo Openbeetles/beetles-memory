@@ -110,10 +110,6 @@ impl ActiveWorkStore for RecallReadView {
         let runs = TaskRunStore::list_active_for_chat(self, channel, chat_id, 1)?;
         Ok(runs.first().and_then(ActiveWorkRecord::from_task_run))
     }
-
-    fn set(&self, _chat_id: &str, _record: &ActiveWorkRecord) -> Result<()> {
-        self.reject_write()
-    }
 }
 
 impl TurnLedgerStore for RecallReadView {
@@ -134,14 +130,6 @@ impl TurnLedgerStore for RecallReadView {
             })
             .max_by_key(|obs| (obs.observed_at, obs.turn_seq));
         Ok(latest.map(|obs| *obs.ledger))
-    }
-
-    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
-        self.reject_write()
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        self.reject_write()
     }
 }
 

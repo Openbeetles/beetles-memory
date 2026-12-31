@@ -1315,6 +1315,16 @@ mod tests {
         }
     }
 
+    impl StubTurnLedgerStore {
+        fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
+            self.entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(chat_id.to_string(), ledger.clone());
+            Ok(())
+        }
+    }
+
     impl TurnLedgerStore for StubTurnLedgerStore {
         fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>> {
             Ok(self
@@ -1323,22 +1333,6 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(chat_id)
                 .cloned())
-        }
-
-        fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-            self.entries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(chat_id.to_string(), ledger.clone());
-            Ok(())
-        }
-
-        fn clear(&self, chat_id: &str) -> Result<()> {
-            self.entries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(chat_id);
-            Ok(())
         }
     }
 

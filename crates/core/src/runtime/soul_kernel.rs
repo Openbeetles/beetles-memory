@@ -6,7 +6,7 @@ use crate::compact_runtime::CompactSortExt;
 #[cfg(test)]
 use crate::memory::{
     import_continuity_snapshot, ContinuitySnapshotImportContext, ContinuitySnapshotImportMode,
-    ExecutionState, LongTermMemoryStore, RelationshipConstitution, SessionSummaryStore,
+    ExecutionState, LongTermMemoryStore, SessionSummaryStore,
 };
 use crate::memory::{
     select_active_continuity_snapshot_chat_ids, CoreRevisionLedger, LongTermMemoryEntry,
@@ -179,7 +179,6 @@ pub struct SoulKernelRecoveryContext<'a> {
     pub long_term_memory_store: &'a dyn LongTermMemoryStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
     pub execution_state_store: &'a dyn ScopedRecordStore<ExecutionState>,
-    pub relationship_constitution_store: &'a dyn ScopedRecordStore<RelationshipConstitution>,
 }
 
 pub fn plan_soul_kernel_recovery(
@@ -504,12 +503,6 @@ pub fn ensure_soul_kernel_recovery(
         long_term_memory_store: ctx.inspect.long_term_memory_store,
         session_summary_store: ctx.session_summary_store,
         execution_state_store: ctx.execution_state_store,
-        self_model_store: ctx.inspect.self_model_store,
-        self_authored_core_store: ctx.inspect.self_authored_core_store,
-        core_revision_ledger_store: ctx.inspect.core_revision_ledger_store,
-        self_continuity_store: ctx.inspect.self_continuity_store,
-        relationship_constitution_store: ctx.relationship_constitution_store,
-        relationship_portfolio_store: ctx.inspect.relationship_portfolio_store,
     };
 
     let ordered_snapshots = ordered_bundle_snapshots_for_subject(&bundle, &subject_id);
@@ -546,12 +539,6 @@ pub fn ensure_soul_kernel_recovery(
                 long_term_memory_store: import_ctx.long_term_memory_store,
                 session_summary_store: import_ctx.session_summary_store,
                 execution_state_store: import_ctx.execution_state_store,
-                self_model_store: import_ctx.self_model_store,
-                self_authored_core_store: import_ctx.self_authored_core_store,
-                core_revision_ledger_store: import_ctx.core_revision_ledger_store,
-                self_continuity_store: import_ctx.self_continuity_store,
-                relationship_constitution_store: import_ctx.relationship_constitution_store,
-                relationship_portfolio_store: import_ctx.relationship_portfolio_store,
             },
             ctx.long_term_memory_store,
             target_chat_id,
@@ -560,34 +547,10 @@ pub fn ensure_soul_kernel_recovery(
         ) {
             Ok(outcome) => {
                 if outcome.summary_restored
-                    || outcome.self_model_restored
-                    || outcome.self_authored_core_restored
-                    || outcome.core_revision_ledger_restored
-                    || outcome.self_continuity_restored
-                    || outcome.relationship_constitution_restored
-                    || outcome.relationship_portfolio_restored
                     || outcome.execution_state_restored
                     || outcome.long_term_imported > 0
                 {
                     restored_snapshots = restored_snapshots.saturating_add(1);
-                }
-                if outcome.self_model_restored {
-                    restored_layers.push("self_model".to_string());
-                }
-                if outcome.self_authored_core_restored {
-                    restored_layers.push("self_authored_core".to_string());
-                }
-                if outcome.core_revision_ledger_restored {
-                    restored_layers.push("core_revision_ledger".to_string());
-                }
-                if outcome.self_continuity_restored {
-                    restored_layers.push("self_continuity".to_string());
-                }
-                if outcome.relationship_constitution_restored {
-                    restored_layers.push("relationship_constitution".to_string());
-                }
-                if outcome.relationship_portfolio_restored {
-                    restored_layers.push("relationship_portfolio".to_string());
                 }
                 if outcome.execution_state_restored {
                     restored_layers.push("execution_state".to_string());
@@ -1625,6 +1588,18 @@ mod tests {
             )
             .unwrap();
 
+        execution_state_store
+            .set(
+                "chat-a",
+                &ExecutionState {
+                    status: crate::memory::ExecutionStatus::Active,
+                    goal: "resume recovery".to_string(),
+                    updated_at: 90,
+                    ..ExecutionState::default()
+                },
+            )
+            .unwrap();
+
         let snapshot = crate::memory::export_continuity_snapshot(
             crate::memory::ContinuitySnapshotExportContext {
                 long_term_memory_store: &long_term_store,
@@ -1662,6 +1637,7 @@ mod tests {
             )
             .unwrap();
 
+        execution_state_store.clear("chat-a").unwrap();
         self_model_store.clear(&subject_id).unwrap();
         self_authored_core_store.clear(&subject_id).unwrap();
         self_continuity_store.clear(&subject_id).unwrap();
@@ -1683,7 +1659,6 @@ mod tests {
                 long_term_memory_store: &long_term_store,
                 session_summary_store: &session_summary_store,
                 execution_state_store: &execution_state_store,
-                relationship_constitution_store: &relationship_constitution_store,
             },
             120,
         );
@@ -1692,10 +1667,15 @@ mod tests {
             report.action,
             SoulKernelRecoveryAction::RestoredFromRuntimeBundle
         );
-        assert!(report.status_after.minimum_viable);
-        assert!(self_model_store.get(&subject_id).unwrap().is_some());
-        assert!(self_authored_core_store.get(&subject_id).unwrap().is_some());
-        assert!(self_continuity_store.get(&subject_id).unwrap().is_some());
+        assert!(report
+            .restored_layers
+            .iter()
+            .any(|layer| layer == "execution_state"));
+        assert!(execution_state_store.get("chat-a").unwrap().is_some());
+        // Generic continuity snapshot import must never mutate protected Soul layers.
+        assert!(self_model_store.get(&subject_id).unwrap().is_none());
+        assert!(self_authored_core_store.get(&subject_id).unwrap().is_none());
+        assert!(self_continuity_store.get(&subject_id).unwrap().is_none());
         let audit = workflow_audit_snapshot(4);
         assert!(audit.summary.executed >= 1);
         assert!(audit
@@ -1724,7 +1704,6 @@ mod tests {
         let relationship_topology_store = TestRelationshipTopologyStore::default();
         let session_summary_store = TestSessionSummaryStore::default();
         let execution_state_store = TestExecutionStateStore::default();
-        let relationship_constitution_store = TestRelationshipConstitutionStore::default();
 
         let report = ensure_soul_kernel_recovery(
             SoulKernelRecoveryContext {
@@ -1743,7 +1722,6 @@ mod tests {
                 long_term_memory_store: &long_term_store,
                 session_summary_store: &session_summary_store,
                 execution_state_store: &execution_state_store,
-                relationship_constitution_store: &relationship_constitution_store,
             },
             120,
         );
@@ -1869,7 +1847,6 @@ mod tests {
                 long_term_memory_store: &long_term_store,
                 session_summary_store: &session_summary_store,
                 execution_state_store: &execution_state_store,
-                relationship_constitution_store: &relationship_constitution_store,
             },
             120,
         );

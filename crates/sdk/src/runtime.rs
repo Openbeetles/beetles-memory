@@ -1325,8 +1325,6 @@ use self::soul_store_adapters::RecallOperationAuthoritySnapshot;
 #[allow(unused_imports)]
 use self::soul_store_adapters::RecallPrivacyBuildContext;
 #[allow(unused_imports)]
-use self::soul_store_adapters::RejectingContinuitySoulImportStore;
-#[allow(unused_imports)]
 use self::soul_store_adapters::RuntimeSkillMaterializerDispatchReceipt;
 #[allow(unused_imports)]
 use self::soul_store_adapters::RuntimeSkillMaterializerObservation;
@@ -1795,8 +1793,6 @@ use self::continuity_and_hygiene_helpers::redacted_transcript_slice_to_session_m
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::redacted_transcript_slice_to_session_records;
 #[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::reject_legacy_governance_queue;
-#[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::runtime_awareness_profile_label;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::sanitize_transcript_lifecycle_report_for_view;
@@ -1859,8 +1855,6 @@ use self::continuity_and_hygiene_helpers::PlanningLongTermTransitionIntent;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::PlanningLongTermVersionIntent;
 #[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::REL_PATH_DEFERRED_GOVERNANCE_JOBS;
-#[allow(unused_imports)]
 use self::transcript_session::TranscriptBackedSessionStore;
 #[allow(unused_imports)]
 use self::transcript_session::TranscriptKeyUnavailableSessionStore;
@@ -1912,6 +1906,8 @@ use self::operator_surface_helpers::skill_matches_query;
 use self::operator_surface_helpers::transcript_evidence_refs_from_display_citations;
 #[allow(unused_imports)]
 pub use self::operator_surface_helpers::MemoryRuntimeBuilder;
+#[cfg(test)]
+mod r_batch6_inspect_tests;
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 mod recall_immutable_session_tests;
 #[cfg(test)]

@@ -614,7 +614,7 @@ impl MemoryRuntime {
         })
     }
 
-    fn ensure_soul_authority(
+    pub(super) fn ensure_soul_authority(
         &self,
         operation: SubjectSoulSdkOperation,
     ) -> SubjectSoulSdkResult<()> {
