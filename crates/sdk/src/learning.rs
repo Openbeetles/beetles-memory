@@ -279,36 +279,17 @@ impl MemoryLearningAttachmentStatusAuthority {
 pub struct ImmutableGovernanceExecutionBinding {
     pub binding_id: String,
     pub binding_revision: u64,
-    pub source_owner_id: String,
-    pub source_config_id: String,
-    pub protocol: crate::PostTurnGovernanceProviderProtocolV1,
-    pub endpoint: String,
-    pub model_id: String,
-    pub credential_reference: Option<String>,
-    pub request_timeout_ms: u64,
-    pub max_input_tokens: u64,
-    pub max_output_tokens: u64,
-    pub provider_permission_generation: u64,
+    pub spec: crate::GovernanceBindingSpecV1,
     pub canonical_digest: String,
 }
 
 impl ImmutableGovernanceExecutionBinding {
     fn validate(&self) -> Result<()> {
+        self.spec.validate_with_stage("memory_learning_binding")?;
         if self.binding_id.trim().is_empty()
             || self.binding_id.trim() != self.binding_id
             || self.binding_revision == 0
-            || self.endpoint.trim().is_empty()
-            || self.endpoint.trim() != self.endpoint
-            || self.model_id.trim().is_empty()
-            || self.model_id.trim() != self.model_id
-            || self
-                .credential_reference
-                .as_deref()
-                .is_some_and(|value| value.trim().is_empty() || value.trim() != value)
-            || self.request_timeout_ms == 0
-            || self.max_input_tokens == 0
-            || self.max_output_tokens == 0
-            || self.provider_permission_generation == 0
+            || self.binding_revision != self.spec.source_revision
             || self.canonical_digest.len() != 71
             || !self.canonical_digest.starts_with("sha256:")
             || !self.canonical_digest[7..]
@@ -327,16 +308,7 @@ impl ImmutableGovernanceExecutionBinding {
         Self {
             binding_id: snapshot.binding_id,
             binding_revision: snapshot.binding_revision,
-            source_owner_id: snapshot.source_owner_id,
-            source_config_id: snapshot.source_config_id,
-            protocol: snapshot.protocol,
-            endpoint: snapshot.endpoint,
-            model_id: snapshot.model_id,
-            credential_reference: snapshot.credential_reference,
-            request_timeout_ms: snapshot.request_timeout_ms,
-            max_input_tokens: snapshot.max_input_tokens,
-            max_output_tokens: snapshot.max_output_tokens,
-            provider_permission_generation: snapshot.provider_permission_generation,
+            spec: snapshot.spec,
             canonical_digest: snapshot.canonical_digest,
         }
     }
@@ -727,7 +699,7 @@ impl MemoryLearningEngine {
                 job_id: job.job_id.clone(),
                 binding_id: binding.binding_id.clone(),
                 binding_revision: binding.binding_revision,
-                model_id: binding.model_id.clone(),
+                model_id: binding.spec.model_id.clone(),
             },
         ) {
             Ok(authority) => authority,

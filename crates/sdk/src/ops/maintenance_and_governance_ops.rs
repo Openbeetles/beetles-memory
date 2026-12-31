@@ -143,20 +143,7 @@ pub struct MemoryGovernanceAttemptAuthorityReport {
     pub authority: PostTurnGovernanceAttemptAuthorityV3,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryGovernanceBindingInstallRequest {
-    pub source_owner_id: String,
-    pub source_config_id: String,
-    pub source_revision: u64,
-    pub protocol: bm_core::memory::PostTurnGovernanceProviderProtocolV1,
-    pub endpoint: String,
-    pub model_id: String,
-    pub credential_reference: Option<String>,
-    pub request_timeout_ms: u64,
-    pub max_input_tokens: u64,
-    pub max_output_tokens: u64,
-    pub provider_permission_generation: u64,
-}
+pub type MemoryGovernanceBindingInstallRequest = bm_core::memory::GovernanceBindingSpecV1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceBindingInstallReport {

@@ -794,3 +794,123 @@ fn externally_tampered_revision_file_fails_closed_on_subsequent_view_and_executi
     let _ = fs::remove_dir_all(&revision_root);
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn stale_schema_v3_flat_revision_file_fails_closed() {
+    let path = temp_store("stale-v3-revision");
+    let revision_root = append_suffix(&path, ".memory-governance-model");
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
+        .with_fsync(false);
+    let runtime = default_runtime(store.clone());
+    let saved = runtime
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiCompatible,
+            "https://api.example.test/v1",
+        ))
+        .expect("save initial v4 config");
+    let binding_id = saved.binding_id.clone().expect("binding id");
+    let revisions = revision_files(&revision_root);
+    assert_eq!(revisions.len(), 1);
+    let stale_v3 = serde_json::json!({
+        "schemaVersion": 3,
+        "bindingId": binding_id,
+        "enabled": true,
+        "protocol": "open_ai_compatible",
+        "endpoint": "https://api.example.test/v1",
+        "model": "gpt-4o-mini",
+        "authMode": { "kind": "local_unauthenticated" },
+        "requestTimeoutMs": 10000,
+        "maxInputTokens": 4096,
+        "maxOutputTokens": 1024,
+        "configRevision": 1
+    });
+    fs::write(&revisions[0], serde_json::to_vec_pretty(&stale_v3).unwrap())
+        .expect("overwrite with stale v3 flat json");
+
+    let live_view = runtime.console_governance_model();
+    assert!(!live_view.configured);
+    assert_eq!(live_view.readiness, "blocked_config_read");
+    runtime
+        .governance_model_execution_binding()
+        .expect_err("stale v3 flat json must fail closed on live reload");
+    drop(runtime);
+
+    let err = match EntryRuntime::open(EntryRuntimeConfig {
+        identity: EntryIdentity {
+            agent_id: "gov-model-agent".to_string(),
+            owner_id: "owner-default".to_string(),
+        },
+        scope: EntryScope {
+            conversation_id: None,
+            channel: "console".to_string(),
+            chat_id: "gov-model-chat".to_string(),
+        },
+        store: store.clone(),
+        transports: EntryTransportConfig::all_disabled().with_cli(true),
+        auth: EntryAuthConfig::disabled_for_local(),
+        idempotency: EntryIdempotencyConfig { max_keys: 16 },
+        privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+        capability: {
+            let mut capability = MemoryCapabilityPolicy::strict_profile();
+            capability.communication_adapter_enabled = true;
+            capability
+        },
+    }) {
+        Ok(_) => panic!("stale v3 flat json must fail closed on reopen"),
+        Err(err) => err,
+    };
+    assert_eq!(err.stage(), "entry_governance_model");
+
+    let stale_nested_v3 = serde_json::json!({
+        "schemaVersion": 3,
+        "enabled": true,
+        "execution": {
+            "bindingId": binding_id,
+            "protocol": "open_ai_compatible",
+            "endpoint": "https://api.example.test/v1",
+            "model": "gpt-4o-mini",
+            "authMode": { "kind": "local_unauthenticated" },
+            "requestTimeoutMs": 10000,
+            "maxInputTokens": 4096,
+            "maxOutputTokens": 1024,
+            "configRevision": 1
+        }
+    });
+    fs::write(
+        &revisions[0],
+        serde_json::to_vec_pretty(&stale_nested_v3).unwrap(),
+    )
+    .expect("overwrite with stale v3 nested json");
+    let err_v3 = match EntryRuntime::open(EntryRuntimeConfig {
+        identity: EntryIdentity {
+            agent_id: "gov-model-agent".to_string(),
+            owner_id: "owner-default".to_string(),
+        },
+        scope: EntryScope {
+            conversation_id: None,
+            channel: "console".to_string(),
+            chat_id: "gov-model-chat".to_string(),
+        },
+        store,
+        transports: EntryTransportConfig::all_disabled().with_cli(true),
+        auth: EntryAuthConfig::disabled_for_local(),
+        idempotency: EntryIdempotencyConfig { max_keys: 16 },
+        privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+        capability: {
+            let mut capability = MemoryCapabilityPolicy::strict_profile();
+            capability.communication_adapter_enabled = true;
+            capability
+        },
+    }) {
+        Ok(_) => panic!("schemaVersion 3 nested json must fail closed"),
+        Err(err) => err,
+    };
+    assert_eq!(err_v3.stage(), "entry_governance_model");
+    assert!(err_v3
+        .to_string()
+        .contains("unsupported memory governance model schema version"));
+
+    let _ = fs::remove_dir_all(&revision_root);
+    let _ = fs::remove_file(&path);
+}

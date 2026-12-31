@@ -19,10 +19,7 @@ mod scheduler;
 use scheduler::{service_loop, AttachmentSchedule, WakeState};
 
 use crate::ConfiguredGovernanceLlmClient;
-use crate::{
-    EntryGovernanceModelAuthMode, EntryGovernanceModelExecutionBinding,
-    EntryGovernanceModelProtocol,
-};
+use crate::{EntryGovernanceModelAuthMode, EntryGovernanceModelExecutionBinding};
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -46,50 +43,14 @@ const DEFAULT_RESPONSE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceProviderBinding {
-    pub source_owner_id: String,
-    pub source_config_id: String,
-    pub source_revision: u64,
-    pub protocol: EntryGovernanceModelProtocol,
-    pub endpoint: String,
-    pub model_id: String,
-    pub credential_reference: Option<String>,
-    pub request_timeout_ms: u64,
-    pub max_input_tokens: usize,
-    pub max_output_tokens: usize,
-    pub provider_permission_generation: u64,
+    pub spec: bm_sdk::GovernanceBindingSpecV1,
 }
 
 impl GovernanceProviderBinding {
     pub fn validate(&self) -> bm_sdk::Result<()> {
-        if self.source_owner_id.trim().is_empty()
-            || self.source_owner_id.trim() != self.source_owner_id
-            || self.source_config_id.trim().is_empty()
-            || self.source_config_id.trim() != self.source_config_id
-            || self.source_revision == 0
-            || self.model_id.trim().is_empty()
-            || self.model_id.trim() != self.model_id
-            || self.request_timeout_ms == 0
-            || self.max_input_tokens == 0
-            || self.max_output_tokens == 0
-            || self.provider_permission_generation == 0
-        {
-            return Err(bm_sdk::Error::invalid_input(
-                "memory_learning_binding",
-                "binding identity, revision, model, timeout, and budgets must be exact",
-            ));
-        }
-        if self
-            .credential_reference
-            .as_ref()
-            .is_some_and(|reference| reference.trim().is_empty() || reference.trim() != reference)
-        {
-            return Err(bm_sdk::Error::invalid_input(
-                "memory_learning_binding",
-                "credential reference must be canonical",
-            ));
-        }
+        self.spec.validate_with_stage("memory_learning_binding")?;
         let endpoint = crate::endpoint_url::ParsedEndpointUrl::parse_with_stage(
-            &self.endpoint,
+            &self.spec.endpoint,
             "memory_learning_binding",
         )?;
         let loopback = endpoint.is_loopback();
@@ -99,7 +60,7 @@ impl GovernanceProviderBinding {
                 "non-loopback endpoint must use HTTPS",
             ));
         }
-        if self.credential_reference.is_none() && !loopback {
+        if self.spec.credential_reference.is_none() && !loopback {
             return Err(bm_sdk::Error::invalid_input(
                 "memory_learning_binding",
                 "remote endpoint requires a credential reference",
@@ -109,75 +70,45 @@ impl GovernanceProviderBinding {
     }
 
     pub(crate) fn install_request(&self) -> MemoryGovernanceBindingInstallRequest {
-        MemoryGovernanceBindingInstallRequest {
-            source_owner_id: self.source_owner_id.clone(),
-            source_config_id: self.source_config_id.clone(),
-            source_revision: self.source_revision,
-            protocol: match self.protocol {
-                EntryGovernanceModelProtocol::OpenAiCompatible => {
-                    PostTurnGovernanceProviderProtocolV1::OpenAiCompatible
-                }
-                EntryGovernanceModelProtocol::OpenAiResponses => {
-                    PostTurnGovernanceProviderProtocolV1::OpenAiResponses
-                }
-                EntryGovernanceModelProtocol::OllamaNative => {
-                    PostTurnGovernanceProviderProtocolV1::OllamaNative
-                }
-                EntryGovernanceModelProtocol::AnthropicMessages => {
-                    PostTurnGovernanceProviderProtocolV1::AnthropicMessages
-                }
-            },
-            endpoint: self.endpoint.clone(),
-            model_id: self.model_id.clone(),
-            credential_reference: self.credential_reference.clone(),
-            request_timeout_ms: self.request_timeout_ms,
-            max_input_tokens: self.max_input_tokens as u64,
-            max_output_tokens: self.max_output_tokens as u64,
-            provider_permission_generation: self.provider_permission_generation,
-        }
+        self.spec.clone()
     }
 
     pub(crate) fn canonical_binding_id(&self) -> bm_sdk::Result<String> {
-        let request = self.install_request();
-        let snapshot = bm_sdk::PostTurnGovernanceBindingSnapshotV1::new(
-            request.source_owner_id,
-            request.source_config_id,
-            request.source_revision,
-            request.protocol,
-            request.endpoint,
-            request.model_id,
-            request.credential_reference,
-            request.request_timeout_ms,
-            request.max_input_tokens,
-            request.max_output_tokens,
-            request.provider_permission_generation,
-            1,
-        )?;
-        Ok(snapshot.binding_id)
+        self.spec.binding_id()
+    }
+
+    pub(crate) fn to_local_llm_binding(
+        binding_id: String,
+        spec: &bm_sdk::GovernanceBindingSpecV1,
+        config_revision: u64,
+    ) -> bm_sdk::Result<EntryGovernanceModelExecutionBinding> {
+        Ok(EntryGovernanceModelExecutionBinding {
+            binding_id,
+            protocol: spec.protocol,
+            endpoint: spec.endpoint.clone(),
+            model: spec.model_id.clone(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: spec.request_timeout_ms,
+            max_input_tokens: usize::try_from(spec.max_input_tokens).map_err(|_| {
+                bm_sdk::Error::config("memory_learning_binding", "input token budget overflow")
+            })?,
+            max_output_tokens: usize::try_from(spec.max_output_tokens).map_err(|_| {
+                bm_sdk::Error::config("memory_learning_binding", "output token budget overflow")
+            })?,
+            config_revision,
+        })
     }
 
     fn llm_binding(
         binding: &ImmutableGovernanceExecutionBinding,
     ) -> bm_sdk::Result<EntryGovernanceModelExecutionBinding> {
-        Ok(EntryGovernanceModelExecutionBinding {
-            binding_id: binding.binding_id.clone(),
-            protocol: entry_protocol(binding.protocol),
-            endpoint: binding.endpoint.clone(),
-            model: binding.model_id.clone(),
-            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
-            request_timeout_ms: binding.request_timeout_ms,
-            max_input_tokens: usize::try_from(binding.max_input_tokens).map_err(|_| {
-                bm_sdk::Error::config("memory_learning_binding", "input token budget overflow")
-            })?,
-            max_output_tokens: usize::try_from(binding.max_output_tokens).map_err(|_| {
-                bm_sdk::Error::config("memory_learning_binding", "output token budget overflow")
-            })?,
-            config_revision: binding.binding_revision,
-        })
+        Self::to_local_llm_binding(
+            binding.binding_id.clone(),
+            &binding.spec,
+            binding.binding_revision,
+        )
     }
-}
 
-impl GovernanceProviderBinding {
     pub(crate) fn from_entry_binding(
         binding: EntryGovernanceModelExecutionBinding,
         source_owner_id: String,
@@ -190,34 +121,19 @@ impl GovernanceProviderBinding {
             EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
         };
         Self {
-            source_owner_id,
-            source_config_id,
-            source_revision: binding.config_revision,
-            protocol: binding.protocol,
-            endpoint: binding.endpoint,
-            model_id: binding.model,
-            credential_reference,
-            request_timeout_ms: binding.request_timeout_ms,
-            max_input_tokens: binding.max_input_tokens,
-            max_output_tokens: binding.max_output_tokens,
-            provider_permission_generation: 1,
-        }
-    }
-}
-
-fn entry_protocol(protocol: PostTurnGovernanceProviderProtocolV1) -> EntryGovernanceModelProtocol {
-    match protocol {
-        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => {
-            EntryGovernanceModelProtocol::OpenAiCompatible
-        }
-        PostTurnGovernanceProviderProtocolV1::OpenAiResponses => {
-            EntryGovernanceModelProtocol::OpenAiResponses
-        }
-        PostTurnGovernanceProviderProtocolV1::OllamaNative => {
-            EntryGovernanceModelProtocol::OllamaNative
-        }
-        PostTurnGovernanceProviderProtocolV1::AnthropicMessages => {
-            EntryGovernanceModelProtocol::AnthropicMessages
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id,
+                source_config_id,
+                source_revision: binding.config_revision,
+                protocol: binding.protocol,
+                endpoint: binding.endpoint,
+                model_id: binding.model,
+                credential_reference,
+                request_timeout_ms: binding.request_timeout_ms,
+                max_input_tokens: binding.max_input_tokens as u64,
+                max_output_tokens: binding.max_output_tokens as u64,
+                provider_permission_generation: 1,
+            },
         }
     }
 }
@@ -299,12 +215,7 @@ impl ResolvedGovernanceCredential {
         let secret = std::str::from_utf8(&self.secret).map_err(|_| {
             bm_sdk::Error::invalid_input("governance_credential", "credential secret must be UTF-8")
         })?;
-        Ok(
-            crate::governance_model_client::GovernanceAuthHeader::for_protocol(
-                entry_protocol(protocol),
-                secret,
-            ),
-        )
+        Ok(crate::governance_model_client::GovernanceAuthHeader::for_protocol(protocol, secret))
     }
 }
 
@@ -872,7 +783,8 @@ impl MemoryLearningService {
                     "binding source has no current configuration",
                 )
             })?;
-        if current.source_config_id != source_config_id || current.source_revision < source_revision
+        if current.spec.source_config_id != source_config_id
+            || current.spec.source_revision < source_revision
         {
             return Err(bm_sdk::Error::conflict(
                 "memory_learning_provider_config_changed",
@@ -938,8 +850,8 @@ impl MemoryLearningService {
                     "binding source has no current configuration",
                 )
             })?;
-        if current.source_config_id != source_config_id
-            || current.source_revision != source_revision
+        if current.spec.source_config_id != source_config_id
+            || current.spec.source_revision != source_revision
         {
             return Err(bm_sdk::Error::conflict(
                 "memory_learning_provider_permission_changed",

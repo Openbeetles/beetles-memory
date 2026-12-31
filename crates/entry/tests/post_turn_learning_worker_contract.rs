@@ -1397,17 +1397,19 @@ fn start_pl3_service(
     impl GovernanceBindingSource for Binding {
         fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
             Ok(Some(GovernanceProviderBinding {
-                source_owner_id: "pl3-host".into(),
-                source_config_id: "single-provider".into(),
-                source_revision: 1,
-                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
-                endpoint: self.0.clone(),
-                model_id: "synthetic".into(),
-                credential_reference: None,
-                request_timeout_ms: 5000,
-                max_input_tokens: 8192,
-                max_output_tokens: 2048,
-                provider_permission_generation: 1,
+                spec: bm_sdk::GovernanceBindingSpecV1 {
+                    source_owner_id: "pl3-host".into(),
+                    source_config_id: "single-provider".into(),
+                    source_revision: 1,
+                    protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                    endpoint: self.0.clone(),
+                    model_id: "synthetic".into(),
+                    credential_reference: None,
+                    request_timeout_ms: 5000,
+                    max_input_tokens: 8192,
+                    max_output_tokens: 2048,
+                    provider_permission_generation: 1,
+                },
             }))
         }
 
@@ -1627,17 +1629,19 @@ fn subject_wide_learning_service_recovers_cross_channel_credential_and_permissio
     impl GovernanceBindingSource for DynamicBinding {
         fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
             Ok(Some(GovernanceProviderBinding {
-                source_owner_id: "cross-channel-fixture".into(),
-                source_config_id: "cross-cfg".into(),
-                source_revision: 1,
-                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
-                endpoint: self.endpoint.clone(),
-                model_id: "fixture-memory-model".into(),
-                credential_reference: Some("SYNTH_CROSS_CRED".into()),
-                request_timeout_ms: 5_000,
-                max_input_tokens: 8_192,
-                max_output_tokens: 512,
-                provider_permission_generation: 1,
+                spec: bm_sdk::GovernanceBindingSpecV1 {
+                    source_owner_id: "cross-channel-fixture".into(),
+                    source_config_id: "cross-cfg".into(),
+                    source_revision: 1,
+                    protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                    endpoint: self.endpoint.clone(),
+                    model_id: "fixture-memory-model".into(),
+                    credential_reference: Some("SYNTH_CROSS_CRED".into()),
+                    request_timeout_ms: 5_000,
+                    max_input_tokens: 8_192,
+                    max_output_tokens: 512,
+                    provider_permission_generation: 1,
+                },
             }))
         }
         fn with_current_binding(
@@ -1808,17 +1812,19 @@ fn dropping_last_service_handle_during_slow_http_releases_sqlite_lease_for_immed
     let server =
         FakeOpenAiServer::start_with_options(0, Duration::ZERO, false, false, false, Some(gate_rx));
     let binding = GovernanceProviderBinding {
-        source_owner_id: "owner-default".into(),
-        source_config_id: "drop-lease-cfg".into(),
-        source_revision: 1,
-        protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
-        endpoint: server.endpoint(),
-        model_id: "synthetic-drop-lease".into(),
-        credential_reference: None,
-        request_timeout_ms: 10_000,
-        max_input_tokens: 4_096,
-        max_output_tokens: 1_024,
-        provider_permission_generation: 1,
+        spec: bm_sdk::GovernanceBindingSpecV1 {
+            source_owner_id: "owner-default".into(),
+            source_config_id: "drop-lease-cfg".into(),
+            source_revision: 1,
+            protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+            endpoint: server.endpoint(),
+            model_id: "synthetic-drop-lease".into(),
+            credential_reference: None,
+            request_timeout_ms: 10_000,
+            max_input_tokens: 4_096,
+            max_output_tokens: 1_024,
+            provider_permission_generation: 1,
+        },
     };
 
     let (service1, _att1) = MemoryLearningService::builder(rt1.clone())

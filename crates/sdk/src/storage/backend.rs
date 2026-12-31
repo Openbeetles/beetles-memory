@@ -85,6 +85,18 @@ pub(crate) trait StorageSnapshot {
 
     fn read_events(&self) -> Result<Vec<MemoryStoreEvent>>;
 
+    fn visit_events_paged(
+        &self,
+        page_size: usize,
+        visit: &mut dyn FnMut(&MemoryStoreEvent) -> Result<()>,
+    ) -> Result<()> {
+        let _ = page_size;
+        for event in self.read_events()? {
+            visit(&event)?;
+        }
+        Ok(())
+    }
+
     fn export_snapshot(&self) -> Result<StoreSnapshot>;
 
     fn generation(&self) -> Result<u64>;

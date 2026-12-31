@@ -200,8 +200,8 @@ impl GovernanceExecutionPort for Execution<'_> {
         egress: &GovernanceEgressAuthority,
         operation: &mut dyn GovernanceExecutionOperation,
     ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
-        assert_eq!(binding.model_id, "synthetic");
-        assert_eq!(binding.model_id, envelope.model_id);
+        assert_eq!(binding.spec.model_id, "synthetic");
+        assert_eq!(binding.spec.model_id, envelope.model_id);
         egress
             .revalidate_before_egress()
             .map_err(GovernanceExecutionPortFailure::Other)?;

@@ -1244,11 +1244,11 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
         })
         .unwrap();
     assert_eq!(
-        anthropic.binding.protocol,
+        anthropic.binding.spec.protocol,
         PostTurnGovernanceProviderProtocolV1::AnthropicMessages
     );
     assert_eq!(
-        openai_responses.binding.protocol,
+        openai_responses.binding.spec.protocol,
         PostTurnGovernanceProviderProtocolV1::OpenAiResponses
     );
     assert_ne!(

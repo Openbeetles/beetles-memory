@@ -231,8 +231,8 @@ fn binding_snapshot_has_exact_revision_ref(
     index: &PostTurnGovernanceBindingRevisionIndexV1,
 ) -> bool {
     index.binding_id == snapshot.binding_id
-        && index.source_owner_id == snapshot.source_owner_id
-        && index.source_config_id == snapshot.source_config_id
+        && index.source_owner_id == snapshot.spec.source_owner_id
+        && index.source_config_id == snapshot.spec.source_config_id
         && index.revisions.iter().any(|rev| {
             rev.binding_revision == snapshot.binding_revision
                 && rev.canonical_digest == snapshot.canonical_digest
@@ -285,8 +285,8 @@ pub(crate) fn ensure_binding_snapshot(
             .clone()
             .unwrap_or_else(|| PostTurnGovernanceBindingRevisionIndexV1::empty(snapshot));
         if after_index.binding_id != snapshot.binding_id
-            || after_index.source_owner_id != snapshot.source_owner_id
-            || after_index.source_config_id != snapshot.source_config_id
+            || after_index.source_owner_id != snapshot.spec.source_owner_id
+            || after_index.source_config_id != snapshot.spec.source_config_id
         {
             return Err(Error::config(
                 "post_turn_governance_binding_revision_index",

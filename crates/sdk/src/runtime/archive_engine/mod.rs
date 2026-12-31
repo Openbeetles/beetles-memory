@@ -10,6 +10,7 @@ pub(crate) mod graph_and_manifest_rebuild;
 pub(crate) mod paged_staging;
 pub(crate) mod portable_ops;
 pub(crate) mod projection;
+pub(crate) mod root_inspect;
 pub(crate) mod scope_ownership;
 pub(crate) mod snapshot_verify;
 pub(crate) mod target_reconcile;
@@ -38,6 +39,8 @@ mod wire;
 mod hardening_tests;
 #[cfg(test)]
 mod r_batch7_tests;
+#[cfg(test)]
+mod root_inspect_tests;
 #[cfg(all(test, feature = "sqlite-store"))]
 mod stream_tests;
 #[cfg(test)]

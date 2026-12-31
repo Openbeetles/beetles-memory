@@ -35,7 +35,8 @@ use super::disclosure::{
     snapshot_namespace_requires_private_export, ArchiveEventDisclosure,
 };
 use super::graph_and_manifest_rebuild::{
-    rebuild_disclosed_recall_manifest_closure, rebuild_projected_graph_closure,
+    rebuild_disclosed_recall_manifest_closure,
+    rebuild_disclosed_recall_manifest_closure_with_blob_fallback, rebuild_projected_graph_closure,
 };
 use super::scope_ownership::validate_scoped_snapshot_ownership;
 
@@ -146,25 +147,10 @@ fn allowed_blob_keys_for_snapshot(
     Ok(allowed)
 }
 
-pub(crate) fn project_subject_archive_with_blob_fallback(
+fn strip_protected_and_local_subject_docs(
     snapshot: &mut StoreSnapshot,
-    blob_fallback: Option<&dyn crate::storage::backend::StorageSnapshot>,
-    scope: &MemoryArchiveScope,
-    include_private: bool,
     include_visual_media: bool,
-    capacity: StoreCapacityBudget,
-    max_retained_ltm_revisions: usize,
-) -> Result<(usize, ArchiveEventDisclosure)> {
-    let (space, subject) = match scope {
-        MemoryArchiveScope::Subject {
-            memory_space_id,
-            mounted_subject_id,
-        } => (memory_space_id.as_str(), mounted_subject_id.as_str()),
-        MemoryArchiveScope::SharedProgram { .. } => {
-            return Err(Error::config(EXPORT_STAGE, "subject scope required"));
-        }
-    };
-    let mut redactions = 0usize;
+) -> Result<()> {
     // Drop protected local owners, live visual auth, and query keyring.
     // Structural local-only drops are NOT privacy redactions (matches legacy projection).
     let mut kept_json = BTreeMap::new();
@@ -191,6 +177,132 @@ pub(crate) fn project_subject_archive_with_blob_fallback(
         }
     }
     snapshot.json = kept_json;
+    Ok(())
+}
+
+fn prune_private_subject_archive(
+    snapshot: &mut StoreSnapshot,
+    space: &str,
+    subject: &str,
+    capacity: StoreCapacityBudget,
+    max_retained_ltm_revisions: usize,
+) -> Result<(usize, ArchiveEventDisclosure)> {
+    let mut redactions = 0usize;
+    let before_owners = governed_snapshot_owner_refs(snapshot)?;
+    let removed_addresses = rebuild_projected_long_term_private_closure(
+        snapshot,
+        space,
+        capacity.kv_max_entries,
+        max_retained_ltm_revisions,
+    )?;
+    redactions += removed_addresses
+        .values()
+        .map(std::collections::BTreeSet::len)
+        .sum::<usize>();
+    let mut pub_json = BTreeMap::new();
+    for (ns, map) in std::mem::take(&mut snapshot.json) {
+        let kept: BTreeMap<String, Value> = map
+            .into_iter()
+            .filter(|(_, v)| {
+                if snapshot_doc_requires_private_export(&ns, v) {
+                    redactions += 1;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if !kept.is_empty() {
+            pub_json.insert(ns, kept);
+        }
+    }
+    snapshot.json = pub_json;
+    let before_blobs: usize = snapshot.blobs.values().map(BTreeMap::len).sum();
+    snapshot
+        .blobs
+        .retain(|ns, _| !snapshot_namespace_requires_private_export(ns));
+    redactions += before_blobs.saturating_sub(snapshot.blobs.values().map(BTreeMap::len).sum());
+    let after_owners = governed_snapshot_owner_refs(snapshot)?;
+    let owner_removed = before_owners != after_owners;
+    rebuild_projected_evidence_source_claim_closure(
+        snapshot,
+        space,
+        subject,
+        capacity.kv_max_entries,
+    )?;
+    rebuild_projected_facet_closure(snapshot, space, subject, &after_owners)?;
+    if owner_removed {
+        rebuild_projected_graph_closure(snapshot, space, subject, &after_owners)?;
+    }
+    let disclosure = ArchiveEventDisclosure {
+        removed_governed_owners: owner_removed,
+        removed_addresses,
+    };
+    let ev_before = snapshot.events.len();
+    snapshot
+        .events
+        .retain(|ev| disclosure.permits(ev, MemorySpacePrivateMaterialPolicy::ExcludePrivate));
+    redactions += ev_before.saturating_sub(snapshot.events.len());
+    rebuild_disclosed_recall_manifest_closure(snapshot)?;
+    Ok((redactions, disclosure))
+}
+
+/// Projects a public (`ExcludePrivate`) subject snapshot for read-only archive root inspection.
+///
+/// Callers intentionally omit `PrivateArchiveOnly` tables (such as transcripts and visual
+/// perception episodes) while retaining all `PublicClosure` and `PerDocumentPrivacyClass` tables
+/// so private/visual-derived long-term memory and evidence pruning produces the exact same public
+/// closure and `ArchiveEventDisclosure` as full `export_memory_space`. Corruption confined
+/// strictly to `PrivateArchiveOnly` tables is detected by `IncludePrivate` or full export.
+pub(crate) fn project_public_subject_archive_for_inspect(
+    snapshot: &mut StoreSnapshot,
+    scope: &MemoryArchiveScope,
+    capacity: StoreCapacityBudget,
+    max_retained_ltm_revisions: usize,
+) -> Result<ArchiveEventDisclosure> {
+    let (space, subject) = match scope {
+        MemoryArchiveScope::Subject {
+            memory_space_id,
+            mounted_subject_id,
+        } => (memory_space_id.as_str(), mounted_subject_id.as_str()),
+        MemoryArchiveScope::SharedProgram { .. } => {
+            return Err(Error::config(EXPORT_STAGE, "subject scope required"));
+        }
+    };
+    strip_protected_and_local_subject_docs(snapshot, false)?;
+    validate_scoped_snapshot_ownership(snapshot, scope, capacity)?;
+    snapshot.blobs.clear();
+    let (_, disclosure) = prune_private_subject_archive(
+        snapshot,
+        space,
+        subject,
+        capacity,
+        max_retained_ltm_revisions,
+    )?;
+    rebuild_perception_archive_roots(snapshot)?;
+    validate_scoped_governed_closure(snapshot, scope, capacity)?;
+    Ok(disclosure)
+}
+
+pub(crate) fn project_subject_archive_with_blob_fallback(
+    snapshot: &mut StoreSnapshot,
+    blob_fallback: Option<&dyn crate::storage::backend::StorageSnapshot>,
+    scope: &MemoryArchiveScope,
+    include_private: bool,
+    include_visual_media: bool,
+    capacity: StoreCapacityBudget,
+    max_retained_ltm_revisions: usize,
+) -> Result<(usize, ArchiveEventDisclosure)> {
+    let (space, subject) = match scope {
+        MemoryArchiveScope::Subject {
+            memory_space_id,
+            mounted_subject_id,
+        } => (memory_space_id.as_str(), mounted_subject_id.as_str()),
+        MemoryArchiveScope::SharedProgram { .. } => {
+            return Err(Error::config(EXPORT_STAGE, "subject scope required"));
+        }
+    };
+    strip_protected_and_local_subject_docs(snapshot, include_visual_media)?;
     validate_scoped_snapshot_ownership(snapshot, scope, capacity)?;
     scrub_open_v32_turns_from_snapshot(snapshot)?;
     retain_owned_transcript_blobs(snapshot)?;
@@ -228,7 +340,15 @@ pub(crate) fn project_subject_archive_with_blob_fallback(
         }
     }
     if procedural_redactions > 0 {
-        rebuild_disclosed_recall_manifest_closure(snapshot)?;
+        if let Some(fallback) = blob_fallback {
+            let allowed = allowed_blob_keys_for_snapshot(snapshot, scope, include_visual_media)?;
+            rebuild_disclosed_recall_manifest_closure_with_blob_fallback(
+                snapshot,
+                Some((fallback, &allowed)),
+            )?;
+        } else {
+            rebuild_disclosed_recall_manifest_closure(snapshot)?;
+        }
     }
 
     snapshot
@@ -241,66 +361,16 @@ pub(crate) fn project_subject_archive_with_blob_fallback(
             || (include_private && ns == CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE)
     });
 
-    let disclosure = if !include_private {
-        let before_owners = governed_snapshot_owner_refs(snapshot)?;
-        let removed_addresses = rebuild_projected_long_term_private_closure(
-            snapshot,
-            space,
-            capacity.kv_max_entries,
-            max_retained_ltm_revisions,
-        )?;
-        redactions += removed_addresses
-            .values()
-            .map(std::collections::BTreeSet::len)
-            .sum::<usize>();
-        let mut pub_json = BTreeMap::new();
-        for (ns, map) in std::mem::take(&mut snapshot.json) {
-            let kept: BTreeMap<String, Value> = map
-                .into_iter()
-                .filter(|(_, v)| {
-                    if snapshot_doc_requires_private_export(&ns, v) {
-                        redactions += 1;
-                        false
-                    } else {
-                        true
-                    }
-                })
-                .collect();
-            if !kept.is_empty() {
-                pub_json.insert(ns, kept);
-            }
-        }
-        snapshot.json = pub_json;
-        let before_blobs: usize = snapshot.blobs.values().map(BTreeMap::len).sum();
-        snapshot
-            .blobs
-            .retain(|ns, _| !snapshot_namespace_requires_private_export(ns));
-        redactions += before_blobs.saturating_sub(snapshot.blobs.values().map(BTreeMap::len).sum());
-        let after_owners = governed_snapshot_owner_refs(snapshot)?;
-        let owner_removed = before_owners != after_owners;
-        rebuild_projected_evidence_source_claim_closure(
+    let (redactions, disclosure) = if !include_private {
+        prune_private_subject_archive(
             snapshot,
             space,
             subject,
-            capacity.kv_max_entries,
-        )?;
-        rebuild_projected_facet_closure(snapshot, space, subject, &after_owners)?;
-        if owner_removed {
-            rebuild_projected_graph_closure(snapshot, space, subject, &after_owners)?;
-        }
-        let d = ArchiveEventDisclosure {
-            removed_governed_owners: owner_removed,
-            removed_addresses,
-        };
-        let ev_before = snapshot.events.len();
-        snapshot
-            .events
-            .retain(|ev| d.permits(ev, MemorySpacePrivateMaterialPolicy::ExcludePrivate));
-        redactions += ev_before.saturating_sub(snapshot.events.len());
-        rebuild_disclosed_recall_manifest_closure(snapshot)?;
-        d
+            capacity,
+            max_retained_ltm_revisions,
+        )?
     } else {
-        ArchiveEventDisclosure::default()
+        (0usize, ArchiveEventDisclosure::default())
     };
 
     rebuild_perception_archive_roots(snapshot)?;

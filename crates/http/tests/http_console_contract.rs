@@ -803,7 +803,7 @@ fn console_workbench_report_route_exposes_runtime_report_summaries() {
         assert_eq!(archive["status"]["available"], false);
         assert_eq!(
             archive["status"]["reason"],
-            "capability unavailable: export.memory_space (forbidden_by_profile) (stage: memory_runtime_operation)"
+            "capability unavailable: inspect.memory_space_archive_root (forbidden_by_profile) (stage: memory_runtime_operation)"
         );
         assert!(archive["archiveRoot"].is_null());
     }

@@ -72,6 +72,7 @@ HOTPATH_UNBOUNDED_SCAN_FILES: tuple[str, ...] = (
     "crates/sdk/src/runtime/perception_store/episodes.rs",
     "crates/sdk/src/runtime/archive_engine/stream_export.rs",
     "crates/sdk/src/runtime/archive_engine/stream_import.rs",
+    "crates/sdk/src/runtime/archive_engine/root_inspect.rs",
     "crates/sdk/src/runtime/archive_engine/scope_ownership.rs",
     "crates/sdk/src/runtime/archive_engine/paged_staging.rs",
     "crates/sdk/src/runtime/archive_engine/target_reconcile.rs",

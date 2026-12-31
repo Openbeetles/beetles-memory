@@ -483,20 +483,7 @@ impl MemoryRuntime {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = &self.config.store_platform;
         let now_secs = self.config.clock.now_secs();
-        let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
-            request.source_owner_id,
-            request.source_config_id,
-            request.source_revision,
-            request.protocol,
-            request.endpoint,
-            request.model_id,
-            request.credential_reference,
-            request.request_timeout_ms,
-            request.max_input_tokens,
-            request.max_output_tokens,
-            request.provider_permission_generation,
-            now_secs,
-        )?;
+        let snapshot = PostTurnGovernanceBindingSnapshotV1::from_spec(request, now_secs)?;
         let snapshot = store_platform.governance_store().ensure_binding_snapshot(
             &self.runtime_budget(),
             &snapshot,
@@ -552,20 +539,7 @@ impl MemoryRuntime {
             };
             let store_platform = &self.config.store_platform;
             let now_secs = self.config.clock.now_secs().max(1);
-            let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
-                request.source_owner_id,
-                request.source_config_id,
-                request.source_revision,
-                request.protocol,
-                request.endpoint,
-                request.model_id,
-                request.credential_reference,
-                request.request_timeout_ms,
-                request.max_input_tokens,
-                request.max_output_tokens,
-                request.provider_permission_generation,
-                now_secs,
-            )?;
+            let snapshot = PostTurnGovernanceBindingSnapshotV1::from_spec(request, now_secs)?;
             let snapshot = match store_platform
                 .governance_store()
                 .read_binding_snapshot(&snapshot.binding_id, snapshot.binding_revision)?

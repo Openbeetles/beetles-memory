@@ -158,3 +158,22 @@ fn workbench_report_exposes_real_runtime_reports_without_private_raw_surfaces() 
     assert!(json.get("archiveRestore").is_some());
     assert!(json.get("vaultMigration").is_none());
 }
+
+#[test]
+fn workbench_archive_restore_uses_read_only_inspect_matching_sdk_root() {
+    let runtime = EntryRuntime::open(config()).expect("runtime");
+    let report = runtime.console_workbench_report();
+    assert_eq!(report.archive_restore.status.status, "ready");
+    assert_eq!(
+        report.archive_restore.status.reason,
+        "typed_archive_export_ready"
+    );
+    let expected = runtime
+        .runtime()
+        .inspect_memory_space_archive_root(bm_sdk::MemorySpaceExportRequest {
+            scope: report.archive_restore.scope.clone(),
+            private_material_policy: report.archive_restore.private_material_policy,
+        })
+        .expect("direct read-only inspect root");
+    assert_eq!(report.archive_restore.archive_root, Some(expected));
+}

@@ -819,18 +819,20 @@ fn gap3_complete_governance_job_governed_commits_and_replays() {
     p.governance_store()
         .reconcile_governance_intents(scope, &budget, std::slice::from_ref(&job), &rec, now)
         .unwrap();
-    let snap = PostTurnGovernanceBindingSnapshotV1::new(
-        "owner-gap3",
-        "cfg-gap3",
-        1,
-        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-        "https://api.example.invalid/v1",
-        "model-gap3",
-        Some("cred-gap3".into()),
-        30_000,
-        4096,
-        1024,
-        1,
+    let snap = PostTurnGovernanceBindingSnapshotV1::from_spec(
+        bm_core::memory::GovernanceBindingSpecV1 {
+            source_owner_id: "owner-gap3".to_string(),
+            source_config_id: "cfg-gap3".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.example.invalid/v1".to_string(),
+            model_id: "model-gap3".to_string(),
+            credential_reference: Some("cred-gap3".into()),
+            request_timeout_ms: 30_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        },
         now,
     )
     .unwrap();
@@ -845,7 +847,7 @@ fn gap3_complete_governance_job_governed_commits_and_replays() {
             PostTurnGovernanceAttemptAuthorityV3 {
                 binding_id: snap.binding_id.clone(),
                 binding_revision: snap.binding_revision,
-                model_id: snap.model_id.clone(),
+                model_id: snap.spec.model_id.clone(),
                 privacy_authority: PostTurnGovernancePrivacyAuthorityV1 {
                     policy_schema_version: 1,
                     exact_policy_digest: sha256_prefixed("gov-policy"),

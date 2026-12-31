@@ -15,9 +15,9 @@ impl ProviderExecutionAuthority<'_> {
     fn validate_binding(&self, binding: Option<GovernanceProviderBinding>) -> bm_sdk::Result<()> {
         ensure_learning_execution_active(self.stop, self.attachment_active)?;
         if !binding.is_some_and(|binding| {
-            binding.source_owner_id == self.owner_id
-                && binding.source_config_id == self.config_id
-                && binding.source_revision == self.revision
+            binding.spec.source_owner_id == self.owner_id
+                && binding.spec.source_config_id == self.config_id
+                && binding.spec.source_revision == self.revision
         }) {
             return Err(bm_sdk::Error::conflict(
                 PROVIDER_AUTHORIZATION_STAGE,
@@ -90,8 +90,8 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
         };
         let authority = ProviderExecutionAuthority {
             source: self.binding_source.as_ref(),
-            owner_id: &binding.source_owner_id,
-            config_id: &binding.source_config_id,
+            owner_id: &binding.spec.source_owner_id,
+            config_id: &binding.spec.source_config_id,
             revision: binding.binding_revision,
             stop: &self.stop,
             attachment_active: &self.attachment_active,
@@ -101,6 +101,7 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
             .revalidate_before_egress()
             .map_err(GovernanceExecutionPortFailure::Other)?;
         let credential = binding
+            .spec
             .credential_reference
             .as_ref()
             .map(|reference| {
@@ -144,14 +145,14 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
         let credential_authority = credential
             .as_ref()
             .map(|credential| (credential.reference_safe_id.clone(), credential.generation));
-        let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.endpoint)
+        let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.spec.endpoint)
             .map_err(GovernanceExecutionPortFailure::Other)?;
         let expected_origin = crate::governance_model_client::exact_origin(&parsed_endpoint)
             .map_err(GovernanceExecutionPortFailure::Other)?;
         let mut http = http_client_factory
             .build_for_endpoint(
-                &binding.endpoint,
-                binding.request_timeout_ms,
+                &binding.spec.endpoint,
+                binding.spec.request_timeout_ms,
                 DEFAULT_RESPONSE_MAX_BYTES,
             )
             .map_err(GovernanceExecutionPortFailure::Other)?;
@@ -163,7 +164,7 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
             provider_authority: Some(&authority),
             inner: http.as_mut(),
             expected_origin,
-            protocol: binding.protocol,
+            protocol: binding.spec.protocol,
             credential,
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop: Arc::clone(&self.stop),
@@ -188,7 +189,7 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
             Err(bm_sdk::Error::Http {
                 status_code: 403, ..
             }) => Err(GovernanceExecutionPortFailure::ProviderPermissionDenied {
-                provider_permission_generation: binding.provider_permission_generation,
+                provider_permission_generation: binding.spec.provider_permission_generation,
             }),
             Err(error) => Err(port_failure(error)),
             Ok(()) => Ok(()),
@@ -337,13 +338,14 @@ impl bm_sdk::LlmHttpClient for IdleGovernanceHttpClient<'_> {
             self.authority.revalidate()?;
             let credential = self
                 .binding
+                .spec
                 .credential_reference
                 .as_ref()
                 .map(|reference| {
                     let safe_id = credential_reference_safe_id(reference);
                     let request = GovernanceCredentialRequest {
                         binding_id: self.canonical_binding_id.clone(),
-                        binding_revision: self.binding.source_revision,
+                        binding_revision: self.binding.spec.source_revision,
                         credential_reference: reference.clone(),
                         credential_reference_safe_id: safe_id.clone(),
                         purpose: "idle_self_runtime_tick",
@@ -359,8 +361,8 @@ impl bm_sdk::LlmHttpClient for IdleGovernanceHttpClient<'_> {
                 })
                 .transpose()?;
             let http = self.factory.build_for_endpoint(
-                &self.binding.endpoint,
-                self.binding.request_timeout_ms,
+                &self.binding.spec.endpoint,
+                self.binding.spec.request_timeout_ms,
                 DEFAULT_RESPONSE_MAX_BYTES,
             )?;
             self.prepared = Some((http, credential));
@@ -373,7 +375,7 @@ impl bm_sdk::LlmHttpClient for IdleGovernanceHttpClient<'_> {
             provider_authority: Some(self.authority),
             inner: http.as_mut(),
             expected_origin: self.expected_origin.clone(),
-            protocol: self.binding.install_request().protocol,
+            protocol: self.binding.spec.protocol,
             credential: credential.take(),
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop: Arc::clone(&self.inner.stop),
@@ -397,15 +399,15 @@ pub(super) fn run_idle_autonomy_tick_if_due(
     };
     let authority = ProviderExecutionAuthority {
         source: inner.binding_source.as_ref(),
-        owner_id: &binding.source_owner_id,
-        config_id: &binding.source_config_id,
-        revision: binding.source_revision,
+        owner_id: &binding.spec.source_owner_id,
+        config_id: &binding.spec.source_config_id,
+        revision: binding.spec.source_revision,
         stop: &inner.stop,
         attachment_active: &attachment.active,
     };
     binding.validate()?;
     let canonical_binding_id = binding.canonical_binding_id()?;
-    let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.endpoint)?;
+    let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.spec.endpoint)?;
     let mut http = IdleGovernanceHttpClient {
         inner,
         attachment,
@@ -416,17 +418,11 @@ pub(super) fn run_idle_autonomy_tick_if_due(
         expected_origin: crate::governance_model_client::exact_origin(&parsed_endpoint)?,
         prepared: None,
     };
-    let llm = ConfiguredGovernanceLlmClient::new(EntryGovernanceModelExecutionBinding {
-        binding_id: canonical_binding_id,
-        protocol: binding.protocol,
-        endpoint: binding.endpoint.clone(),
-        model: binding.model_id.clone(),
-        auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
-        request_timeout_ms: binding.request_timeout_ms,
-        max_input_tokens: binding.max_input_tokens,
-        max_output_tokens: binding.max_output_tokens,
-        config_revision: binding.source_revision,
-    });
+    let llm = ConfiguredGovernanceLlmClient::new(GovernanceProviderBinding::to_local_llm_binding(
+        canonical_binding_id,
+        &binding.spec,
+        binding.spec.source_revision,
+    )?);
     let runtime = attachment.engine.runtime();
     let report = runtime.run_idle_self_runtime_tick_with_authority(
         &mut http,

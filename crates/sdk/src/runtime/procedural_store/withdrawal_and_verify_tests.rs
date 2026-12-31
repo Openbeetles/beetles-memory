@@ -1875,18 +1875,20 @@ fn previously_erased_runtime_promotion_positive_procedural_and_semantic_and_nega
     );
 
     // Positive Semantic erasure proof: tombstone_source_jobs = [Semantic { job_id }].
-    let bind_snap = PostTurnGovernanceBindingSnapshotV1::new(
-        "owner:sem",
-        "cfg:sem",
-        1,
-        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-        "https://example.invalid/v1",
-        "model-sem",
-        None,
-        5000,
-        4096,
-        1024,
-        1,
+    let bind_snap = PostTurnGovernanceBindingSnapshotV1::from_spec(
+        bm_core::memory::GovernanceBindingSpecV1 {
+            source_owner_id: "owner:sem".to_string(),
+            source_config_id: "cfg:sem".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://example.invalid/v1".to_string(),
+            model_id: "model-sem".to_string(),
+            credential_reference: None,
+            request_timeout_ms: 5000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        },
         now,
     )
     .unwrap();

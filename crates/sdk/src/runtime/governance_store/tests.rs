@@ -185,18 +185,20 @@ fn sample_binding_snapshot(
     perm_gen: u64,
     now: u64,
 ) -> PostTurnGovernanceBindingSnapshotV1 {
-    PostTurnGovernanceBindingSnapshotV1::new(
-        "owner-1",
-        "config-1",
-        rev,
-        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-        "https://api.example.invalid/v1",
-        "model-x",
-        Some("cred-safe".into()),
-        30_000,
-        4096,
-        1024,
-        perm_gen,
+    PostTurnGovernanceBindingSnapshotV1::from_spec(
+        bm_core::memory::GovernanceBindingSpecV1 {
+            source_owner_id: "owner-1".to_string(),
+            source_config_id: "config-1".to_string(),
+            source_revision: rev,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.example.invalid/v1".to_string(),
+            model_id: "model-x".to_string(),
+            credential_reference: Some("cred-safe".into()),
+            request_timeout_ms: 30_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: perm_gen,
+        },
         now,
     )
     .unwrap()
@@ -225,7 +227,7 @@ fn sample_attempt_authority(
     PostTurnGovernanceAttemptAuthorityV3 {
         binding_id: snap.binding_id.clone(),
         binding_revision: snap.binding_revision,
-        model_id: snap.model_id.clone(),
+        model_id: snap.spec.model_id.clone(),
         privacy_authority: PostTurnGovernancePrivacyAuthorityV1 {
             policy_schema_version: 1,
             exact_policy_digest: format!("sha256:{}", "3".repeat(64)),

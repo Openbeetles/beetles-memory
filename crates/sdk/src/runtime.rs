@@ -124,6 +124,8 @@ use bm_core::llm::{LlmClient as CoreLlmClient, LlmHttpClient};
 #[cfg(test)]
 use bm_core::memory::LongTermMemoryProvenance;
 
+#[cfg(test)]
+use bm_core::memory::ProceduralFeedbackAuthorityV2;
 use bm_core::memory::{
     allocate_recall_delivery_candidates, build_current_dynamic_state_resolution_report,
     build_deferred_governance_queue_report, build_governed_evidence_document_facet_index_doc,
@@ -213,22 +215,21 @@ use bm_core::memory::{
     PremiseTypedSource, PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord,
     PrivateGardenGovernanceContext, PrivateGardenGovernanceInput,
     PrivateGardenGovernanceManifestEntry, PrivateGardenGovernanceOutcome, PrivateGardenStore,
-    ProceduralFeedbackAuthorityV2, ProceduralFeedbackIdentityV1, ProceduralFeedbackJobV2,
-    ProceduralMemoryDeliveryReport, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
-    ProjectionPrivacyDecision, PromptMemoryContextParams, PromptParticipationPlan,
-    PromptProjectionSource, PromptProjectionSurfaceRole, PromptRecallIntent, QueryFacet,
-    QueryFacetInput, QueryFacetParser, RecallCandidate, RecallDeliveryCandidate,
-    RecallDeliveryOrderingPolicy, RecallDeliveryText, RecallSelectionReport,
-    RedactedTranscriptSlice, RelationshipPortfolio, RelationshipSourceConstitutionV1,
-    RelationshipSourceControlAuthorityV1, RelationshipSourceControlErrorKeyV1,
-    RelationshipSourceControlIntentV1, RelationshipSourceControlReportV1,
-    RelationshipSourceExpectedStateV1, RelationshipSourceReadRequestV1,
-    RelationshipSourceReadSelectorV1, RelationshipTopology, ScopedRecordStore, SelfAuthoredCore,
-    SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfModel, SelfRuntimeContext,
-    SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimePlannedEffectV1,
-    SelfRuntimeTrigger, SessionMessage, SessionMessageRecord, SessionStore, SessionSummaryStore,
-    SharedFactWriteGovernanceContext, SharedMemoryWriteOutcome, SharedMemoryWriteReason,
-    SharedMemoryWriteSource, SubjectKind, SubjectLifecycleState,
+    ProceduralFeedbackIdentityV1, ProceduralFeedbackJobV2, ProceduralMemoryDeliveryReport,
+    ProjectionBudgetDecision, ProjectionFaithfulnessCheck, ProjectionPrivacyDecision,
+    PromptMemoryContextParams, PromptParticipationPlan, PromptProjectionSource,
+    PromptProjectionSurfaceRole, PromptRecallIntent, QueryFacet, QueryFacetInput, QueryFacetParser,
+    RecallCandidate, RecallDeliveryCandidate, RecallDeliveryOrderingPolicy, RecallDeliveryText,
+    RecallSelectionReport, RedactedTranscriptSlice, RelationshipPortfolio,
+    RelationshipSourceConstitutionV1, RelationshipSourceControlAuthorityV1,
+    RelationshipSourceControlErrorKeyV1, RelationshipSourceControlIntentV1,
+    RelationshipSourceControlReportV1, RelationshipSourceExpectedStateV1,
+    RelationshipSourceReadRequestV1, RelationshipSourceReadSelectorV1, RelationshipTopology,
+    ScopedRecordStore, SelfAuthoredCore, SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfModel,
+    SelfRuntimeContext, SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload,
+    SelfRuntimePlannedEffectV1, SelfRuntimeTrigger, SessionMessage, SessionMessageRecord,
+    SessionStore, SessionSummaryStore, SharedFactWriteGovernanceContext, SharedMemoryWriteOutcome,
+    SharedMemoryWriteReason, SharedMemoryWriteSource, SubjectKind, SubjectLifecycleState,
     SubjectProjectionBoundaryProtocolReport, SubjectProjectionMountReport, SubjectProjectionReport,
     SubjectProjectionWorkIntegrityReport, SubjectRegistry, SubjectRelationshipGraph,
     SubjectRelationshipKind, SubjectScopedRuntime, SubjectSoulAutonomousCycleIntentV1,
@@ -257,8 +258,7 @@ use bm_core::memory::{
     LONG_TERM_CONTROL_AUDIT_NAMESPACE, LONG_TERM_CONTROL_REVISION_NAMESPACE,
     LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
     MAX_LONG_TERM_MEMORY_ITEMS, MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE,
-    POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION, PRIVATE_GARDEN_MAX_DOC_BYTES,
-    TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
+    PRIVATE_GARDEN_MAX_DOC_BYTES, TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
 };
 
 use bm_core::metrics::{

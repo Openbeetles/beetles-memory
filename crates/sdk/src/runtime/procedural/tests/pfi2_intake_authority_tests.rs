@@ -2155,3 +2155,6 @@ mod part2;
 
 #[path = "scheduling.rs"]
 mod scheduling;
+
+#[path = "learning_intake_consolidation_tests.rs"]
+mod learning_intake_consolidation_tests;

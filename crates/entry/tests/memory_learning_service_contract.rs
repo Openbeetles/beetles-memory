@@ -48,17 +48,19 @@ impl MutableBindingSource {
     fn new() -> Self {
         Self {
             binding: Mutex::new(GovernanceProviderBinding {
-                source_owner_id: "host-config".to_string(),
-                source_config_id: "primary-provider".to_string(),
-                source_revision: 1,
-                protocol: bm_entry::EntryGovernanceModelProtocol::OllamaNative,
-                endpoint: "http://127.0.0.1:11434".to_string(),
-                model_id: "synthetic-governance-model".to_string(),
-                credential_reference: None,
-                request_timeout_ms: 5_000,
-                max_input_tokens: 4_096,
-                max_output_tokens: 1_024,
-                provider_permission_generation: 1,
+                spec: bm_sdk::GovernanceBindingSpecV1 {
+                    source_owner_id: "host-config".to_string(),
+                    source_config_id: "primary-provider".to_string(),
+                    source_revision: 1,
+                    protocol: bm_entry::EntryGovernanceModelProtocol::OllamaNative,
+                    endpoint: "http://127.0.0.1:11434".to_string(),
+                    model_id: "synthetic-governance-model".to_string(),
+                    credential_reference: None,
+                    request_timeout_ms: 5_000,
+                    max_input_tokens: 4_096,
+                    max_output_tokens: 1_024,
+                    provider_permission_generation: 1,
+                },
             }),
         }
     }
@@ -67,6 +69,7 @@ impl MutableBindingSource {
         self.binding
             .lock()
             .expect("binding source lock")
+            .spec
             .source_revision = revision;
     }
 }

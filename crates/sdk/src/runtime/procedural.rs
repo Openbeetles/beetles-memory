@@ -83,7 +83,7 @@ impl MemoryRuntime {
             .map(|(_, conditions)| conditions)
     }
 
-    fn resolve_production_learning_inputs(
+    pub(super) fn resolve_production_learning_inputs(
         &self,
         request: &MemoryTurnFinalizeRequest,
     ) -> Result<(
@@ -91,198 +91,93 @@ impl MemoryRuntime {
         Vec<Precondition>,
     )> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
-        use bm_core::memory::{
-            MethodLearningMaterialSourceV1 as Source,
-            ProceduralProducerSourceAuthorityV1 as Authority, ProceduralSourceSensitivity,
-        };
-        if !request.learning.validate_production_contract() {
-            return Err(feedback_error(Key::EvidenceConflict));
-        }
-        let mut admitted = Vec::new();
-        let mut conditions = Vec::new();
-        for group in &request.learning.method_learning_inputs {
-            self.validate_production_tool(
-                &group.registry_ref,
-                &group.tool_id,
-                &group.schema_fingerprint,
-            )?;
-            let mut resolved = group.clone();
-            for material in &mut resolved.materials {
-                material.external_content |= request.turn.external_content_used;
-                // Rejected content never causes a private/raw source fetch.
-                if material.sensitivity != ProceduralSourceSensitivity::NonPrivate
-                    || material.external_content
-                {
-                    continue;
+        use bm_core::memory::MethodLearningMaterialSourceV1 as Source;
+
+        self.resolve_method_learning_inputs_core(
+            self.config.scope.conversation_id_or_chat_id(),
+            &request.turn.tool_observations,
+            request.turn.external_content_used,
+            &request.learning,
+            |material| match &material.source {
+                Source::CanonicalInputMessage { input_index } => {
+                    let source = request
+                        .turn
+                        .input_messages
+                        .get(*input_index as usize)
+                        .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                    if !source.content.contains(&material.text) {
+                        return Err(feedback_error(Key::EvidenceConflict));
+                    }
+                    Self::tighten_method_material_authority(material, source.authority);
+                    Ok(())
                 }
-                match &material.source {
-                    Source::CanonicalInputMessage { input_index } => {
-                        let source = request
-                            .turn
-                            .input_messages
-                            .get(*input_index as usize)
-                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
-                        if !source.content.contains(&material.text) {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        Self::tighten_method_material_authority(material, source.authority);
+                Source::CanonicalAssistantMessage { assistant_index } => {
+                    if request.turn.delivery_status
+                        != bm_core::memory::MemoryTurnDeliveryStatus::Delivered
+                    {
+                        return Err(feedback_error(Key::EvidenceConflict));
                     }
-                    Source::CanonicalAssistantMessage { assistant_index } => {
-                        if request.turn.delivery_status
-                            != bm_core::memory::MemoryTurnDeliveryStatus::Delivered
-                        {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        let source = request
-                            .turn
-                            .assistant_messages
-                            .get(*assistant_index as usize)
-                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
-                        if source.settlement
-                            != bm_core::memory::AssistantMessageSettlement::Complete
-                            || !source.message.content.contains(&material.text)
-                        {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        Self::tighten_method_material_authority(material, source.message.authority);
+                    let source = request
+                        .turn
+                        .assistant_messages
+                        .get(*assistant_index as usize)
+                        .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                    if source.settlement != bm_core::memory::AssistantMessageSettlement::Complete
+                        || !source.message.content.contains(&material.text)
+                    {
+                        return Err(feedback_error(Key::EvidenceConflict));
                     }
-                    Source::TranscriptItem { item_seq, item_id } => {
-                        let conversation_id = request
-                            .turn
-                            .conversation
-                            .conversation_id
-                            .as_deref()
-                            .unwrap_or(&request.turn.conversation.chat_id);
-                        let key = ConversationKey::new(
-                            &self.config.memory_space_id,
-                            &request.turn.conversation.channel,
-                            conversation_id,
+                    Self::tighten_method_material_authority(material, source.message.authority);
+                    Ok(())
+                }
+                Source::TranscriptItem { item_seq, item_id } => {
+                    let conversation_id = request
+                        .turn
+                        .conversation
+                        .conversation_id
+                        .as_deref()
+                        .unwrap_or(&request.turn.conversation.chat_id);
+                    let key = ConversationKey::new(
+                        &self.config.memory_space_id,
+                        &request.turn.conversation.channel,
+                        conversation_id,
+                    )
+                    .map_err(|_| feedback_error(Key::EvidenceConflict))?;
+                    let turn_view = self
+                        .config
+                        .store_platform
+                        .transcript_store()
+                        .read_turn_items_page(
+                            &self.config.subject_id,
+                            &key,
+                            &request.turn.turn_id,
+                            None,
+                            usize::MAX,
                         )
                         .map_err(|_| feedback_error(Key::EvidenceConflict))?;
-                        let platform = &self.config.store_platform;
-                        let turn_view = platform
-                            .transcript_store()
-                            .read_turn_items_page(
-                                &self.config.subject_id,
-                                &key,
-                                &request.turn.turn_id,
-                                None,
-                                usize::MAX,
-                            )
-                            .map_err(|_| feedback_error(Key::EvidenceConflict))?;
-                        let item = turn_view
-                            .items_page
-                            .items
-                            .iter()
-                            .find(|candidate| {
-                                candidate.item_seq == *item_seq && candidate.item_id == *item_id
-                            })
-                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
-                        if item.synthetic
-                            || item.redaction_state
-                                != bm_core::memory::TranscriptRedactionState::RawAvailable
-                            || !super::unified_transcript::item_preview_text(item)
-                                .contains(&material.text)
-                        {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        material.external_content |= item.external_content;
-                        Self::tighten_method_material_authority(material, item.authority);
+                    let item = turn_view
+                        .items_page
+                        .items
+                        .iter()
+                        .find(|candidate| {
+                            candidate.item_seq == *item_seq && candidate.item_id == *item_id
+                        })
+                        .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                    if item.synthetic
+                        || item.redaction_state
+                            != bm_core::memory::TranscriptRedactionState::RawAvailable
+                        || !super::unified_transcript::item_preview_text(item)
+                            .contains(&material.text)
+                    {
+                        return Err(feedback_error(Key::EvidenceConflict));
                     }
-                    Source::ToolObservation { observation_id } => {
-                        let observation = request
-                            .turn
-                            .tool_observations
-                            .iter()
-                            .find(|observation| &observation.observation_id == observation_id)
-                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
-                        if observation.tool_name != group.tool_id
-                            || !observation.summary.contains(&material.text)
-                        {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        material.external_content |= observation.external_content;
-                    }
-                    Source::GovernedRevision {
-                        revision,
-                        content_digest,
-                    } => {
-                        let source_conditions = self.resolve_procedural_source_authority(
-                            &Authority::GovernedSource {
-                                source_revision: revision.clone(),
-                            },
-                            crate::ProceduralLearningSdkOperation::FinalizeTurn,
-                        )?;
-                        let mut exact_fragment = false;
-                        for condition in &source_conditions {
-                            let Precondition::JsonExact {
-                                namespace,
-                                expected: value,
-                                ..
-                            } = condition
-                            else {
-                                continue;
-                            };
-                            if namespace
-                                == crate::runtime::recall_store::LONG_TERM_VERSION_MATERIAL_NAMESPACE
-                            {
-                                let source: bm_core::memory::LongTermMemoryVersionMaterial =
-                                    bm_core::compact_runtime::json::from_value(value.clone())
-                                        .map_err(|_| feedback_error(Key::RepairRequired))?;
-                                if source.owner_revision_ref() == *revision {
-                                    exact_fragment = source.content_digest == *content_digest
-                                        && source.governed_content.content.contains(&material.text);
-                                }
-                            } else if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
-                                let source: GovernedEvidenceDocument =
-                                    bm_core::compact_runtime::json::from_value(value.clone())
-                                        .map_err(|_| feedback_error(Key::RepairRequired))?;
-                                if source.owner_revision == revision.owner_revision {
-                                    exact_fragment = source.content_digest == *content_digest
-                                        && source.body.contains(&material.text);
-                                }
-                            }
-                        }
-                        if !exact_fragment {
-                            return Err(feedback_error(Key::EvidenceConflict));
-                        }
-                        merge_all_preconditions(&mut conditions, source_conditions)?;
-                    }
+                    material.external_content |= item.external_content;
+                    Self::tighten_method_material_authority(material, item.authority);
+                    Ok(())
                 }
-            }
-            let mut result = bm_core::memory::AdmittedMethodLearningInputV1::admit(&resolved)?;
-            result.submitted_classifications = group
-                .materials
-                .iter()
-                .map(|item| item.sensitivity)
-                .collect();
-            result.submitted_classifications.compact_sort();
-            result.submitted_classifications.dedup();
-            admitted.push(result);
-        }
-        for adoption in &request.learning.method_adoptions {
-            self.resolve_production_method_reference(&adoption.method, &mut conditions)?;
-            for reference in &adoption.observation_refs {
-                if !request.turn.tool_observations.iter().any(|observation| {
-                    &observation.observation_id == reference
-                        && observation.tool_name == adoption.method.tool_id
-                        && !observation.external_content
-                }) {
-                    return Err(feedback_error(Key::EvidenceConflict));
-                }
-            }
-        }
-        for evaluation in &request.learning.method_task_evaluations {
-            self.resolve_production_method_reference(&evaluation.method, &mut conditions)?;
-            if evaluation.observation_refs.iter().any(|reference| {
-                !request.turn.tool_observations.iter().any(|observation| {
-                    &observation.observation_id == reference && !observation.external_content
-                })
-            }) {
-                return Err(feedback_error(Key::EvidenceConflict));
-            }
-        }
-        Ok((admitted, conditions))
+                Source::ToolObservation { .. } | Source::GovernedRevision { .. } => Ok(()),
+            },
+        )
     }
 
     pub(super) fn tighten_method_material_authority(
@@ -362,18 +257,6 @@ impl MemoryRuntime {
             ));
         }
         Ok(())
-    }
-
-    fn resolve_production_method_reference(
-        &self,
-        reference: &bm_core::memory::MethodContentRefV1,
-        conditions: &mut Vec<Precondition>,
-    ) -> Result<()> {
-        self.resolve_production_method_reference_for_conversation(
-            self.config.scope.conversation_id_or_chat_id(),
-            reference,
-            conditions,
-        )
     }
 
     pub(super) fn resolve_production_method_reference_for_conversation(

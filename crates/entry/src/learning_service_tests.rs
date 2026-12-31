@@ -286,18 +286,21 @@ mod http_client_tests {
     #[test]
     fn configured_governance_llm_client_with_injected_credential_emits_exact_protocol_headers() {
         let anthropic_binding = ImmutableGovernanceExecutionBinding {
-            source_owner_id: "fixture-owner".into(),
-            source_config_id: "fixture-config".into(),
             binding_id: "binding-anthropic".to_string(),
             binding_revision: 1,
-            protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
-            endpoint: "https://api.anthropic.com/v1".to_string(),
-            model_id: "claude-sonnet-4-5".to_string(),
-            credential_reference: Some("ANTHROPIC_API_KEY".to_string()),
-            request_timeout_ms: 5000,
-            max_input_tokens: 4096,
-            max_output_tokens: 1024,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "fixture-owner".into(),
+                source_config_id: "fixture-config".into(),
+                source_revision: 1,
+                protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
+                endpoint: "https://api.anthropic.com/v1".to_string(),
+                model_id: "claude-sonnet-4-5".to_string(),
+                credential_reference: Some("ANTHROPIC_API_KEY".to_string()),
+                request_timeout_ms: 5000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            },
             canonical_digest: "sha256:synthetic-anthropic".to_string(),
         };
         let llm = ConfiguredGovernanceLlmClient::new(
@@ -313,8 +316,8 @@ mod http_client_tests {
         let mut authorized_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut inner,
-            expected_origin: origin(&anthropic_binding.endpoint),
-            protocol: anthropic_binding.protocol,
+            expected_origin: origin(&anthropic_binding.spec.endpoint),
+            protocol: anthropic_binding.spec.protocol,
             credential: Some(
                 ResolvedGovernanceCredential::secret("ref-ant", 1, "sk-ant-synthetic")
                     .expect("credential"),
@@ -353,18 +356,21 @@ mod http_client_tests {
         assert!(header_values(&inner.calls[0].1, "authorization").is_empty());
 
         let openai_binding = ImmutableGovernanceExecutionBinding {
-            source_owner_id: "fixture-owner".into(),
-            source_config_id: "fixture-config".into(),
             binding_id: "binding-openai".to_string(),
             binding_revision: 1,
-            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-            endpoint: "https://api.openai.com/v1".to_string(),
-            model_id: "gpt-4o-mini".to_string(),
-            credential_reference: Some("OPENAI_API_KEY".to_string()),
-            request_timeout_ms: 5000,
-            max_input_tokens: 4096,
-            max_output_tokens: 1024,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "fixture-owner".into(),
+                source_config_id: "fixture-config".into(),
+                source_revision: 1,
+                protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+                endpoint: "https://api.openai.com/v1".to_string(),
+                model_id: "gpt-4o-mini".to_string(),
+                credential_reference: Some("OPENAI_API_KEY".to_string()),
+                request_timeout_ms: 5000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            },
             canonical_digest: "sha256:synthetic-openai".to_string(),
         };
         let llm = ConfiguredGovernanceLlmClient::new(
@@ -380,8 +386,8 @@ mod http_client_tests {
         let mut authorized_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut inner,
-            expected_origin: origin(&openai_binding.endpoint),
-            protocol: openai_binding.protocol,
+            expected_origin: origin(&openai_binding.spec.endpoint),
+            protocol: openai_binding.spec.protocol,
             credential: Some(
                 ResolvedGovernanceCredential::secret("ref-oai", 1, "sk-openai-synthetic")
                     .expect("credential"),
@@ -680,18 +686,21 @@ mod http_client_tests {
     #[test]
     fn openai_responses_protocol_builds_native_payload_and_rejects_incomplete_replies() {
         let binding = ImmutableGovernanceExecutionBinding {
-            source_owner_id: "fixture-owner".into(),
-            source_config_id: "fixture-config".into(),
             binding_id: "binding-responses".to_string(),
             binding_revision: 1,
-            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
-            endpoint: "https://api.openai.com/v1/".to_string(),
-            model_id: "gpt-5.4-mini".to_string(),
-            credential_reference: Some("OPENAI_API_KEY".to_string()),
-            request_timeout_ms: 5000,
-            max_input_tokens: 4096,
-            max_output_tokens: 1024,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "fixture-owner".into(),
+                source_config_id: "fixture-config".into(),
+                source_revision: 1,
+                protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+                endpoint: "https://api.openai.com/v1/".to_string(),
+                model_id: "gpt-5.4-mini".to_string(),
+                credential_reference: Some("OPENAI_API_KEY".to_string()),
+                request_timeout_ms: 5000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            },
             canonical_digest: "sha256:synthetic-responses".to_string(),
         };
         let llm = ConfiguredGovernanceLlmClient::new(
@@ -721,8 +730,8 @@ mod http_client_tests {
         let mut authorized_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut inner,
-            expected_origin: origin(&binding.endpoint),
-            protocol: binding.protocol,
+            expected_origin: origin(&binding.spec.endpoint),
+            protocol: binding.spec.protocol,
             credential: Some(
                 ResolvedGovernanceCredential::secret("ref-resp", 1, "sk-resp-synthetic")
                     .expect("credential"),
@@ -775,8 +784,8 @@ mod http_client_tests {
         let mut incomplete_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut incomplete_inner,
-            expected_origin: origin(&binding.endpoint),
-            protocol: binding.protocol,
+            expected_origin: origin(&binding.spec.endpoint),
+            protocol: binding.spec.protocol,
             credential: None,
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
@@ -811,8 +820,8 @@ mod http_client_tests {
         let mut malformed_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut reasoning_only,
-            expected_origin: origin(&binding.endpoint),
-            protocol: binding.protocol,
+            expected_origin: origin(&binding.spec.endpoint),
+            protocol: binding.spec.protocol,
             credential: None,
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
@@ -895,18 +904,21 @@ mod http_client_tests {
         );
 
         let binding = ImmutableGovernanceExecutionBinding {
-            source_owner_id: "fixture-owner".into(),
-            source_config_id: "fixture-config".into(),
             binding_id: "binding-responses-dedup".to_string(),
             binding_revision: 1,
-            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
-            endpoint: "https://api.openai.com/v1/responses/".to_string(),
-            model_id: "gpt-6.1-sol".to_string(),
-            credential_reference: Some("OPENAI_API_KEY".to_string()),
-            request_timeout_ms: 5000,
-            max_input_tokens: 4096,
-            max_output_tokens: 1024,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "fixture-owner".into(),
+                source_config_id: "fixture-config".into(),
+                source_revision: 1,
+                protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+                endpoint: "https://api.openai.com/v1/responses/".to_string(),
+                model_id: "gpt-6.1-sol".to_string(),
+                credential_reference: Some("OPENAI_API_KEY".to_string()),
+                request_timeout_ms: 5000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            },
             canonical_digest: "sha256:synthetic-responses-dedup".to_string(),
         };
         let llm = ConfiguredGovernanceLlmClient::new(
@@ -925,8 +937,8 @@ mod http_client_tests {
         let mut failed_http = CredentialInjectingHttpClient {
             provider_authority: None,
             inner: &mut failed_inner,
-            expected_origin: origin(&binding.endpoint),
-            protocol: binding.protocol,
+            expected_origin: origin(&binding.spec.endpoint),
+            protocol: binding.spec.protocol,
             credential: None,
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
@@ -978,24 +990,28 @@ mod http_client_tests {
         assert!(!probe_msg.contains("raw-private-detail"));
 
         let remote_binding = GovernanceProviderBinding {
-            source_owner_id: "owner-1".to_string(),
-            source_config_id: "cfg-1".to_string(),
-            source_revision: 1,
-            protocol: EntryGovernanceModelProtocol::OpenAiResponses,
-            endpoint: "https://api.openai.com/v1/responses".to_string(),
-            model_id: "gpt-6.1-sol".to_string(),
-            credential_reference: Some("OPENAI_API_KEY".to_string()),
-            request_timeout_ms: 5000,
-            max_input_tokens: 4096,
-            max_output_tokens: 1024,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "owner-1".to_string(),
+                source_config_id: "cfg-1".to_string(),
+                source_revision: 1,
+                protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+                endpoint: "https://api.openai.com/v1/responses".to_string(),
+                model_id: "gpt-6.1-sol".to_string(),
+                credential_reference: Some("OPENAI_API_KEY".to_string()),
+                request_timeout_ms: 5000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            },
         };
         assert!(remote_binding.validate().is_ok());
 
         let ipv6_local_binding = GovernanceProviderBinding {
-            endpoint: "http://[::1]:11434/v1/responses".to_string(),
-            credential_reference: None,
-            ..remote_binding
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                endpoint: "http://[::1]:11434/v1/responses".to_string(),
+                credential_reference: None,
+                ..remote_binding.spec
+            },
         };
         assert!(ipv6_local_binding.validate().is_ok());
     }
@@ -1095,17 +1111,19 @@ mod service_options_tests {
     impl GovernanceBindingSource for FixedBindingSource {
         fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
             Ok(Some(GovernanceProviderBinding {
-                source_owner_id: "test-host".to_string(),
-                source_config_id: "scripted-ollama".to_string(),
-                source_revision: 1,
-                protocol: EntryGovernanceModelProtocol::OllamaNative,
-                endpoint: "http://127.0.0.1:11434/api".to_string(),
-                model_id: "synthetic".to_string(),
-                credential_reference: None,
-                request_timeout_ms: 10_000,
-                max_input_tokens: 8_192,
-                max_output_tokens: 2_048,
-                provider_permission_generation: 1,
+                spec: bm_sdk::GovernanceBindingSpecV1 {
+                    source_owner_id: "test-host".to_string(),
+                    source_config_id: "scripted-ollama".to_string(),
+                    source_revision: 1,
+                    protocol: EntryGovernanceModelProtocol::OllamaNative,
+                    endpoint: "http://127.0.0.1:11434/api".to_string(),
+                    model_id: "synthetic".to_string(),
+                    credential_reference: None,
+                    request_timeout_ms: 10_000,
+                    max_input_tokens: 8_192,
+                    max_output_tokens: 2_048,
+                    provider_permission_generation: 1,
+                },
             }))
         }
 
@@ -1683,12 +1701,12 @@ mod service_options_tests {
                     crate::EntryGovernanceModelExecutionBinding {
                         binding_id: binding.binding_id.clone(),
                         protocol: EntryGovernanceModelProtocol::OllamaNative,
-                        endpoint: binding.endpoint.clone(),
-                        model: binding.model_id.clone(),
+                        endpoint: binding.spec.endpoint.clone(),
+                        model: binding.spec.model_id.clone(),
                         auth_mode: crate::EntryGovernanceModelAuthMode::LocalUnauthenticated,
-                        request_timeout_ms: binding.request_timeout_ms,
-                        max_input_tokens: binding.max_input_tokens as usize,
-                        max_output_tokens: binding.max_output_tokens as usize,
+                        request_timeout_ms: binding.spec.request_timeout_ms,
+                        max_input_tokens: binding.spec.max_input_tokens as usize,
+                        max_output_tokens: binding.spec.max_output_tokens as usize,
                         config_revision: binding.binding_revision,
                     },
                 );
@@ -1761,17 +1779,19 @@ mod service_options_tests {
         impl GovernanceBindingSource for AuthenticatedRemoteBindingSource {
             fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
                 Ok(Some(GovernanceProviderBinding {
-                    source_owner_id: "test-host".to_string(),
-                    source_config_id: "remote-openai".to_string(),
-                    source_revision: 1,
-                    protocol: EntryGovernanceModelProtocol::OllamaNative,
-                    endpoint: "https://governance.example.test/api".to_string(),
-                    model_id: "synthetic".to_string(),
-                    credential_reference: Some("BM_TEST_IDLE_TOKEN".to_string()),
-                    request_timeout_ms: 10_000,
-                    max_input_tokens: 8_192,
-                    max_output_tokens: 2_048,
-                    provider_permission_generation: 1,
+                    spec: bm_sdk::GovernanceBindingSpecV1 {
+                        source_owner_id: "test-host".to_string(),
+                        source_config_id: "remote-openai".to_string(),
+                        source_revision: 1,
+                        protocol: EntryGovernanceModelProtocol::OllamaNative,
+                        endpoint: "https://governance.example.test/api".to_string(),
+                        model_id: "synthetic".to_string(),
+                        credential_reference: Some("BM_TEST_IDLE_TOKEN".to_string()),
+                        request_timeout_ms: 10_000,
+                        max_input_tokens: 8_192,
+                        max_output_tokens: 2_048,
+                        provider_permission_generation: 1,
+                    },
                 }))
             }
             fn with_current_binding(

@@ -12,9 +12,8 @@ use bm_entry::{
 use bm_sdk::{
     AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
     GovernanceExecutionPort, GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
-    MemoryClock, MemoryGovernanceBindingInstallRequest, MemoryGovernanceJobStatusRequest,
-    MemoryLearningCycleRequest, MemoryLearningEngine, PostTurnGovernanceJob,
-    PostTurnGovernanceProviderProtocolV1,
+    MemoryClock, MemoryGovernanceJobStatusRequest, MemoryLearningCycleRequest,
+    MemoryLearningEngine, PostTurnGovernanceJob,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -148,17 +147,19 @@ struct FixtureBindingSource;
 impl FixtureBindingSource {
     fn binding() -> GovernanceProviderBinding {
         GovernanceProviderBinding {
-            source_owner_id: "fixture".into(),
-            source_config_id: "local".into(),
-            source_revision: 1,
-            protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
-            endpoint: "http://127.0.0.1:1/v1".into(),
-            model_id: "fixture-model".into(),
-            credential_reference: Some("fixture-credential".into()),
-            request_timeout_ms: 1_000,
-            max_input_tokens: 2_048,
-            max_output_tokens: 512,
-            provider_permission_generation: 1,
+            spec: bm_sdk::GovernanceBindingSpecV1 {
+                source_owner_id: "fixture".into(),
+                source_config_id: "local".into(),
+                source_revision: 1,
+                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                endpoint: "http://127.0.0.1:1/v1".into(),
+                model_id: "fixture-model".into(),
+                credential_reference: Some("fixture-credential".into()),
+                request_timeout_ms: 1_000,
+                max_input_tokens: 2_048,
+                max_output_tokens: 512,
+                provider_permission_generation: 1,
+            },
         }
     }
 }
@@ -178,21 +179,7 @@ impl GovernanceBindingSource for FixtureBindingSource {
 
 fn install_binding(runtime: &MemoryRuntime) {
     let binding = FixtureBindingSource::binding();
-    runtime
-        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
-            source_owner_id: binding.source_owner_id,
-            source_config_id: binding.source_config_id,
-            source_revision: binding.source_revision,
-            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-            endpoint: binding.endpoint,
-            model_id: binding.model_id,
-            credential_reference: binding.credential_reference,
-            request_timeout_ms: binding.request_timeout_ms,
-            max_input_tokens: binding.max_input_tokens as u64,
-            max_output_tokens: binding.max_output_tokens as u64,
-            provider_permission_generation: binding.provider_permission_generation,
-        })
-        .unwrap();
+    runtime.install_governance_binding(binding.spec).unwrap();
 }
 
 fn enqueue(runtime: &MemoryRuntime, turn_id: &str) -> String {

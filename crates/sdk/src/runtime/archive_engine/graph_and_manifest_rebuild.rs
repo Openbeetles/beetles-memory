@@ -31,6 +31,7 @@ use crate::runtime::recall_store::manifests::{
     RecallOwnerScopeBinding, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
 };
+use crate::storage::backend::StorageSnapshot;
 use crate::storage::types::StoreSnapshot;
 
 use super::closure_rebuild::{insert_json, ns_values};
@@ -255,8 +256,26 @@ pub(crate) fn rebuild_projected_graph_closure(
 pub(crate) fn rebuild_disclosed_recall_manifest_closure(
     snapshot: &mut StoreSnapshot,
 ) -> Result<()> {
+    rebuild_disclosed_recall_manifest_closure_with_blob_fallback(snapshot, None)
+}
+
+pub(crate) fn rebuild_disclosed_recall_manifest_closure_with_blob_fallback(
+    snapshot: &mut StoreSnapshot,
+    blob_fallback: Option<(&dyn StorageSnapshot, &BTreeSet<(String, String)>)>,
+) -> Result<()> {
     let json_view = snapshot.json.clone();
     let blob_view = snapshot.blobs.clone();
+    let read_blob = |ns: &str, key: &str| -> Result<Option<Vec<u8>>> {
+        if let Some(bytes) = blob_view.get(ns).and_then(|m| m.get(key)) {
+            return Ok(Some(bytes.clone()));
+        }
+        if let Some((fallback, allowed)) = blob_fallback {
+            if allowed.contains(&(ns.to_string(), key.to_string())) {
+                return fallback.get_blob(ns, key);
+            }
+        }
+        Ok(None)
+    };
     let filter_entries = |entries: &[RecallIndexAddress]| -> Result<Vec<RecallIndexAddress>> {
         let mut out = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -272,22 +291,22 @@ pub(crate) fn rebuild_disclosed_recall_manifest_closure(
                             entry.updated_at,
                             v,
                         )
-                    }),
-                RecallIndexAddressKind::Blob => blob_view
-                    .get(&entry.namespace)
-                    .and_then(|m| m.get(&entry.key))
+                    })
+                    .transpose()?,
+                RecallIndexAddressKind::Blob => read_blob(&entry.namespace, &entry.key)?
                     .map(|b| {
                         RecallIndexAddress::blob(
                             &entry.namespace,
                             &entry.key,
                             entry.revision,
                             entry.updated_at,
-                            b,
+                            &b,
                         )
-                    }),
+                    })
+                    .transpose()?,
             };
             if let Some(res) = rebuilt {
-                out.push(res?);
+                out.push(res);
             }
         }
         Ok(out)
@@ -412,10 +431,7 @@ pub(crate) fn rebuild_disclosed_recall_manifest_closure(
                     .map(bm_core::compact_runtime::json::to_vec)
                     .transpose()
                     .map_err(|e| Error::config(EXPORT_STAGE, e.to_string()))?,
-                "blob" => blob_view
-                    .get(&b.owner_namespace)
-                    .and_then(|m| m.get(&b.owner_key))
-                    .cloned(),
+                "blob" => read_blob(&b.owner_namespace, &b.owner_key)?,
                 _ => return Err(Error::config(EXPORT_STAGE, "unknown recall owner kind")),
             };
             let Some(bytes) = bytes else {

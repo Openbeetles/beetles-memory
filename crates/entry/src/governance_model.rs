@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::endpoint_url::ParsedEndpointUrl;
 
-const GOVERNANCE_MODEL_SCHEMA_VERSION: u32 = 3;
+const GOVERNANCE_MODEL_SCHEMA_VERSION: u32 = 4;
 const DEFAULT_RESPONSE_MAX_BYTES: usize = 256 * 1024;
 const MAX_INPUT_TOKENS: usize = 1_000_000;
 const MAX_OUTPUT_TOKENS: usize = 131_072;
@@ -20,14 +20,7 @@ const REVISION_SUFFIX: &str = ".json";
 const LOCK_FILE: &str = ".binding.lock";
 const PENDING_FILE: &str = ".revision.pending";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EntryGovernanceModelProtocol {
-    OpenAiCompatible,
-    OpenAiResponses,
-    OllamaNative,
-    AnthropicMessages,
-}
+pub type EntryGovernanceModelProtocol = bm_sdk::PostTurnGovernanceProviderProtocolV1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -92,7 +85,8 @@ pub struct EntryGovernanceModelProbePlan {
     pub body: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryGovernanceModelExecutionBinding {
     pub binding_id: String,
     pub protocol: EntryGovernanceModelProtocol,
@@ -109,16 +103,8 @@ pub struct EntryGovernanceModelExecutionBinding {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredGovernanceModelBinding {
     schema_version: u32,
-    binding_id: String,
     enabled: bool,
-    protocol: EntryGovernanceModelProtocol,
-    endpoint: String,
-    model: String,
-    auth_mode: EntryGovernanceModelAuthMode,
-    request_timeout_ms: u64,
-    max_input_tokens: usize,
-    max_output_tokens: usize,
-    config_revision: u64,
+    execution: EntryGovernanceModelExecutionBinding,
 }
 
 struct PersistentBindingPaths {
@@ -171,7 +157,7 @@ impl EntryGovernanceModelStore {
         };
         let ephemeral_revisions = binding
             .iter()
-            .map(|binding| (binding.config_revision, binding.clone()))
+            .map(|binding| (binding.execution.config_revision, binding.clone()))
             .collect();
         Ok(Self {
             paths,
@@ -256,8 +242,8 @@ impl EntryGovernanceModelStore {
             let binding = build_binding(&self.binding_id, update, latest.as_ref())?;
             write_immutable_revision(&paths.binding_dir, &binding)?;
             let fp = revision_file_fingerprint(
-                &revision_path(&paths.binding_dir, binding.config_revision),
-                binding.config_revision,
+                &revision_path(&paths.binding_dir, binding.execution.config_revision),
+                binding.execution.config_revision,
             )?;
             (binding, Some(fp))
         } else {
@@ -266,7 +252,7 @@ impl EntryGovernanceModelStore {
                 build_binding(&self.binding_id, update, state.binding.as_ref())?
             };
             lock_recover(&self.ephemeral_revisions)
-                .insert(binding.config_revision, binding.clone());
+                .insert(binding.execution.config_revision, binding.clone());
             (binding, None)
         };
         let mut state = lock_recover(&self.state);
@@ -300,13 +286,14 @@ impl EntryGovernanceModelStore {
         &self,
         binding: &StoredGovernanceModelBinding,
     ) -> EntryGovernanceModelConfigView {
-        let credential_configured = binding
+        let exec = &binding.execution;
+        let credential_configured = exec
             .auth_mode
             .credential_env()
             .is_some_and(is_env_var_configured);
         let readiness = if !binding.enabled {
             "disabled"
-        } else if binding.auth_mode.credential_env().is_some() && !credential_configured {
+        } else if exec.auth_mode.credential_env().is_some() && !credential_configured {
             "missing_credential_env"
         } else {
             "ready"
@@ -315,18 +302,18 @@ impl EntryGovernanceModelStore {
             configured: true,
             readiness: readiness.to_string(),
             persistence: self.persistence_label().to_string(),
-            binding_id: Some(binding.binding_id.clone()),
+            binding_id: Some(exec.binding_id.clone()),
             enabled: binding.enabled,
-            protocol: Some(binding.protocol),
-            endpoint: Some(binding.endpoint.clone()),
-            model: Some(binding.model.clone()),
-            auth_mode: Some(binding.auth_mode.clone()),
-            credential_env: binding.auth_mode.credential_env().map(str::to_string),
+            protocol: Some(exec.protocol),
+            endpoint: Some(exec.endpoint.clone()),
+            model: Some(exec.model.clone()),
+            auth_mode: Some(exec.auth_mode.clone()),
+            credential_env: exec.auth_mode.credential_env().map(str::to_string),
             credential_configured,
-            request_timeout_ms: Some(binding.request_timeout_ms),
-            max_input_tokens: Some(binding.max_input_tokens),
-            max_output_tokens: Some(binding.max_output_tokens),
-            config_revision: Some(binding.config_revision),
+            request_timeout_ms: Some(exec.request_timeout_ms),
+            max_input_tokens: Some(exec.max_input_tokens),
+            max_output_tokens: Some(exec.max_output_tokens),
+            config_revision: Some(exec.config_revision),
         }
     }
 
@@ -357,23 +344,21 @@ impl EntryGovernanceModelStore {
                 "memory governance model is disabled",
             ));
         }
-        let (url, body) = match binding.protocol {
+        let exec = &binding.execution;
+        let (url, body) = match exec.protocol {
             EntryGovernanceModelProtocol::OpenAiCompatible => (
-                format!(
-                    "{}/chat/completions",
-                    binding.endpoint.trim_end_matches('/')
-                ),
+                format!("{}/chat/completions", exec.endpoint.trim_end_matches('/')),
                 json!({
-                    "model": binding.model,
+                    "model": exec.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
                     "stream": false,
                     "max_tokens": 8
                 }),
             ),
             EntryGovernanceModelProtocol::OpenAiResponses => (
-                openai_responses_url(&binding.endpoint),
+                openai_responses_url(&exec.endpoint),
                 json!({
-                    "model": binding.model,
+                    "model": exec.model,
                     "input": [{"role": "user", "content": "Reply with OK."}],
                     "stream": false,
                     "store": false,
@@ -381,9 +366,9 @@ impl EntryGovernanceModelStore {
                 }),
             ),
             EntryGovernanceModelProtocol::OllamaNative => (
-                format!("{}/chat", binding.endpoint.trim_end_matches('/')),
+                format!("{}/chat", exec.endpoint.trim_end_matches('/')),
                 json!({
-                    "model": binding.model,
+                    "model": exec.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
                     "stream": false,
                     "think": false,
@@ -391,9 +376,9 @@ impl EntryGovernanceModelStore {
                 }),
             ),
             EntryGovernanceModelProtocol::AnthropicMessages => (
-                format!("{}/messages", binding.endpoint.trim_end_matches('/')),
+                format!("{}/messages", exec.endpoint.trim_end_matches('/')),
                 json!({
-                    "model": binding.model,
+                    "model": exec.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
                     "stream": false,
                     "max_tokens": 8
@@ -401,11 +386,11 @@ impl EntryGovernanceModelStore {
             ),
         };
         Ok(EntryGovernanceModelProbePlan {
-            protocol: binding.protocol,
+            protocol: exec.protocol,
             url,
-            model: binding.model.clone(),
-            auth_mode: binding.auth_mode.clone(),
-            request_timeout_ms: binding.request_timeout_ms,
+            model: exec.model.clone(),
+            auth_mode: exec.auth_mode.clone(),
+            request_timeout_ms: exec.request_timeout_ms,
             response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             body: serde_json::to_vec(&body)
                 .map_err(|error| Error::config("entry_governance_model", error.to_string()))?,
@@ -449,7 +434,7 @@ impl EntryGovernanceModelStore {
             }
             let binding = read_binding(&path)?;
             validate_stored_binding(&binding, &self.binding_id)?;
-            if binding.config_revision != config_revision {
+            if binding.execution.config_revision != config_revision {
                 return Err(Error::config(
                     "entry_governance_model",
                     "governance model revision filename differs from payload",
@@ -682,25 +667,31 @@ fn build_binding(
     previous: Option<&StoredGovernanceModelBinding>,
 ) -> Result<StoredGovernanceModelBinding> {
     let config_revision = previous.map_or(Ok(1), |current| {
-        current.config_revision.checked_add(1).ok_or_else(|| {
-            Error::config(
-                "entry_governance_model",
-                "governance model config revision overflow",
-            )
-        })
+        current
+            .execution
+            .config_revision
+            .checked_add(1)
+            .ok_or_else(|| {
+                Error::config(
+                    "entry_governance_model",
+                    "governance model config revision overflow",
+                )
+            })
     })?;
     Ok(StoredGovernanceModelBinding {
         schema_version: GOVERNANCE_MODEL_SCHEMA_VERSION,
-        binding_id: binding_id.to_string(),
         enabled: update.enabled,
-        protocol: update.protocol,
-        endpoint: update.endpoint,
-        model: update.model,
-        auth_mode: update.auth_mode,
-        request_timeout_ms: update.request_timeout_ms,
-        max_input_tokens: update.max_input_tokens,
-        max_output_tokens: update.max_output_tokens,
-        config_revision,
+        execution: EntryGovernanceModelExecutionBinding {
+            binding_id: binding_id.to_string(),
+            protocol: update.protocol,
+            endpoint: update.endpoint,
+            model: update.model,
+            auth_mode: update.auth_mode,
+            request_timeout_ms: update.request_timeout_ms,
+            max_input_tokens: update.max_input_tokens,
+            max_output_tokens: update.max_output_tokens,
+            config_revision,
+        },
     })
 }
 
@@ -713,17 +704,7 @@ fn execution_binding_from_stored(
             "memory governance model is disabled",
         ));
     }
-    Ok(EntryGovernanceModelExecutionBinding {
-        binding_id: binding.binding_id.clone(),
-        protocol: binding.protocol,
-        endpoint: binding.endpoint.clone(),
-        model: binding.model.clone(),
-        auth_mode: binding.auth_mode.clone(),
-        request_timeout_ms: binding.request_timeout_ms,
-        max_input_tokens: binding.max_input_tokens,
-        max_output_tokens: binding.max_output_tokens,
-        config_revision: binding.config_revision,
-    })
+    Ok(binding.execution.clone())
 }
 
 fn validate_stored_binding(
@@ -736,7 +717,8 @@ fn validate_stored_binding(
             "unsupported memory governance model schema version",
         ));
     }
-    if binding.binding_id != expected_binding_id {
+    let exec = &binding.execution;
+    if exec.binding_id != expected_binding_id {
         return Err(Error::config(
             "entry_governance_model",
             "memory governance model binding identity mismatch",
@@ -744,13 +726,13 @@ fn validate_stored_binding(
     }
     let update = EntryGovernanceModelConfigUpdate {
         enabled: binding.enabled,
-        protocol: binding.protocol,
-        endpoint: binding.endpoint.clone(),
-        model: binding.model.clone(),
-        auth_mode: binding.auth_mode.clone(),
-        request_timeout_ms: binding.request_timeout_ms,
-        max_input_tokens: binding.max_input_tokens,
-        max_output_tokens: binding.max_output_tokens,
+        protocol: exec.protocol,
+        endpoint: exec.endpoint.clone(),
+        model: exec.model.clone(),
+        auth_mode: exec.auth_mode.clone(),
+        request_timeout_ms: exec.request_timeout_ms,
+        max_input_tokens: exec.max_input_tokens,
+        max_output_tokens: exec.max_output_tokens,
     };
     normalize_and_validate_update(update).map(|_| ())
 }
@@ -860,7 +842,7 @@ fn read_validated_revision(
 ) -> Result<StoredGovernanceModelBinding> {
     let binding = read_binding(path)?;
     validate_stored_binding(&binding, expected_binding_id)?;
-    if binding.config_revision != revision {
+    if binding.execution.config_revision != revision {
         return Err(Error::config(
             "entry_governance_model",
             "governance model revision filename differs from payload",
@@ -911,7 +893,7 @@ fn write_immutable_revision(
     binding_dir: &Path,
     binding: &StoredGovernanceModelBinding,
 ) -> Result<()> {
-    let final_path = revision_path(binding_dir, binding.config_revision);
+    let final_path = revision_path(binding_dir, binding.execution.config_revision);
     if final_path.exists() {
         return Err(Error::conflict(
             "entry_governance_model",

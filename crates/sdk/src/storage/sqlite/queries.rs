@@ -513,6 +513,43 @@ impl StorageSnapshot for SqliteSnapshot<'_> {
         out
     }
 
+    fn visit_events_paged(
+        &self,
+        page_size: usize,
+        visit: &mut dyn FnMut(&MemoryStoreEvent) -> Result<()>,
+    ) -> Result<()> {
+        let page = page_size.clamp(1, i64::MAX as usize);
+        let mut last_seq = i64::MIN;
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT seq, payload_json FROM bm_events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
+            )
+            .map_err(qerr)?;
+        loop {
+            let rows: Vec<(i64, String)> = stmt
+                .query_map(params![last_seq, page as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(qerr)?
+                .map(|r| r.map_err(qerr))
+                .collect::<Result<_>>()?;
+            if rows.is_empty() {
+                break;
+            }
+            let count = rows.len();
+            for (seq, raw) in rows {
+                last_seq = seq;
+                let event: MemoryStoreEvent = serde_json::from_str(&raw).map_err(qcfg)?;
+                visit(&event)?;
+            }
+            if count < page {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn export_snapshot(&self) -> Result<StoreSnapshot> {
         let mut json: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
         let mut stmt = self

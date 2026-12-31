@@ -771,18 +771,20 @@ fn t3_composite_governance_and_soul_completion_is_atomic_and_validates_cross_pla
     let subject = p.event_scope().subject_id.clone();
     let budget = p.storage().runtime_budget(now);
 
-    let snap_binding = PostTurnGovernanceBindingSnapshotV1::new(
-        "owner-1",
-        "config-1",
-        1,
-        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
-        "https://api.example.invalid/v1",
-        "model-x",
-        Some("cred-safe".into()),
-        30_000,
-        4096,
-        1024,
-        1,
+    let snap_binding = PostTurnGovernanceBindingSnapshotV1::from_spec(
+        bm_core::memory::GovernanceBindingSpecV1 {
+            source_owner_id: "owner-1".to_string(),
+            source_config_id: "config-1".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.example.invalid/v1".to_string(),
+            model_id: "model-x".to_string(),
+            credential_reference: Some("cred-safe".into()),
+            request_timeout_ms: 30_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        },
         now,
     )
     .unwrap();
@@ -796,7 +798,7 @@ fn t3_composite_governance_and_soul_completion_is_atomic_and_validates_cross_pla
     let attempt_auth = PostTurnGovernanceAttemptAuthorityV3 {
         binding_id: snap_binding.binding_id.clone(),
         binding_revision: snap_binding.binding_revision,
-        model_id: snap_binding.model_id.clone(),
+        model_id: snap_binding.spec.model_id.clone(),
         privacy_authority: PostTurnGovernancePrivacyAuthorityV1 {
             policy_schema_version: 1,
             exact_policy_digest: format!("sha256:{}", "3".repeat(64)),

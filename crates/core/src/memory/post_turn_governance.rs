@@ -8,6 +8,7 @@ use crate::{Error, Result};
 use super::{PrivateGardenGovernanceManifestEntry, SessionTurnCommitReport, TranscriptTurnRecord};
 
 mod transitions;
+pub use super::governance_binding::*;
 pub use transitions::{monotonic_job_ts, retry_backoff_secs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,265 +600,6 @@ pub enum PostTurnGovernanceExecutionBindingV1 {
         binding_id: String,
         binding_revision: u64,
     },
-}
-
-pub const POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE: &str =
-    "post_turn_governance_binding_snapshots";
-pub const POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
-pub const POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE: &str =
-    "post_turn_governance_binding_revision_indexes";
-pub const POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_SCHEMA_VERSION: u32 = 1;
-pub const MAX_POST_TURN_GOVERNANCE_BINDING_REVISIONS: usize = 256;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PostTurnGovernanceProviderProtocolV1 {
-    OpenAiCompatible,
-    OpenAiResponses,
-    OllamaNative,
-    AnthropicMessages,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PostTurnGovernanceBindingSnapshotV1 {
-    pub schema_version: u32,
-    pub binding_id: String,
-    pub binding_revision: u64,
-    pub source_owner_id: String,
-    pub source_config_id: String,
-    pub source_revision: u64,
-    pub protocol: PostTurnGovernanceProviderProtocolV1,
-    pub endpoint: String,
-    pub model_id: String,
-    pub credential_reference: Option<String>,
-    pub request_timeout_ms: u64,
-    pub max_input_tokens: u64,
-    pub max_output_tokens: u64,
-    pub provider_permission_generation: u64,
-    pub canonical_digest: String,
-    pub created_at: u64,
-}
-
-impl PostTurnGovernanceBindingSnapshotV1 {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        source_owner_id: impl Into<String>,
-        source_config_id: impl Into<String>,
-        source_revision: u64,
-        protocol: PostTurnGovernanceProviderProtocolV1,
-        endpoint: impl Into<String>,
-        model_id: impl Into<String>,
-        credential_reference: Option<String>,
-        request_timeout_ms: u64,
-        max_input_tokens: u64,
-        max_output_tokens: u64,
-        provider_permission_generation: u64,
-        created_at: u64,
-    ) -> Result<Self> {
-        let source_owner_id = source_owner_id.into();
-        let source_config_id = source_config_id.into();
-        let endpoint = endpoint.into();
-        let model_id = model_id.into();
-        let binding_id = governance_binding_id(&source_owner_id, &source_config_id)?;
-        let mut snapshot = Self {
-            schema_version: POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_SCHEMA_VERSION,
-            binding_id,
-            binding_revision: source_revision,
-            source_owner_id,
-            source_config_id,
-            source_revision,
-            protocol,
-            endpoint,
-            model_id,
-            credential_reference,
-            request_timeout_ms,
-            max_input_tokens,
-            max_output_tokens,
-            provider_permission_generation,
-            canonical_digest: String::new(),
-            created_at,
-        };
-        snapshot.canonical_digest = snapshot.compute_canonical_digest()?;
-        snapshot.validate()?;
-        Ok(snapshot)
-    }
-
-    pub fn storage_key(&self) -> String {
-        format!("{}:{}", self.binding_id, self.binding_revision)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.schema_version != POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_SCHEMA_VERSION
-            || self.binding_id
-                != governance_binding_id(&self.source_owner_id, &self.source_config_id)?
-            || self.binding_revision == 0
-            || self.binding_revision != self.source_revision
-            || !is_canonical_governance_text(&self.endpoint)
-            || !is_canonical_governance_text(&self.model_id)
-            || self
-                .credential_reference
-                .as_deref()
-                .is_some_and(|value| !is_canonical_governance_text(value))
-            || self.request_timeout_ms == 0
-            || self.max_input_tokens == 0
-            || self.max_output_tokens == 0
-            || self.provider_permission_generation == 0
-            || self.created_at == 0
-            || self.canonical_digest != self.compute_canonical_digest()?
-        {
-            return Err(Error::invalid_input(
-                "post_turn_governance_binding_snapshot",
-                "binding snapshot identity, source, budgets, or digest is invalid",
-            ));
-        }
-        Ok(())
-    }
-
-    fn compute_canonical_digest(&self) -> Result<String> {
-        if !is_canonical_governance_text(&self.source_owner_id)
-            || !is_canonical_governance_text(&self.source_config_id)
-        {
-            return Err(Error::invalid_input(
-                "post_turn_governance_binding_snapshot",
-                "binding source identity must be canonical",
-            ));
-        }
-        let mut payload = b"bm-governance-binding-snapshot-v1\0".to_vec();
-        for value in [
-            self.source_owner_id.as_bytes(),
-            self.source_config_id.as_bytes(),
-            self.endpoint.as_bytes(),
-            self.model_id.as_bytes(),
-            self.credential_reference
-                .as_deref()
-                .unwrap_or("")
-                .as_bytes(),
-        ] {
-            push_receipt_field(&mut payload, value);
-        }
-        payload.extend_from_slice(&self.source_revision.to_be_bytes());
-        payload.push(match self.protocol {
-            PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => 1,
-            PostTurnGovernanceProviderProtocolV1::OllamaNative => 2,
-            PostTurnGovernanceProviderProtocolV1::AnthropicMessages => 3,
-            PostTurnGovernanceProviderProtocolV1::OpenAiResponses => 4,
-        });
-        payload.extend_from_slice(&self.request_timeout_ms.to_be_bytes());
-        payload.extend_from_slice(&self.max_input_tokens.to_be_bytes());
-        payload.extend_from_slice(&self.max_output_tokens.to_be_bytes());
-        payload.extend_from_slice(&self.provider_permission_generation.to_be_bytes());
-        Ok(format!("sha256:{:x}", Sha256::digest(payload)))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PostTurnGovernanceBindingRevisionRefV1 {
-    pub binding_revision: u64,
-    pub canonical_digest: String,
-    pub created_at: u64,
-    pub referenced: bool,
-}
-
-impl PostTurnGovernanceBindingRevisionRefV1 {
-    pub fn from_snapshot(snapshot: &PostTurnGovernanceBindingSnapshotV1) -> Self {
-        Self {
-            binding_revision: snapshot.binding_revision,
-            canonical_digest: snapshot.canonical_digest.clone(),
-            created_at: snapshot.created_at,
-            referenced: false,
-        }
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.binding_revision == 0
-            || !is_sha256_digest(&self.canonical_digest)
-            || self.created_at == 0
-        {
-            return Err(Error::invalid_input(
-                "post_turn_governance_binding_revision_ref",
-                "binding revision reference is invalid",
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PostTurnGovernanceBindingRevisionIndexV1 {
-    pub schema_version: u32,
-    pub binding_id: String,
-    pub source_owner_id: String,
-    pub source_config_id: String,
-    pub revisions: Vec<PostTurnGovernanceBindingRevisionRefV1>,
-    pub index_revision: u64,
-    pub updated_at: u64,
-}
-
-impl PostTurnGovernanceBindingRevisionIndexV1 {
-    pub fn empty(snapshot: &PostTurnGovernanceBindingSnapshotV1) -> Self {
-        Self {
-            schema_version: POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_SCHEMA_VERSION,
-            binding_id: snapshot.binding_id.clone(),
-            source_owner_id: snapshot.source_owner_id.clone(),
-            source_config_id: snapshot.source_config_id.clone(),
-            revisions: Vec::new(),
-            index_revision: 1,
-            updated_at: snapshot.created_at,
-        }
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.schema_version != POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_SCHEMA_VERSION
-            || self.binding_id
-                != governance_binding_id(&self.source_owner_id, &self.source_config_id)?
-            || self.revisions.is_empty()
-            || self.revisions.len() > MAX_POST_TURN_GOVERNANCE_BINDING_REVISIONS
-            || self.index_revision == 0
-            || self.updated_at == 0
-        {
-            return Err(Error::invalid_input(
-                "post_turn_governance_binding_revision_index",
-                "binding revision index identity, capacity, or revision is invalid",
-            ));
-        }
-        let mut previous = 0_u64;
-        for revision in &self.revisions {
-            revision.validate()?;
-            if revision.binding_revision <= previous {
-                return Err(Error::invalid_input(
-                    "post_turn_governance_binding_revision_index",
-                    "binding revisions must be unique and ascending",
-                ));
-            }
-            previous = revision.binding_revision;
-        }
-        Ok(())
-    }
-}
-
-fn governance_binding_id(source_owner_id: &str, source_config_id: &str) -> Result<String> {
-    if !is_canonical_governance_text(source_owner_id)
-        || !is_canonical_governance_text(source_config_id)
-    {
-        return Err(Error::invalid_input(
-            "post_turn_governance_binding_snapshot",
-            "binding source identity must be canonical",
-        ));
-    }
-    let mut payload = b"bm-governance-binding-owner-v1\0".to_vec();
-    push_receipt_field(&mut payload, source_owner_id.as_bytes());
-    push_receipt_field(&mut payload, source_config_id.as_bytes());
-    Ok(format!("govbind1:{:x}", Sha256::digest(payload)))
-}
-
-fn is_canonical_governance_text(value: &str) -> bool {
-    !value.is_empty()
-        && value.trim() == value
-        && value.chars().count() <= 2048
-        && !value.chars().any(char::is_control)
 }
 
 impl PostTurnGovernanceExecutionBindingV1 {
@@ -1857,7 +1599,7 @@ impl PostTurnGovernanceScopeIndexV4 {
     }
 }
 
-fn push_receipt_field(payload: &mut Vec<u8>, field: &[u8]) {
+pub(super) fn push_receipt_field(payload: &mut Vec<u8>, field: &[u8]) {
     payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
     payload.extend_from_slice(field);
 }
@@ -1875,7 +1617,7 @@ fn governance_digest(fields: &[&[u8]]) -> String {
         .collect()
 }
 
-fn is_sha256_digest(value: &str) -> bool {
+pub(super) fn is_sha256_digest(value: &str) -> bool {
     value.len() == 71
         && value.starts_with("sha256:")
         && value[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -2075,18 +1817,20 @@ mod transcript_commitment_tests {
         ]
         .into_iter()
         .map(|protocol| {
-            PostTurnGovernanceBindingSnapshotV1::new(
-                "owner-1",
-                "config-1",
-                1,
-                protocol,
-                "https://api.example.com/v1",
-                "gpt-5.4-mini",
-                Some("OPENAI_API_KEY".to_string()),
-                10_000,
-                4096,
-                1024,
-                1,
+            PostTurnGovernanceBindingSnapshotV1::from_spec(
+                GovernanceBindingSpecV1 {
+                    source_owner_id: "owner-1".to_string(),
+                    source_config_id: "config-1".to_string(),
+                    source_revision: 1,
+                    protocol,
+                    endpoint: "https://api.example.com/v1".to_string(),
+                    model_id: "gpt-5.4-mini".to_string(),
+                    credential_reference: Some("OPENAI_API_KEY".to_string()),
+                    request_timeout_ms: 10_000,
+                    max_input_tokens: 4096,
+                    max_output_tokens: 1024,
+                    provider_permission_generation: 1,
+                },
                 100,
             )
             .expect("valid governance binding snapshot")

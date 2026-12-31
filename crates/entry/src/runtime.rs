@@ -1316,19 +1316,19 @@ impl EntryRuntime {
     }
 
     fn console_workbench_archive_restore(&self) -> EntryConsoleWorkbenchArchiveRestore {
-        let scope =
-            MemoryArchiveScope::subject(self.runtime.memory_space_id(), self.runtime.subject_id())
-                .expect("validated runtime identity must form a Subject archive scope");
+        let rt = &self.runtime;
+        let scope = MemoryArchiveScope::subject(rt.memory_space_id(), rt.subject_id())
+            .expect("validated runtime identity must form a Subject archive scope");
         let private_material_policy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
-        match self.runtime.export_memory_space(MemorySpaceExportRequest {
+        match rt.inspect_memory_space_archive_root(MemorySpaceExportRequest {
             scope: scope.clone(),
             private_material_policy,
         }) {
-            Ok(export) => EntryConsoleWorkbenchArchiveRestore {
+            Ok(root) => EntryConsoleWorkbenchArchiveRestore {
                 status: EntryConsoleWorkbenchStatus::ready("typed_archive_export_ready"),
                 scope,
                 private_material_policy,
-                archive_root: Some(export.archive.root().clone()),
+                archive_root: Some(root),
             },
             Err(error) => EntryConsoleWorkbenchArchiveRestore {
                 status: EntryConsoleWorkbenchStatus::blocked(error.to_string()),
@@ -1413,13 +1413,11 @@ impl EntryRuntime {
             .governance_model
             .update_and_provider_binding(update, &gate)?;
         match binding {
-            Some(binding) => {
-                learning_service.provider_config_changed(
-                    &binding.source_config_id,
-                    binding.source_revision,
-                    &format!("entry-governance-model-update-{}", binding.source_revision),
-                )?;
-            }
+            Some(b) => learning_service.provider_config_changed(
+                &b.spec.source_config_id,
+                b.spec.source_revision,
+                &format!("entry-governance-model-update-{}", b.spec.source_revision),
+            )?,
             None => learning_service.provider_config_disabled(),
         }
         Ok(view)

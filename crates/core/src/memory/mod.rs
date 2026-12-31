@@ -28,6 +28,7 @@ mod core_revision_ledger;
 mod execution_state;
 mod external_knowledge;
 mod felt_significance;
+mod governance_binding;
 mod governed_evidence_document;
 mod governed_memory_owner;
 mod governed_memory_validity;
@@ -493,15 +494,15 @@ pub use post_turn_governance::{
     build_deferred_governance_queue_report, monotonic_job_ts,
     post_turn_governance_transcript_digest, post_turn_governance_turn_header_digest,
     retry_backoff_secs, DeferredGovernanceJobStatus, DeferredGovernanceJobSummary,
-    DeferredGovernanceQueueReport, GovernedWriteDecision, MemoryPlaneGovernanceReport,
-    MemoryWriteAuthority, MemoryWriteDomain, PostTurnGovernanceAttemptAuthorityV3,
-    PostTurnGovernanceBindingRevisionIndexV1, PostTurnGovernanceBindingRevisionRefV1,
-    PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionDispositionV1,
-    PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceErrorClassV2,
-    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceExecutionBlockAuthorityV1,
-    PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceFailureCode,
-    PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
-    PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
+    DeferredGovernanceQueueReport, GovernanceBindingSpecV1, GovernedWriteDecision,
+    MemoryPlaneGovernanceReport, MemoryWriteAuthority, MemoryWriteDomain,
+    PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceBindingRevisionIndexV1,
+    PostTurnGovernanceBindingRevisionRefV1, PostTurnGovernanceBindingSnapshotV1,
+    PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
+    PostTurnGovernanceErrorClassV2, PostTurnGovernanceExecutionBindingV1,
+    PostTurnGovernanceExecutionBlockAuthorityV1, PostTurnGovernanceExecutionBlockReasonV1,
+    PostTurnGovernanceFailureCode, PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2,
+    PostTurnGovernanceJob, PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
     PostTurnGovernanceMethodApplicationV1, PostTurnGovernancePrivacyAuthorityV1,
     PostTurnGovernanceProviderProtocolV1, PostTurnGovernanceReceiptV4,
     PostTurnGovernanceReconciliationCursorV1, PostTurnGovernanceScopeIndexV4,

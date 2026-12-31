@@ -654,7 +654,8 @@ impl MemoryRuntime {
         let conversation_alias = self.conversation_alias_from_delta(&request.turn)?;
         let platform = self.config.platform.as_ref();
         let transcript_store = platform.conversation_transcript_store();
-        let learning_evidence = self.build_post_turn_learning_evidence(&request, producer)?;
+        let (learning_evidence, input_source_preconditions) =
+            self.build_post_turn_learning_evidence_with_sources(&request, producer)?;
         let intake_authority = producer
             .filter(|_| {
                 request.learning.has_authorized_content()
@@ -664,10 +665,7 @@ impl MemoryRuntime {
             })
             .map(|context| -> Result<_> {
                 let mut source_preconditions = context.source_preconditions.clone();
-                merge_json_preconditions(
-                    &mut source_preconditions,
-                    self.resolve_production_learning_input_sources(&request)?,
-                )?;
+                merge_all_preconditions(&mut source_preconditions, input_source_preconditions)?;
                 Ok(
                     crate::runtime::procedural_store::selection::ProceduralIntakeProof {
                         store_authority_digest: self

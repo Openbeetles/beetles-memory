@@ -198,20 +198,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceBindingInstallReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         let now = self.config.clock.now_secs().max(1);
-        let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
-            request.source_owner_id,
-            request.source_config_id,
-            request.source_revision,
-            request.protocol,
-            request.endpoint,
-            request.model_id,
-            request.credential_reference,
-            request.request_timeout_ms,
-            request.max_input_tokens,
-            request.max_output_tokens,
-            request.provider_permission_generation,
-            now,
-        )?;
+        let snapshot = PostTurnGovernanceBindingSnapshotV1::from_spec(request, now)?;
         let bkey = snapshot.storage_key();
         let rec = CompactEspStore::put_json_serialized(NS_GOV_BIND, &bkey, &snapshot)?;
         self.config
@@ -1935,16 +1922,26 @@ impl MemoryRuntime {
         ))
     }
 
-    pub fn export_memory_space_with_visual_media(
+    pub fn inspect_memory_space_archive_root(
         &self,
         _request: MemorySpaceExportRequest,
-    ) -> Result<MemorySpaceExportReport> {
-        self.ensure_visible("export_memory_space", self.capabilities.export)?;
+    ) -> Result<crate::GovernedScopeArchiveRootV2> {
+        self.ensure_visible(
+            "inspect.memory_space_archive_root",
+            self.capabilities.export,
+        )?;
         Err(Error::capability_unavailable(
-            "export_memory_space",
-            "export_memory_space",
+            "memory_runtime_operation",
+            "inspect.memory_space_archive_root",
             bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
+    }
+
+    pub fn export_memory_space_with_visual_media(
+        &self,
+        request: MemorySpaceExportRequest,
+    ) -> Result<MemorySpaceExportReport> {
+        self.export_memory_space(request)
     }
 
     pub fn import_memory_space(

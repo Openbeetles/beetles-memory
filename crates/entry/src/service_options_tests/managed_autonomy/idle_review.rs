@@ -638,9 +638,9 @@ fn maintenance_still_checks_credential_and_provider_at_commit() {
         fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
             let mut b = FixedBindingSource.current_binding()?.unwrap();
             if self.credential {
-                b.source_config_id = "protected".into();
-                b.endpoint = "https://governance.example.test/api".into();
-                b.credential_reference = Some("synthetic".into());
+                b.spec.source_config_id = "protected".into();
+                b.spec.endpoint = "https://governance.example.test/api".into();
+                b.spec.credential_reference = Some("synthetic".into());
             }
             Ok(Some(b))
         }
@@ -651,7 +651,7 @@ fn maintenance_still_checks_credential_and_provider_at_commit() {
             self.commits.fetch_add(1, Ordering::SeqCst);
             // The provider changed between the final model answer and commit.
             let mut b = self.current_binding()?.unwrap();
-            b.source_revision += 1;
+            b.spec.source_revision += 1;
             operation(Some(b))
         }
     }

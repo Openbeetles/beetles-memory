@@ -1836,7 +1836,7 @@ impl<H: LlmHttpClient + Send> GovernanceExecutionPort for BindingCapturingPort<'
         *self.observed = Some((
             binding.binding_id.clone(),
             binding.binding_revision,
-            binding.model_id.clone(),
+            binding.spec.model_id.clone(),
             binding.canonical_digest.clone(),
         ));
         egress
@@ -4396,7 +4396,7 @@ fn assert_binding_snapshot_survives_runtime_reopen(
         Some((
             revision_one.binding_id,
             1,
-            revision_one.model_id,
+            revision_one.spec.model_id,
             revision_one.canonical_digest,
         ))
     );
