@@ -29,7 +29,7 @@ let open_report = store.open_report();
 
 ## 挂载状态
 
-`open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史，`open_event_id` 只在 Store 实际记录打开事件时返回。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果，`open_report().sqlite`（`SqliteOpenObservation`）提供 `created`、`physical_store_id`、`commit_generation`、`journal_mode`、`main_file_bytes` 与 `wal_file_bytes`。
+`open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果，`open_report().sqlite`（`SqliteOpenObservation`）提供 `created`、`physical_store_id`、`commit_generation`、`journal_mode`、`main_file_bytes` 与 `wal_file_bytes`。
 
 SQLite v37 在 `MemoryStoreHandle` 上提供显式核验、派生索引修复与离线紧缩入口：
 

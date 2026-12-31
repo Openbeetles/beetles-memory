@@ -29,7 +29,7 @@ The desktop app and its transparent Ollama gateway share one SQLite database at 
 
 ## Mount status
 
-`open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open, and `open_report().sqlite` (`SqliteOpenObservation`) for `created`, `physical_store_id`, `commit_generation`, `journal_mode`, `main_file_bytes`, and `wal_file_bytes`.
+`open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open, and `open_report().sqlite` (`SqliteOpenObservation`) for `created`, `physical_store_id`, `commit_generation`, `journal_mode`, `main_file_bytes`, and `wal_file_bytes`.
 
 SQLite v37 exposes explicit verification, derived-index repair, and offline compaction entry points on `MemoryStoreHandle`:
 
