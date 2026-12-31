@@ -30,10 +30,11 @@ use crate::storage::types::{
     StoreEventScope, WriteBatch, WriteCommitReport, WritePrivilege,
 };
 
+use super::capsule_store::validate_continuity_capsule_collection_in_batch;
 use super::commit_validators::{
     append_control_plane_scope_manifest_closure_in_snapshot,
     append_governed_write_events_for_mutations, validate_compaction_checkpoint_guard,
-    validate_continuity_capsule_collection_in_batch, validate_control_audit_closure_in_batch,
+    validate_control_audit_closure_in_batch,
 };
 use super::evidence_validators::{
     validate_evidence_effect_address_closure_in_batch,

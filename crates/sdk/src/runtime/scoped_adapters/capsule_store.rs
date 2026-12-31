@@ -11,9 +11,9 @@ use bm_core::memory::{
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::runtime::recall_store::evidence_and_bindings::append_recall_owner_scope_binding_closure;
+pub(crate) use crate::runtime::recall_store::index::continuity_capsule_owner_prefix;
 use crate::runtime::recall_store::index::{
     ContinuityCapsuleScopeIndex, RecallIndexAddress, RecallIndexAddressKind, TypedRecallIndex,
 };
@@ -37,17 +37,6 @@ impl ScopedOwnerMutationPlan {
     pub(crate) fn into_parts(self) -> (Vec<Mutation>, Vec<Precondition>) {
         (self.mutations, self.preconditions)
     }
-}
-
-pub(crate) fn continuity_capsule_owner_prefix(space: &str, subject: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"beetle_memory_continuity_capsule_owner_v1");
-    for component in [space, subject] {
-        hash.update((component.len() as u64).to_be_bytes());
-        hash.update(component.as_bytes());
-    }
-    let digest = format!("{:x}", hash.finalize());
-    format!("{}:", &digest[..48])
 }
 
 pub(crate) fn continuity_capsule_owner_key(space: &str, subject: &str, capsule_id: &str) -> String {
@@ -165,6 +154,104 @@ pub(crate) fn validate_continuity_capsule_collection(
         ));
     }
     Ok(())
+}
+
+fn extract_capsule_owner_prefix(key: &str) -> Option<&str> {
+    if key.len() >= 49
+        && key.as_bytes()[48] == b':'
+        && key[..48]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Some(&key[..49])
+    } else {
+        None
+    }
+}
+
+/// Validates post-image continuity capsule collection invariants strictly for the affected
+/// `(memory_space_id, mounted_subject_id)` owner prefixes (zero cross-subject scans).
+pub(crate) fn validate_continuity_capsule_collection_in_batch(
+    snap: &dyn StorageSnapshot,
+    batch: &WriteBatch,
+) -> Result<()> {
+    let mut touched = false;
+    let mut affected_prefixes = BTreeSet::<String>::new();
+    for m in &batch.mutations {
+        let (namespace, key) = match m {
+            Mutation::PutJson { namespace, key, .. }
+            | Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key } => {
+                (namespace.as_str(), key.as_str())
+            }
+            _ => continue,
+        };
+        if namespace != CAPSULE_NAMESPACE && namespace != ContinuityCapsuleScopeIndex::NAMESPACE {
+            continue;
+        }
+        touched = true;
+        if let Some(prefix) = extract_capsule_owner_prefix(key) {
+            affected_prefixes.insert(prefix.to_string());
+        }
+    }
+    if !touched {
+        return Ok(());
+    }
+
+    let mut merged = BTreeMap::<(String, String), Value>::new();
+    for prefix in &affected_prefixes {
+        for ns in [CAPSULE_NAMESPACE, ContinuityCapsuleScopeIndex::NAMESPACE] {
+            for (k, v) in snap.list_json_prefix(ns, prefix)? {
+                merged.insert((ns.to_string(), k), v);
+            }
+        }
+    }
+    for m in &batch.mutations {
+        match m {
+            Mutation::PutJson {
+                namespace,
+                key,
+                value,
+            } if namespace == CAPSULE_NAMESPACE
+                || namespace == ContinuityCapsuleScopeIndex::NAMESPACE =>
+            {
+                merged.insert((namespace.clone(), key.clone()), value.clone());
+            }
+            Mutation::DeleteJson { namespace, key }
+            | Mutation::DeleteJsonIfPresent { namespace, key }
+                if namespace == CAPSULE_NAMESPACE
+                    || namespace == ContinuityCapsuleScopeIndex::NAMESPACE =>
+            {
+                merged.remove(&(namespace.clone(), key.clone()));
+            }
+            _ => {}
+        }
+    }
+    for ((ns, key), value) in &merged {
+        if ns == CAPSULE_NAMESPACE {
+            let _ = StoredContinuityCapsule::decode(key, value)?;
+        } else if ns == ContinuityCapsuleScopeIndex::NAMESPACE {
+            let idx: ContinuityCapsuleScopeIndex = from_value_ref(value)
+                .map_err(|error| Error::config(CAPSULE_STAGE, error.to_string()))?;
+            idx.validate()?;
+            if idx.physical_key != *key {
+                return Err(Error::config(
+                    CAPSULE_STAGE,
+                    "capsule scope index key mismatch",
+                ));
+            }
+            for entry in &idx.entries {
+                let cap_val = merged
+                    .get(&(CAPSULE_NAMESPACE.to_string(), entry.key.clone()))
+                    .ok_or_else(|| {
+                        Error::config(CAPSULE_STAGE, "capsule scope index references missing row")
+                    })?;
+                let cap = StoredContinuityCapsule::decode(&entry.key, cap_val)?;
+                cap.validate_index_entry(&entry.key, &idx, entry)?;
+            }
+        }
+    }
+    validate_continuity_capsule_collection(&merged)
 }
 
 type CapsuleScope = (&'static str, String);

@@ -325,12 +325,26 @@ class AntiHallucinationGateTests(unittest.TestCase):
                 'pub fn bad4(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
                 encoding="utf-8",
             )
+            stream_imp = root / "crates/sdk/src/runtime/archive_engine/stream_import.rs"
+            stream_imp.parent.mkdir(parents=True, exist_ok=True)
+            stream_imp.write_text(
+                'pub fn bad5(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
+            cap_store = root / "crates/sdk/src/runtime/scoped_adapters/capsule_store.rs"
+            cap_store.parent.mkdir(parents=True, exist_ok=True)
+            cap_store.write_text(
+                'pub fn bad6(snap: &S, ns: &str) { let _ = snap.list_json_prefix(ns, ""); }\n',
+                encoding="utf-8",
+            )
             errs = gate.check_no_unbounded_hotpath_namespace_scans(root)
-            self.assertEqual(len(errs), 4)
+            self.assertEqual(len(errs), 6)
             self.assertTrue(any("read_snapshot.rs:1" in e for e in errs))
             self.assertTrue(any("pristine_verify.rs:1" in e for e in errs))
             self.assertTrue(any("evidence_post_image.rs:1" in e for e in errs))
             self.assertTrue(any("tx_validator.rs:1" in e for e in errs))
+            self.assertTrue(any("stream_import.rs:1" in e for e in errs))
+            self.assertTrue(any("capsule_store.rs:1" in e for e in errs))
 
     def test_no_raw_mor_namespace_bypass_catches_missing_guard_and_store_open(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -3,21 +3,32 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "sqlite-store")]
+use bm_core::memory::ProceduralFeedbackJobV2;
 use bm_core::memory::ProceduralSourceDependentsRootV1;
 use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::ops::{MemoryArchiveScope, MemorySpacePrivateMaterialPolicy};
 use crate::runtime::perception_store::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE;
+#[cfg(feature = "sqlite-store")]
+use crate::runtime::perception_store::{
+    PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+    PERCEPTION_TURN_TAINT_NAMESPACE,
+};
 use crate::runtime::procedural_store::source_dependents::append_source_dependents_in_snapshot;
 use crate::runtime::procedural_store::source_dependents_verify::private_restore_root_in_snapshot;
 use crate::runtime::recall_store::manifests::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE;
+#[cfg(feature = "sqlite-store")]
+use crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE;
 use crate::runtime::recall_store::{
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE,
 };
 use crate::storage::archive::mutation_receipt_included_in_archive;
 use crate::storage::backend::StorageSnapshot;
 use crate::storage::config::StoreCapacityBudget;
+#[cfg(feature = "sqlite-store")]
+use crate::storage::schema::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
 use crate::storage::schema::{
     lookup_json_namespace, ArchiveDocumentPolicy, ScopedReplacePreservePolicy,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
@@ -158,6 +169,142 @@ pub(crate) fn classify_live_target_preservation(
     ))
 }
 
+/// Row-level live target preservation check for `IncludePrivate` streaming imports
+/// (zero in-RAM `live_docs` map). Returns `Ok(Some(true))` to preserve, `Ok(Some(false))`
+/// to delete/replace, and `Ok(None)` to ignore non-schema namespaces.
+#[cfg(feature = "sqlite-store")]
+pub(crate) fn classify_live_row_for_private_import(
+    ns: &str,
+    live_val: &Value,
+    incoming_has_namespace: impl Fn(&str) -> Result<bool>,
+) -> Result<Option<bool>> {
+    let Some(spec) = lookup_json_namespace(ns) else {
+        return Ok(None);
+    };
+    if !spec.archive_policy.is_archive_eligible()
+        || spec.preserve_policy == ScopedReplacePreservePolicy::AlwaysPreserveLocal
+        || (spec.preserve_policy == ScopedReplacePreservePolicy::PreserveWhenOmitted
+            && !incoming_has_namespace(ns)?)
+    {
+        return Ok(Some(true));
+    }
+    if spec.archive_policy == ArchiveDocumentPolicy::ByMutationOperationKind
+        && !mutation_receipt_included_in_archive(live_val, true)?
+    {
+        return Ok(Some(true));
+    }
+    Ok(Some(false))
+}
+
+/// Paged taint conflict check, settled transcript non-regression reconciliation, and
+/// visual live-authority fence for streaming mounted imports.
+#[cfg(feature = "sqlite-store")]
+pub(crate) fn reconcile_stream_taints_turns_and_visual(
+    stage: &'static str,
+    scope: &MemoryArchiveScope,
+    include_private: bool,
+    staged_snap: &dyn StorageSnapshot,
+    live_work_snap: &dyn StorageSnapshot,
+    live_snap: &dyn StorageSnapshot,
+    staged_rewrite_mutations: &mut Vec<Mutation>,
+) -> Result<()> {
+    use super::paged_staging::visit_json_namespace_paged;
+    use super::projection::{
+        reconcile_transcript_non_regression, validate_visual_archive_import_against_live,
+    };
+
+    visit_json_namespace_paged(staged_snap, PERCEPTION_TURN_TAINT_NAMESPACE, |k, v| {
+        if let Some(live_val) = live_work_snap.get_json(PERCEPTION_TURN_TAINT_NAMESPACE, k)? {
+            if &live_val != v {
+                return Err(Error::conflict(
+                    stage,
+                    format!("incoming perception taint conflicts with local taint {k}"),
+                ));
+            }
+            staged_rewrite_mutations.push(Mutation::DeleteJsonIfPresent {
+                namespace: PERCEPTION_TURN_TAINT_NAMESPACE.to_string(),
+                key: k.to_string(),
+            });
+        }
+        Ok(())
+    })?;
+
+    if include_private && scope.mounted_subject_id().is_some() {
+        let mut live_turns = BTreeMap::new();
+        visit_json_namespace_paged(
+            live_work_snap,
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            |k, v| {
+                live_turns.insert(k.to_string(), v.clone());
+                Ok(())
+            },
+        )?;
+        let mut live_jobs = Vec::new();
+        visit_json_namespace_paged(live_snap, PROCEDURAL_FEEDBACK_JOB_NAMESPACE, |_, v| {
+            let job: ProceduralFeedbackJobV2 = bm_core::compact_runtime::json::from_value_ref(v)
+                .map_err(|e| Error::config(stage, e.to_string()))?;
+            job.validate()?;
+            live_jobs.push(job);
+            Ok(())
+        })?;
+        let mut inc_turns = BTreeMap::new();
+        visit_json_namespace_paged(
+            staged_snap,
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            |k, v| {
+                inc_turns.insert(k.to_string(), v.clone());
+                Ok(())
+            },
+        )?;
+        let rebound =
+            reconcile_transcript_non_regression(scope, &live_turns, &live_jobs, &mut inc_turns)?;
+        if rebound {
+            let mut rebound_turns = BTreeMap::new();
+            for (k, v) in &inc_turns {
+                if staged_snap
+                    .get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, k)?
+                    .as_ref()
+                    != Some(v)
+                {
+                    staged_rewrite_mutations.push(Mutation::PutJson {
+                        namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                        key: k.clone(),
+                        value: v.clone(),
+                    });
+                    rebound_turns.insert(k.clone(), v.clone());
+                }
+            }
+            refresh_rebound_turn_recall_refs(
+                stage,
+                staged_snap,
+                &rebound_turns,
+                staged_rewrite_mutations,
+            )?;
+        }
+    }
+
+    if scope.mounted_subject_id().is_some() {
+        let mut episodes = BTreeMap::new();
+        visit_json_namespace_paged(staged_snap, PERCEPTION_EPISODE_NAMESPACE, |k, v| {
+            episodes.insert(k.to_string(), v.clone());
+            Ok(())
+        })?;
+        let mut hist_auths = BTreeMap::new();
+        visit_json_namespace_paged(
+            staged_snap,
+            PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+            |k, v| {
+                hist_auths.insert(k.to_string(), v.clone());
+                Ok(())
+            },
+        )?;
+        validate_visual_archive_import_against_live(scope, &episodes, &hist_auths, |ns, k| {
+            live_snap.get_json(ns, k)
+        })?;
+    }
+    Ok(())
+}
+
 /// Checks incoming public event addresses against the live target's current disclosure.
 pub(crate) fn check_incoming_event_disclosure(
     stage: &'static str,
@@ -194,9 +341,9 @@ pub(crate) fn plan_restore_source_dependents_in_snapshot(
         LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     ] {
-        for (_, val) in snap.list_json_prefix(ns, "")? {
+        super::paged_staging::visit_json_namespace_paged(snap, ns, |_, val| {
             let root: ProceduralSourceDependentsRootV1 =
-                private_restore_root_in_snapshot(snap, ns, &val, scope.memory_space_id(), tx_id)?;
+                private_restore_root_in_snapshot(snap, ns, val, scope.memory_space_id(), tx_id)?;
             let key = root.physical_key.clone();
             let encoded = bm_core::compact_runtime::json::to_value(root)
                 .map_err(|e| Error::config("memory_space_archive_stream", e.to_string()))?;
@@ -205,7 +352,8 @@ pub(crate) fn plan_restore_source_dependents_in_snapshot(
                 key,
                 encoded,
             ));
-        }
+            Ok(())
+        })?;
     }
     Ok(out)
 }
@@ -368,29 +516,35 @@ pub(super) fn refresh_rebound_turn_recall_refs(
     let enc = |v: &Value| {
         bm_core::compact_runtime::json::to_vec(v).map_err(|e| Error::config(stage, e.to_string()))
     };
-    for (k, v) in staged_snap.list_json_prefix(RECALL_OWNER_SCOPE_BINDING_NAMESPACE, "")? {
-        let b: RecallOwnerScopeBinding = bm_core::compact_runtime::json::from_value(v)
-            .map_err(|e| Error::config(stage, e.to_string()))?;
-        b.validate()?;
-        if b.owner_kind == "json" && b.owner_namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
-            if let Some(turn_val) = rebound_turns.get(&b.owner_key) {
-                let rebuilt = RecallOwnerScopeBinding::build(
-                    &b.memory_space_id,
-                    &b.mounted_subject_id,
-                    &b.owner_kind,
-                    &b.owner_namespace,
-                    &b.owner_key,
-                    &format!("sha256:{:x}", Sha256::digest(enc(turn_val)?)),
-                )?;
-                out.push(Mutation::PutJson {
-                    namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                    key: k,
-                    value: bm_core::compact_runtime::json::to_value(rebuilt)
-                        .map_err(|e| Error::config(stage, e.to_string()))?,
-                });
+    super::paged_staging::visit_json_namespace_paged(
+        staged_snap,
+        RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
+        |k, v| {
+            let b: RecallOwnerScopeBinding = bm_core::compact_runtime::json::from_value_ref(v)
+                .map_err(|e| Error::config(stage, e.to_string()))?;
+            b.validate()?;
+            if b.owner_kind == "json" && b.owner_namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
+                if let Some(turn_val) = rebound_turns.get(&b.owner_key) {
+                    let rebuilt = RecallOwnerScopeBinding::build(
+                        &b.memory_space_id,
+                        &b.mounted_subject_id,
+                        &b.owner_kind,
+                        &b.owner_namespace,
+                        &b.owner_key,
+                        &format!("sha256:{:x}", Sha256::digest(enc(turn_val)?)),
+                    )?;
+                    out.push(Mutation::PutJson {
+                        namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
+                        key: k.to_string(),
+                        value: bm_core::compact_runtime::json::to_value(rebuilt)
+                            .map_err(|e| Error::config(stage, e.to_string()))?,
+                    });
+                }
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
     let refresh_entries =
         |entries: &[RecallIndexAddress]| -> Result<(bool, Vec<RecallIndexAddress>)> {
             let mut changed = false;
@@ -420,10 +574,11 @@ pub(super) fn refresh_rebound_turn_recall_refs(
         CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
         ARCHIVE_RECALL_ADDRESS_NAMESPACE,
     ] {
-        for (k, v) in staged_snap.list_json_prefix(ns, "")? {
+        super::paged_staging::visit_json_namespace_paged(staged_snap, ns, |k, v| {
             let updated: Option<Value> = match ns {
                 CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
-                    let m = decode_typed_recall_index::<ConversationTranscriptPageIndex>(&k, v)?;
+                    let m =
+                        decode_typed_recall_index::<ConversationTranscriptPageIndex>(k, v.clone())?;
                     let (changed, next) = refresh_entries(&m.entries)?;
                     if changed {
                         Some(
@@ -445,7 +600,10 @@ pub(super) fn refresh_rebound_turn_recall_refs(
                     }
                 }
                 CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
-                    let m = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(&k, v)?;
+                    let m = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(
+                        k,
+                        v.clone(),
+                    )?;
                     let (changed, next) = refresh_entries(&m.entries)?;
                     if changed {
                         Some(
@@ -467,7 +625,7 @@ pub(super) fn refresh_rebound_turn_recall_refs(
                     }
                 }
                 ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
-                    let m = decode_typed_recall_index::<ArchiveRecallAddress>(&k, v)?;
+                    let m = decode_typed_recall_index::<ArchiveRecallAddress>(k, v.clone())?;
                     let (changed, next) = refresh_entries(&m.entries)?;
                     if changed {
                         Some(
@@ -485,11 +643,12 @@ pub(super) fn refresh_rebound_turn_recall_refs(
             if let Some(value) = updated {
                 out.push(Mutation::PutJson {
                     namespace: ns.to_string(),
-                    key: k,
+                    key: k.to_string(),
                     value,
                 });
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(())
 }

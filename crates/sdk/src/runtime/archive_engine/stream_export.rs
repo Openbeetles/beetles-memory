@@ -11,17 +11,17 @@ use bm_core::{Error, Result};
 use serde_json::Value;
 
 use crate::ops::{MemoryArchiveScope, MemorySpaceExportRequest};
-use crate::runtime::perception_store::{scoped_visual_media_owners, PERCEPTION_MEDIA_NAMESPACE};
+use crate::runtime::perception_store::PERCEPTION_MEDIA_NAMESPACE;
 use crate::runtime::scoped_adapters::{current_unix_secs, ScopedStoragePlatform};
-use crate::runtime::transcript_store::catalog_state::scoped_transcript_blob_owners;
 use crate::storage::config::StoreCapacityBudget;
 use crate::storage::schema::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
 
 use super::disclosure::{event_matches_archive_scope, ArchiveEventDisclosure};
-use super::projection::{
-    project_shared_program_archive, project_subject_archive_with_blob_fallback,
+use super::paged_staging::{
+    collect_scoped_blob_keys_from_snapshot, prepare_subject_export_work_sqlite,
+    ARCHIVE_SCAN_PAGE_SIZE,
 };
-use super::scope_ownership::collect_scoped_json_addresses_in_snapshot;
+use super::projection::project_shared_program_archive;
 use super::staging::Staging;
 use super::types::{
     empty_v37_snapshot, governed_scope_archive_root_from_snapshot, require_visual_archive_scope,
@@ -130,71 +130,63 @@ pub(crate) fn export_memory_space_stream_with_guard(
     let disclosure = if matches!(scope, MemoryArchiveScope::Subject { .. }) {
         encoder.start_documents(visual)?;
         check_progress(&mut on_progress, 0)?;
-        let mut snap = empty_v37_snapshot();
-        let mut media_keys = Vec::<String>::new();
-        let mut transcript_blob_keys = Vec::<String>::new();
-        let disc = platform.storage().with_snapshot(|s| {
-            if s.generation()? != source_gen {
-                return Err(Error::conflict(
-                    ARCHIVE_STREAM_STAGE,
-                    "source changed during archive export",
-                ));
-            }
-            let docs = collect_scoped_json_addresses_in_snapshot(s, &scope, true, capacity)?;
-            for ((ns, k), v) in docs {
-                snap.json.entry(ns).or_default().insert(k, v);
-            }
-            let (_, disc) = project_subject_archive_with_blob_fallback(
-                &mut snap,
-                Some(s),
-                &scope,
-                policy.includes_private(),
-                visual,
-                capacity,
-                budget
-                    .governed_state_budget
-                    .max_retained_long_term_revisions_per_owner,
-            )?;
-            if visual {
-                let flat: Vec<(&str, &str, &Value)> = snap
-                    .json
-                    .iter()
-                    .flat_map(|(ns, m)| m.iter().map(move |(k, v)| (ns.as_str(), k.as_str(), v)))
-                    .collect();
-                media_keys = scoped_visual_media_owners(
-                    scope.memory_space_id(),
-                    scope.mounted_subject_id(),
-                    &flat,
-                )?
-                .into_keys()
-                .collect();
-            }
-            if policy.includes_private() {
-                if let Some(items) = snap
-                    .json
-                    .get(crate::storage::schema::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)
-                {
-                    transcript_blob_keys =
-                        scoped_transcript_blob_owners(items)?.into_keys().collect();
+        let (work, disc, emit_namespaces) = prepare_subject_export_work_sqlite(
+            platform,
+            &staging,
+            &scope,
+            policy.includes_private(),
+            visual,
+            source_gen,
+            capacity,
+            budget,
+        )?;
+        let (media_keys, transcript_blob_keys) = work.with_snapshot(|ws| {
+            collect_scoped_blob_keys_from_snapshot(ws, &scope, visual, policy.includes_private())
+        })?;
+        for ns in &emit_namespaces {
+            let mut after: Option<String> = None;
+            loop {
+                let mut page = Vec::<(String, Value)>::new();
+                let mut reached_end = false;
+                work.with_snapshot(|ws| {
+                    let keys = ws.list_json_keys_prefix_window(
+                        ns,
+                        "",
+                        after.as_deref(),
+                        ARCHIVE_SCAN_PAGE_SIZE,
+                    )?;
+                    if keys.len() < ARCHIVE_SCAN_PAGE_SIZE {
+                        reached_end = true;
+                    }
+                    if let Some(last) = keys.last() {
+                        after = Some(last.clone());
+                    }
+                    let values = ws.get_json_batch(ns, &keys)?;
+                    for k in keys {
+                        if let Some(v) = values.get(&k) {
+                            page.push((k, v.clone()));
+                        }
+                    }
+                    Ok(())
+                })?;
+                for (k, v) in page {
+                    encoder.document(
+                        &ArchiveDataRow::Json(ArchiveJsonRow {
+                            namespace: ns.clone(),
+                            key: k,
+                            value: v,
+                        }),
+                        row_limit,
+                    )?;
+                    volume::checkpoint(staging.workspace())?;
+                    check_progress(&mut on_progress, 0)?;
+                }
+                if reached_end {
+                    break;
                 }
             }
-            Ok(disc)
-        })?;
-        for (ns, map) in snap.json {
-            for (k, v) in map {
-                encoder.document(
-                    &ArchiveDataRow::Json(ArchiveJsonRow {
-                        namespace: ns.clone(),
-                        key: k,
-                        value: v,
-                    }),
-                    row_limit,
-                )?;
-                volume::checkpoint(staging.workspace())?;
-                check_progress(&mut on_progress, 0)?;
-            }
         }
-        // Stream blobs lazily one-by-one from the live DB so multi-MiB media never piles in RAM.
+        drop(work);
         for (ns, keys) in [
             (PERCEPTION_MEDIA_NAMESPACE, media_keys),
             (CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, transcript_blob_keys),

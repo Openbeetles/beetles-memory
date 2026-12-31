@@ -160,10 +160,18 @@ fn golden_vectors_for_all_7_recall_indexes_and_manifests_match_python() {
         std::iter::empty(),
     )
     .unwrap();
+    let expected_capsule_prefix = "109c48e01a9663816b745e9ee4bbd541bec8eb335ada8f0f:";
+    assert_eq!(
+        ContinuityCapsuleScopeIndex::owner_prefix("space-a", "subject-1").unwrap(),
+        expected_capsule_prefix
+    );
     assert_eq!(
         capsule_idx.physical_key,
-        "ridx1:6212b2595a9ae7a27a4241dabe0c2df0b1f991a25c02e9d27c9e5662"
+        "109c48e01a9663816b745e9ee4bbd541bec8eb335ada8f0f:ridx1:6212b2595a9ae7a27a4241dabe0c2df0b1f991a25c02e9d27c9e5662"
     );
+    assert!(capsule_idx
+        .physical_key
+        .starts_with(expected_capsule_prefix));
 
     let task_run_idx =
         ActiveTaskRunByChatIndex::build(1, "space-a", "ch-1", "chat-1", std::iter::empty())

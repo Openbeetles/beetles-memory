@@ -5,7 +5,9 @@
 
 pub(crate) mod closure_rebuild;
 pub(crate) mod disclosure;
+pub(crate) mod doc_scope_match;
 pub(crate) mod graph_and_manifest_rebuild;
+pub(crate) mod paged_staging;
 pub(crate) mod portable_ops;
 pub(crate) mod projection;
 pub(crate) mod scope_ownership;
@@ -34,6 +36,8 @@ mod wire;
 
 #[cfg(all(test, feature = "sqlite-store"))]
 mod hardening_tests;
+#[cfg(test)]
+mod r_batch7_tests;
 #[cfg(all(test, feature = "sqlite-store"))]
 mod stream_tests;
 #[cfg(test)]

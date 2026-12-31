@@ -3,6 +3,7 @@
 //! Zero legacy store production imports. Single-snapshot WAL read sessions with request-scoped
 //! budget admission, mounted Subject Authority validation, and single-receipt procedural authority.
 
+pub(crate) mod capsule_index;
 pub(crate) mod context;
 pub(crate) mod context_materialize;
 pub(crate) mod evidence_and_bindings;

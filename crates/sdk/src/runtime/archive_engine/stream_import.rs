@@ -7,14 +7,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bm_core::budget::RuntimeBudgetReport;
-use bm_core::memory::ProceduralFeedbackJobV2;
 use bm_core::{Error, ErrorClass, Result};
 use serde_json::Value;
 
 use crate::ops::{MemoryArchiveScope, MemorySpacePrivateMaterialPolicy};
 use crate::runtime::perception_store::{
-    PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
-    PERCEPTION_TURN_TAINT_NAMESPACE,
+    PERCEPTION_MEDIA_NAMESPACE, PERCEPTION_TURN_TAINT_NAMESPACE,
 };
 use crate::runtime::recall_store::index::{
     ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, ARCHIVE_RECALL_ADDRESS_NAMESPACE,
@@ -23,7 +21,6 @@ use crate::runtime::recall_store::index::{
     TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
 };
 use crate::runtime::recall_store::manifests::RECALL_OWNER_SCOPE_BINDING_NAMESPACE;
-use crate::runtime::recall_store::PROCEDURAL_FEEDBACK_JOB_NAMESPACE;
 use crate::runtime::scoped_adapters::maintenance_hook::SdkDomainMaintenanceHook;
 use crate::runtime::scoped_adapters::{current_unix_secs, ScopedStoragePlatform};
 use crate::runtime::subject_authority_store::SubjectAuthorityStore;
@@ -32,8 +29,8 @@ use crate::runtime::transcript_store::keys::keyring_key;
 use crate::storage::config::{StoreBackendConfig, StoreCapacityBudget};
 use crate::storage::error::SqliteJournalMode;
 use crate::storage::schema::{
-    archive_blob_namespaces, lookup_blob_namespace, CONVERSATION_META_NAMESPACE,
-    CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE, CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE,
+    CONVERSATION_META_NAMESPACE, CONVERSATION_TRANSCRIPT_ATTR_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_DERIVED_REF_NAMESPACE,
     CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
@@ -43,18 +40,18 @@ use crate::storage::types::{Mutation, Precondition, WriteBatch, WritePrivilege};
 use crate::storage::MemoryStorage;
 
 use super::disclosure::{event_is_protected_owner, event_matches_archive_scope};
-use super::portable_ops::collect_owned_blob_keys;
-use super::projection::{
-    reconcile_transcript_non_regression, validate_visual_archive_import_against_live,
+use super::paged_staging::{
+    collect_scoped_blob_keys_from_snapshot, open_staging_work_sqlite,
+    stage_scoped_json_into_work_sqlite, visit_json_namespace_paged, StagedScopeSummary,
 };
-use super::scope_ownership::collect_scoped_json_addresses_in_snapshot;
 use super::snapshot_verify::validate_admitted_stream_in_snapshot;
 use super::staging::{validate_archive_destination_preflight, Staging};
 use super::stream_export::page_budget;
 use super::stream_reader::{check_progress, GovernedStreamReader};
 use super::target_reconcile::{
-    check_incoming_event_disclosure, classify_live_target_preservation,
-    plan_archive_source_dependents_in_snapshot, plan_restore_source_dependents_in_snapshot,
+    check_incoming_event_disclosure, classify_live_row_for_private_import,
+    classify_live_target_preservation, plan_archive_source_dependents_in_snapshot,
+    plan_restore_source_dependents_in_snapshot, reconcile_stream_taints_turns_and_visual,
 };
 use super::types::{ArchiveDataRow, CleanArchiveStreamReport, ARCHIVE_STREAM_STAGE};
 
@@ -422,6 +419,24 @@ pub(crate) fn import_memory_space_stream_with_guard(
     // Validate staged DB directly via StorageSnapshot (zero full-RAM export_snapshot).
     staged.with_snapshot(|s| validate_admitted_stream_in_snapshot(s, &scope, policy, capacity))?;
 
+    // Stage live target scope into a separate DeleteStrict work DB in 64-row pages so
+    // reconciliation never loads full DB snapshots or sibling subjects into RAM.
+    let live_work =
+        open_staging_work_sqlite(workspace.workspace(), "live-reconcile.sqlite3", platform)?;
+    let live_summary = if scope.mounted_subject_id().is_some() {
+        stage_scoped_json_into_work_sqlite(
+            platform.storage(),
+            &live_work,
+            &scope,
+            true,
+            None,
+            expected_generation,
+            capacity,
+        )?
+    } else {
+        StagedScopeSummary::default()
+    };
+
     let mut delete_json = Vec::<(String, String)>::new();
     let mut delete_blobs = Vec::<(String, String)>::new();
     let mut delete_event_ids = Vec::<String>::new();
@@ -431,144 +446,94 @@ pub(crate) fn import_memory_space_stream_with_guard(
     let mut live_disclosure = super::disclosure::ArchiveEventDisclosure::default();
 
     staged.with_snapshot(|staged_snap| {
-        platform.storage().with_snapshot(|live_snap| {
-            if live_snap.generation()? != expected_generation {
-                return Err(Error::conflict_code(
-                    ARCHIVE_STREAM_STAGE,
-                    "archive_import_concurrent_generation_conflict",
-                ));
-            }
-            let live_docs = if scope.mounted_subject_id().is_some() {
-                collect_scoped_json_addresses_in_snapshot(live_snap, &scope, true, capacity)?
-            } else {
-                BTreeMap::new()
-            };
-
-            // Preserve identical local taints; reject differing incoming taint.
-            for (k, v) in staged_snap.list_json_prefix(PERCEPTION_TURN_TAINT_NAMESPACE, "")? {
-                if let Some(live_val) =
-                    live_docs.get(&(PERCEPTION_TURN_TAINT_NAMESPACE.to_string(), k.clone()))
-                {
-                    if live_val != &v {
-                        return Err(Error::conflict(
-                            ARCHIVE_STREAM_STAGE,
-                            format!("incoming perception taint conflicts with local taint {k}"),
-                        ));
-                    }
-                    staged_rewrite.mutations.push(Mutation::DeleteJsonIfPresent {
-                        namespace: PERCEPTION_TURN_TAINT_NAMESPACE.to_string(),
-                        key: k,
-                    });
-                }
-            }
-
-            // Reconcile settled transcript turns on private imports only.
-            if include_private && scope.mounted_subject_id().is_some() {
-                let live_turns: BTreeMap<String, Value> = live_docs
-                    .iter()
-                    .filter(|((ns, _), _)| ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
-                    .map(|((_, k), v)| (k.clone(), v.clone()))
-                    .collect();
-                let live_jobs: Vec<ProceduralFeedbackJobV2> = live_snap
-                    .list_json_prefix(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, "")?
-                    .into_iter()
-                    .map(|(_, v)| {
-                        let job: ProceduralFeedbackJobV2 =
-                            bm_core::compact_runtime::json::from_value(v)
-                                .map_err(|e| Error::config(ARCHIVE_STREAM_STAGE, e.to_string()))?;
-                        job.validate()?;
-                        Ok(job)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let mut inc_turns: BTreeMap<String, Value> = staged_snap
-                    .list_json_prefix(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, "")?
-                    .into_iter()
-                    .collect();
-                let rebound = reconcile_transcript_non_regression(
-                    &scope,
-                    &live_turns,
-                    &live_jobs,
-                    &mut inc_turns,
-                )?;
-                if rebound {
-                    let mut rebound_turns = BTreeMap::new();
-                    for (k, v) in &inc_turns {
-                        if staged_snap
-                            .get_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, k)?
-                            .as_ref()
-                            != Some(v)
-                        {
-                            staged_rewrite.mutations.push(Mutation::PutJson {
-                                namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
-                                key: k.clone(),
-                                value: v.clone(),
-                            });
-                            rebound_turns.insert(k.clone(), v.clone());
-                        }
-                    }
-                    super::target_reconcile::refresh_rebound_turn_recall_refs(
+        live_work.with_snapshot(|live_work_snap| {
+            platform.storage().with_snapshot(|live_snap| {
+                if live_snap.generation()? != expected_generation {
+                    return Err(Error::conflict_code(
                         ARCHIVE_STREAM_STAGE,
-                        staged_snap,
-                        &rebound_turns,
-                        &mut staged_rewrite.mutations,
-                    )?;
-                }
-            }
-
-            // Visual live-authority fence.
-            if scope.mounted_subject_id().is_some() {
-                let episodes: BTreeMap<String, Value> = staged_snap
-                    .list_json_prefix(PERCEPTION_EPISODE_NAMESPACE, "")?
-                    .into_iter()
-                    .collect();
-                let hist_auths: BTreeMap<String, Value> = staged_snap
-                    .list_json_prefix(PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, "")?
-                    .into_iter()
-                    .collect();
-                validate_visual_archive_import_against_live(
-                    &scope,
-                    &episodes,
-                    &hist_auths,
-                    |ns, k| live_snap.get_json(ns, k),
-                )?;
-            }
-
-            // General live-target classification (preserves hidden owners & mixed roots).
-            let (plan, skip_incoming_keys) = classify_live_target_preservation(
-                ARCHIVE_STREAM_STAGE,
-                &live_docs,
-                |ns, k| staged_snap.get_json(ns, k),
-                |ns| {
-                    Ok(!staged_snap
-                        .list_json_keys_prefix_window(ns, "", None, 1)?
-                        .is_empty())
-                },
-                &scope,
-                include_private,
-                capacity,
-                budget
-                    .governed_state_budget
-                    .max_retained_long_term_revisions_per_owner,
-            )?;
-            for (ns, k) in &skip_incoming_keys {
-                staged_rewrite.mutations.push(Mutation::DeleteJsonIfPresent {
-                    namespace: ns.clone(),
-                    key: k.clone(),
-                });
-            }
-            for (ns, k) in &plan.preserve_live_keys {
-                if ns != PERCEPTION_TURN_TAINT_NAMESPACE
-                    && !skip_incoming_keys.contains(&(ns.clone(), k.clone()))
-                    && staged_snap.get_json(ns, k)?.is_some()
-                {
-                    return Err(Error::config(
-                        ARCHIVE_STREAM_STAGE,
-                        format!("cannot overwrite preserved local document {ns}/{k}"),
+                        "archive_import_concurrent_generation_conflict",
                     ));
                 }
-            }
-            delete_json = plan.delete_json;
-            live_disclosure = plan.live_disclosure;
+
+                reconcile_stream_taints_turns_and_visual(
+                    ARCHIVE_STREAM_STAGE,
+                    &scope,
+                    include_private,
+                    staged_snap,
+                    live_work_snap,
+                    live_snap,
+                    &mut staged_rewrite.mutations,
+                )?;
+
+                // General live-target classification: paged row-by-row on IncludePrivate;
+                // target-subject-only from `live_work` on ExcludePrivate.
+                let mut preserve_live_keys = BTreeSet::<(String, String)>::new();
+                let mut skip_incoming_keys = BTreeSet::<(String, String)>::new();
+                if include_private || scope.mounted_subject_id().is_none() {
+                    for ns in &live_summary.namespaces {
+                        visit_json_namespace_paged(live_work_snap, ns, |k, live_val| {
+                            match classify_live_row_for_private_import(ns, live_val, |check_ns| {
+                                Ok(!staged_snap
+                                    .list_json_keys_prefix_window(check_ns, "", None, 1)?
+                                    .is_empty())
+                            })? {
+                                Some(true) => {
+                                    preserve_live_keys.insert((ns.clone(), k.to_string()));
+                                }
+                                Some(false) => {
+                                    delete_json.push((ns.clone(), k.to_string()));
+                                }
+                                None => {}
+                            }
+                            Ok(())
+                        })?;
+                    }
+                } else {
+                    let mut live_docs = BTreeMap::new();
+                    for ns in &live_summary.namespaces {
+                        visit_json_namespace_paged(live_work_snap, ns, |k, v| {
+                            live_docs.insert((ns.clone(), k.to_string()), v.clone());
+                            Ok(())
+                        })?;
+                    }
+                    let (plan, skips) = classify_live_target_preservation(
+                        ARCHIVE_STREAM_STAGE,
+                        &live_docs,
+                        |ns, k| staged_snap.get_json(ns, k),
+                        |ns| {
+                            Ok(!staged_snap
+                                .list_json_keys_prefix_window(ns, "", None, 1)?
+                                .is_empty())
+                        },
+                        &scope,
+                        false,
+                        capacity,
+                        budget
+                            .governed_state_budget
+                            .max_retained_long_term_revisions_per_owner,
+                    )?;
+                    preserve_live_keys = plan.preserve_live_keys;
+                    delete_json = plan.delete_json;
+                    live_disclosure = plan.live_disclosure;
+                    skip_incoming_keys = skips;
+                }
+                for (ns, k) in &skip_incoming_keys {
+                    staged_rewrite.mutations.push(Mutation::DeleteJsonIfPresent {
+                        namespace: ns.clone(),
+                        key: k.clone(),
+                    });
+                }
+                for (ns, k) in &preserve_live_keys {
+                    if ns != PERCEPTION_TURN_TAINT_NAMESPACE
+                        && !skip_incoming_keys.contains(&(ns.clone(), k.clone()))
+                        && staged_snap.get_json(ns, k)?.is_some()
+                    {
+                        return Err(Error::config(
+                            ARCHIVE_STREAM_STAGE,
+                            format!("cannot overwrite preserved local document {ns}/{k}"),
+                        ));
+                    }
+                }
 
             // Fresh keyring when private + recall manifest or derived transcript namespaces exist.
             if include_private {
@@ -615,14 +580,12 @@ pub(crate) fn import_memory_space_stream_with_guard(
                 {
                     continue;
                 }
-                for (k, v) in staged_snap.list_json_prefix(spec.namespace, "")? {
-                    if !plan
-                        .preserve_live_keys
-                        .contains(&(spec.namespace.to_string(), k.clone()))
-                    {
-                        incoming_puts.push((spec.namespace.to_string(), k, v));
+                visit_json_namespace_paged(staged_snap, spec.namespace, |k, v| {
+                    if !preserve_live_keys.contains(&(spec.namespace.to_string(), k.to_string())) {
+                        incoming_puts.push((spec.namespace.to_string(), k.to_string(), v.clone()));
                     }
-                }
+                    Ok(())
+                })?;
             }
             let (dep_pre, dep_muts) = plan_archive_source_dependents_in_snapshot(
                 live_snap,
@@ -690,43 +653,47 @@ pub(crate) fn import_memory_space_stream_with_guard(
                 }
             }
             if scope.mounted_subject_id().is_some() {
-                for ((ns, k), live_val) in &live_docs {
-                    if plan.preserve_live_keys.contains(&(ns.clone(), k.clone()))
-                        || ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                for ns in &live_summary.namespaces {
+                    if ns == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
                         || can_replace_in_stream_import(ns)
                     {
                         continue;
                     }
-                    if staged_snap.get_json(ns, k)?.as_ref() != Some(live_val) {
-                        return Err(Error::conflict(
-                            ARCHIVE_STREAM_STAGE,
-                            format!("mounted streaming import conflicts with changed target owner {ns}/{k}"),
-                        ));
-                    }
-                }
-            }
-            if scope.mounted_subject_id().is_some() {
-                let owned_blobs = collect_owned_blob_keys(&live_docs, &scope, include_private)?;
-                for ns in archive_blob_namespaces() {
-                    if !include_private
-                        && lookup_blob_namespace(ns).is_some_and(|s| {
-                            s.archive_policy.is_private_only_namespace()
-                                || s.archive_policy.is_per_document_privacy()
-                        })
-                    {
-                        continue;
-                    }
-                    if let Some(keys) = owned_blobs.get(ns) {
-                        for k in keys {
-                            delete_blobs.push((ns.to_string(), k.clone()));
+                    visit_json_namespace_paged(live_work_snap, ns, |k, live_val| {
+                        if preserve_live_keys.contains(&(ns.clone(), k.to_string())) {
+                            return Ok(());
                         }
+                        if staged_snap.get_json(ns, k)?.as_ref() != Some(live_val) {
+                            return Err(Error::conflict(
+                                ARCHIVE_STREAM_STAGE,
+                                format!("mounted streaming import conflicts with changed target owner {ns}/{k}"),
+                            ));
+                        }
+                        Ok(())
+                    })?;
+                }
+                if include_private {
+                    let (media_keys, tx_keys) = collect_scoped_blob_keys_from_snapshot(
+                        live_work_snap,
+                        &scope,
+                        true,
+                        true,
+                    )?;
+                    for k in media_keys {
+                        delete_blobs.push((PERCEPTION_MEDIA_NAMESPACE.to_string(), k));
+                    }
+                    for k in tx_keys {
+                        delete_blobs
+                            .push((CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(), k));
                     }
                 }
             }
 
             Ok(())
+            })
         })
     })?;
+    drop(live_work);
 
     // Check incoming public event addresses against live disclosure OUTSIDE staged.with_snapshot
     // to avoid self-deadlock on DeleteStrict staged SQLite's shared writer mutex.

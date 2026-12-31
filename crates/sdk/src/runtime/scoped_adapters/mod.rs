@@ -45,6 +45,8 @@ mod r_batch4_tests;
 #[cfg(test)]
 mod r_batch5_tests;
 #[cfg(test)]
+mod r_batch7_tests;
+#[cfg(test)]
 mod s3a3a_tests;
 #[cfg(test)]
 mod s3a3b_tests;

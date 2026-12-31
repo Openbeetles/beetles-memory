@@ -17,13 +17,12 @@ use serde_json::Value;
 use crate::runtime::recall_store::graph_facet::{
     graph_effect_event_scope, graph_transaction_scopes,
 };
-use crate::runtime::recall_store::index::{ContinuityCapsuleScopeIndex, TypedRecallIndex};
 use crate::runtime::recall_store::manifests::{
     control_plane_scope_manifest_key, ControlPlaneScopeEntry, ControlPlaneScopeManifest,
     CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
 };
 use crate::runtime::soul_store::withdrawal::merge_json_preconditions;
-use crate::storage::backend::StorageSnapshot;
+use crate::storage::backend::{sha256_bytes, StorageSnapshot};
 use crate::storage::config::StoreCapacityBudget;
 use crate::storage::schema::{COMPACTION_CHECKPOINT_NAMESPACE, COMPACTION_GOVERNANCE_NAMESPACE};
 use crate::storage::transcript_index::is_derived_transcript_query_namespace;
@@ -31,7 +30,6 @@ use crate::storage::types::{
     MemoryStoreEvent, MemoryStoreEventKind, Mutation, Precondition, StoreEventScope, WriteBatch,
 };
 
-use super::capsule_store::validate_continuity_capsule_collection;
 use super::evidence_validators::validate_unique_governance_policies_in_batch;
 use super::governed_commit::GovernedOperationSpec;
 use super::{next_event_id, stable_hash_bytes_hex, stable_hash_json};
@@ -483,58 +481,9 @@ pub(crate) fn validate_control_audit_closure_in_batch(
     Ok(())
 }
 
-/// Validates post-image continuity capsule collection invariants when capsule namespaces mutate.
-pub(crate) fn validate_continuity_capsule_collection_in_batch(
-    snap: &dyn StorageSnapshot,
-    batch: &WriteBatch,
-) -> Result<()> {
-    let touches_capsule = batch.mutations.iter().any(|m| match m {
-        Mutation::PutJson { namespace, .. }
-        | Mutation::DeleteJson { namespace, .. }
-        | Mutation::DeleteJsonIfPresent { namespace, .. } => {
-            namespace == CONTINUITY_CAPSULE_NAMESPACE
-                || namespace == ContinuityCapsuleScopeIndex::NAMESPACE
-        }
-        _ => false,
-    });
-    if !touches_capsule {
-        return Ok(());
-    }
-
-    let mut merged = BTreeMap::<(String, String), Value>::new();
-    for ns in [
-        CONTINUITY_CAPSULE_NAMESPACE,
-        ContinuityCapsuleScopeIndex::NAMESPACE,
-    ] {
-        for (k, v) in snap.list_json_prefix(ns, "")? {
-            merged.insert((ns.to_string(), k), v);
-        }
-    }
-    for m in &batch.mutations {
-        match m {
-            Mutation::PutJson {
-                namespace,
-                key,
-                value,
-            } if namespace == CONTINUITY_CAPSULE_NAMESPACE
-                || namespace == ContinuityCapsuleScopeIndex::NAMESPACE =>
-            {
-                merged.insert((namespace.clone(), key.clone()), value.clone());
-            }
-            Mutation::DeleteJson { namespace, key }
-            | Mutation::DeleteJsonIfPresent { namespace, key }
-                if namespace == CONTINUITY_CAPSULE_NAMESPACE
-                    || namespace == ContinuityCapsuleScopeIndex::NAMESPACE =>
-            {
-                merged.remove(&(namespace.clone(), key.clone()));
-            }
-            _ => {}
-        }
-    }
-    validate_continuity_capsule_collection(&merged)
-}
-
-/// Synthesizes canonical `MemoryStoreEvent`s for all non-derived JSON/blob mutations in `batch`.
+/// Synthesizes canonical `MemoryStoreEvent`s for all non-derived JSON/blob mutations in `batch`,
+/// and pins pre-image CAS for unfenced `DeleteJsonIfPresent` / `DeleteBlobIfPresent` mutations
+/// when `batch.expected_generation.is_none()`.
 pub(crate) fn append_governed_write_events_for_mutations(
     snap: &dyn StorageSnapshot,
     scope: &StoreEventScope,
@@ -544,6 +493,27 @@ pub(crate) fn append_governed_write_events_for_mutations(
     batch: &mut WriteBatch,
 ) -> Result<()> {
     let graph_scopes = graph_transaction_scopes(snap, batch)?;
+    let auto_fence_conditional_deletes = batch.expected_generation.is_none();
+    let mut fenced_json = BTreeSet::<(String, String)>::new();
+    let mut fenced_blob = BTreeSet::<(String, String)>::new();
+    if auto_fence_conditional_deletes {
+        for pre in &batch.preconditions {
+            match pre {
+                Precondition::JsonExact { namespace, key, .. }
+                | Precondition::JsonAbsent { namespace, key } => {
+                    fenced_json.insert((namespace.clone(), key.clone()));
+                }
+                Precondition::BlobExactSha256 { namespace, key, .. }
+                | Precondition::BlobAbsent { namespace, key } => {
+                    fenced_blob.insert((namespace.clone(), key.clone()));
+                }
+                Precondition::JsonPrefixCount { .. } => {}
+            }
+        }
+    }
+    let mut extra_preconditions = Vec::new();
+    let mut emitted_delete_json = BTreeSet::<(String, String)>::new();
+    let mut emitted_delete_blob = BTreeSet::<(String, String)>::new();
     let mut events = Vec::new();
     for mutation in &batch.mutations {
         match mutation {
@@ -586,9 +556,30 @@ pub(crate) fn append_governed_write_events_for_mutations(
                 if is_derived_transcript_query_namespace(namespace) {
                     continue;
                 }
-                let Some(before) = snap.get_json(namespace, key)? else {
+                let is_conditional = matches!(mutation, Mutation::DeleteJsonIfPresent { .. });
+                let before = snap.get_json(namespace, key)?;
+                if is_conditional
+                    && auto_fence_conditional_deletes
+                    && fenced_json.insert((namespace.clone(), key.clone()))
+                {
+                    extra_preconditions.push(match &before {
+                        Some(val) => Precondition::JsonExact {
+                            namespace: namespace.clone(),
+                            key: key.clone(),
+                            expected: val.clone(),
+                        },
+                        None => Precondition::JsonAbsent {
+                            namespace: namespace.clone(),
+                            key: key.clone(),
+                        },
+                    });
+                }
+                let Some(before) = before else {
                     continue;
                 };
+                if !emitted_delete_json.insert((namespace.clone(), key.clone())) {
+                    continue;
+                }
                 let event_scope = graph_effect_event_scope(scope, namespace, key, &graph_scopes);
                 let del_kind = if namespace
                     == bm_core::memory::LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
@@ -631,9 +622,30 @@ pub(crate) fn append_governed_write_events_for_mutations(
             }
             Mutation::DeleteBlob { namespace, key }
             | Mutation::DeleteBlobIfPresent { namespace, key } => {
-                let Some(before) = snap.get_blob(namespace, key)? else {
+                let is_conditional = matches!(mutation, Mutation::DeleteBlobIfPresent { .. });
+                let before = snap.get_blob(namespace, key)?;
+                if is_conditional
+                    && auto_fence_conditional_deletes
+                    && fenced_blob.insert((namespace.clone(), key.clone()))
+                {
+                    extra_preconditions.push(match &before {
+                        Some(bytes) => Precondition::BlobExactSha256 {
+                            namespace: namespace.clone(),
+                            key: key.clone(),
+                            expected_sha256: sha256_bytes(bytes),
+                        },
+                        None => Precondition::BlobAbsent {
+                            namespace: namespace.clone(),
+                            key: key.clone(),
+                        },
+                    });
+                }
+                let Some(before) = before else {
                     continue;
                 };
+                if !emitted_delete_blob.insert((namespace.clone(), key.clone())) {
+                    continue;
+                }
                 let ev = MemoryStoreEvent::new(
                     next_event_id("gov-del-blob"),
                     MemoryStoreEventKind::MemoryDelete,
@@ -650,6 +662,7 @@ pub(crate) fn append_governed_write_events_for_mutations(
             Mutation::AppendEvent(_) | Mutation::DeleteEventIfPresent { .. } => {}
         }
     }
+    batch.preconditions.extend(extra_preconditions);
     batch.mutations.extend(events);
     Ok(())
 }

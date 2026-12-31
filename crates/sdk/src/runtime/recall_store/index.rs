@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 
-use bm_core::memory::MAX_CONTINUITY_CAPSULES_PER_SCOPE;
 use bm_core::{Error, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -529,13 +528,9 @@ typed_recall_index!(
     }
 );
 
-typed_recall_index!(
-    ContinuityCapsuleScopeIndex,
-    "continuity_capsule_scope_index_v2",
-    CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
-    MAX_CONTINUITY_CAPSULES_PER_SCOPE,
-    { memory_space_id, mounted_subject_id, scope_kind, scope_id }
-);
+pub(crate) use super::capsule_index::{
+    continuity_capsule_owner_prefix, ContinuityCapsuleScopeIndex,
+};
 
 typed_recall_index!(
     ActiveTaskRunByChatIndex,

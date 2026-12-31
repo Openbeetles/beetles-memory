@@ -16,7 +16,9 @@ use crate::runtime::soul_store::write::{
     SubjectSoulStoreMutationOutcome, SubjectSoulStoreMutationPlan,
 };
 use crate::runtime::soul_store::write_validate::canonical_sha256_tx_id;
-use crate::runtime::soul_store::{SoulStore, SubjectSoulStoreFailure};
+#[cfg(test)]
+use crate::runtime::soul_store::SoulStore;
+use crate::runtime::soul_store::SubjectSoulStoreFailure;
 use crate::storage::backend::StorageSnapshot;
 use crate::storage::schema::lookup_json_namespace;
 use crate::storage::types::{Mutation, Precondition, WriteBatch};
@@ -204,6 +206,7 @@ pub(crate) fn plan_completion_in_snapshot(
 }
 
 impl GovernanceStore {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn complete_governance_job_with_memory_plan(
         &self,
@@ -314,6 +317,7 @@ impl GovernanceStore {
         })
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn complete_governance_job_with_subject_soul_plan(
         &self,
